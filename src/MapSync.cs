@@ -14,6 +14,7 @@ namespace ValheimQoL
         private const string Begin = "ValheimQoL.Map.Begin";
         private const string Area = "ValheimQoL.Map.Area";
         private const string Resolution = "ValheimQoL.Map.Resolution";
+        private const string ResendArea = "ValheimQoL.Map.ResendArea";
         private const string Loaded = "ValheimQoL.Map.Loaded";
         private static bool initialPins;
         internal static bool CanImport { get { return Ready && initialPins && localPins.Count == 0; } }
@@ -43,6 +44,7 @@ namespace ValheimQoL
             else
             {
                 rpc.Register<int>(Begin, Accept);
+                rpc.Register(ResendArea, sender => { if (sender == upstream && Ready) MapExploration.Resend(); });
                 rpc.Register(Loaded, sender => { if (sender == upstream) initialPins = true; });
                 rpc.Register<string, ZPackage>(Resolution, Resolve);
             }
@@ -83,10 +85,17 @@ namespace ValheimQoL
             }
         }
 
+        private static readonly Dictionary<ZNetPeer, int> waiting = new Dictionary<ZNetPeer, int>();
+
         private static void Subscribe(ZNetPeer peer, int pixels)
         {
             var rpc = peer.m_rpc;
             if (!peer.IsReady() || !FeatureHandshake.Matches(rpc) || clients.ContainsKey(rpc)) return;
+            if (receipts.Count != 0)
+            {
+                waiting[peer] = pixels;
+                return;
+            }
             if (!Open(pixels)) { rpc.Invoke(Begin, 0); return; }
             clients.Add(rpc, new Subscriber(store));
             Plugin.Log.LogInfo("Shared map participants connected: " + clients.Count);
@@ -108,7 +117,7 @@ namespace ValheimQoL
             local = map;
             if (net.IsServer())
             {
-                if (!Open(pixels)) return;
+                if (receipts.Count != 0 || !Open(pixels)) return;
                 Ready = initialPins = true;
                 foreach (var pin in store.Pins) QueuePin(pin);
                 MapExploration.ApplyInitial(map, store.Area);
@@ -178,17 +187,17 @@ namespace ValheimQoL
                 if (rpc != sender) rpc.Invoke(Area, packet);
         }
 
-        private static bool Allowed(ZRpc rpc)
+        private static bool Allowed(ZRpc rpc, bool area = false)
         {
             if (stopped) return false;
             if (rpc == upstream) return Ready && local;
             Subscriber client;
-            return clients.TryGetValue(rpc, out client) && client.Allow(Time.unscaledTime);
+            return clients.TryGetValue(rpc, out client) && client.Allow(Time.unscaledTime, area);
         }
 
         private static void ReceiveArea(ZRpc rpc, ZPackage data)
         {
-            if (!Allowed(rpc)) return;
+            if (!Allowed(rpc, true)) return;
             try
             {
                 int capacity = rpc == upstream ? MapExploration.PixelCount(local) / 8 : store.Area.Length;
@@ -225,14 +234,37 @@ namespace ValheimQoL
             catch (Exception e) { Warn(e); }
         }
 
+        private sealed class Receipt
+        {
+            internal ZRpc Sender;
+            internal string Id;
+            internal SharedPin Result;
+            internal bool Applied;
+        }
+
+        // Never tell a client to retire its saved personal pin until the server
+        // has committed the change. Batch imports to avoid a disk sync per pin.
+        private static readonly Queue<Receipt> receipts = new Queue<Receipt>();
+        private static float nextCommit;
+
         private static void Edit(ZRpc sender, SharedPin request)
         {
+            if (receipts.Count >= 2048) return; // Clients retain and retry pending edits.
             bool applied;
             var result = store.TryEdit(request, out applied);
-            if (!applied)
+            receipts.Enqueue(new Receipt { Sender = sender, Id = request.Id, Result = result, Applied = applied });
+        }
+
+        private static void Publish(Receipt receipt)
+        {
+            var sender = receipt.Sender;
+            var result = receipt.Result;
+            if (!receipt.Applied)
             {
-                if (sender == null) QueuePin(result, request.Id);
-                else sender.Invoke(Resolution, request.Id, result == null ? new ZPackage() : MapWire.Pin(result));
+                // A matching pin could be renamed or deleted later in the same batch.
+                if (result != null && result.Id != receipt.Id && !store.IsCurrent(result)) result = null;
+                if (sender == null) QueuePin(result, receipt.Id);
+                else if (clients.ContainsKey(sender)) sender.Invoke(Resolution, receipt.Id, result == null ? new ZPackage() : MapWire.Pin(result));
                 return;
             }
             if (Ready) QueuePin(result);
@@ -255,9 +287,21 @@ namespace ValheimQoL
         {
             if (store == null) return;
             foreach (var pair in clients) pair.Value.Pump(pair.Key, store, now);
-            if (now < nextSave || !store.Dirty) return;
+            CommitPins(now);
+            if (now < nextSave || !store.Dirty || receipts.Count != 0) return;
             nextSave = now + 15f;
             Flush();
+        }
+
+        private static void CommitPins(float now)
+        {
+            if (receipts.Count == 0 || now < nextCommit) return;
+            Flush();
+            nextCommit = now + (store.Dirty ? 5f : 0.5f);
+            if (store.Dirty) return;
+            while (receipts.Count > 0) Publish(receipts.Dequeue());
+            foreach (var join in waiting) Subscribe(join.Key, join.Value);
+            waiting.Clear();
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "Save")]
@@ -271,6 +315,7 @@ namespace ValheimQoL
         [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "Disconnect")]
         private static void Disconnect(ZNetPeer __0)
         {
+            waiting.Remove(__0);
             clients.Remove(__0.m_rpc);
             if (upstream == __0.m_rpc) ResetClient();
         }
@@ -291,7 +336,10 @@ namespace ValheimQoL
             if (!Plugin.SharedMap) return;
             Flush();
             store = null;
+            waiting.Clear();
             clients.Clear();
+            receipts.Clear();
+            nextCommit = 0;
             stopped = false;
             nextSave = nextJoin = nextPins = nextWarning = 0;
             ResetClient();
@@ -308,10 +356,24 @@ namespace ValheimQoL
             internal Subscriber(MapStore map) { pins = new Queue<SharedPin>(map.Pins); }
             internal void Supersede(string id) { if (pins.Count != 0) changed.Add(id); }
 
-            internal bool Allow(float now)
+            private bool resend;
+            private float nextResend, retryAfter;
+
+            internal bool Allow(float now, bool area)
             {
                 if (now >= window) { window = now + 1f; messages = 0; }
-                return ++messages <= 100;
+                if (++messages <= 100) return true;
+                // Pin proposals retry independently. Exploration deltas need a new snapshot.
+                if (area) { resend = true; retryAfter = window; }
+                return false;
+            }
+
+            internal bool TakeResend(float now)
+            {
+                if (!resend || now < retryAfter || now < nextResend) return false;
+                resend = false;
+                nextResend = now + 10f;
+                return true;
             }
 
             private void PumpPins(ZRpc rpc)
@@ -331,6 +393,7 @@ namespace ValheimQoL
             {
                 if (now < next) return;
                 next = now + 0.05f;
+                if (TakeResend(now)) rpc.Invoke(ResendArea);
                 PumpPins(rpc);
                 if (cursor >= map.Area.Length) return;
                 int start = cursor;

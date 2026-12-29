@@ -149,6 +149,13 @@ namespace ValheimQoL
                 current.Revision < Int32.MaxValue;
         }
 
+        internal bool IsCurrent(SharedPin snapshot)
+        {
+            SharedPin current;
+            return records.TryGetValue(snapshot.Id, out current) && !current.Deleted &&
+                current.Revision == snapshot.Revision;
+        }
+
         private SharedPin FindDuplicate(SharedPin proposed)
         {
             foreach (var pin in records.Values)

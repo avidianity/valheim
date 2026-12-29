@@ -87,11 +87,17 @@ namespace ValheimQoL
             int bytes = (pixels + 7) / 8;
             outgoing = new Pending(bytes, 8192);
             incoming = new Pending(bytes, 1024);
-            // BitArray packs pixel y * width + x into the least significant bit first.
-            ((BitArray)Personal.GetValue(map)).CopyTo(outgoing.Bits, 0);
-            for (int i = 0; i < bytes; i += 8192) outgoing.Mark(i);
             current = map;
+            Resend();
             return true;
+        }
+
+        internal static void Resend()
+        {
+            if (!current || outgoing == null) return;
+            // BitArray packs pixel y * width + x into the least significant bit first.
+            ((BitArray)Personal.GetValue(current)).CopyTo(outgoing.Bits, 0);
+            for (int i = 0; i < outgoing.Bits.Length; i += MapWire.Block) outgoing.Mark(i);
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "Explore", new Type[] { typeof(int), typeof(int) })]

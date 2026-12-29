@@ -98,8 +98,12 @@ namespace ValheimQoL
             __state = null;
             if (!Plugin.SharedMap) return;
             __state = ___m_pins;
-            ___m_pins = ___m_pins.FindAll(pin => !MapStore.Manual((int)pin.m_type) ||
-                pin.m_name == null || !pin.m_name.TrimStart((char[])null).StartsWith("!", StringComparison.Ordinal));
+            ___m_pins = ___m_pins.FindAll(AllowTablePin);
+        }
+
+        private static bool AllowTablePin(Pin pin)
+        {
+            return !MapStore.Manual((int)pin.m_type) || !Private(pin);
         }
 
         [HarmonyFinalizer, HarmonyPatch(typeof(Minimap), "GetSharedMapData")]
@@ -255,7 +259,11 @@ namespace ValheimQoL
             {
                 SharedPin state = entry.Pending ?? entry.Accepted;
                 if (state != null && !state.Deleted && entry.Local != null)
+                {
+                    bool saved = entry.Local.m_save;
                     entry.Local = Add(__instance, state);
+                    entry.Local.m_save = saved;
+                }
             }
         }
 
@@ -286,7 +294,7 @@ namespace ValheimQoL
                 map.RemovePin(pin);
             else pin.m_save = true;
             if (canonical == null)
-                Player.m_localPlayer.Message(MessageHud.MessageType.Center, "Shared map full. Pin kept locally.");
+                Player.m_localPlayer.Message(MessageHud.MessageType.Center, "Pin could not be shared. Kept locally.");
         }
 
         internal static void Apply(Minimap map, SharedPin pin)

@@ -8,7 +8,7 @@ is `artifacts\ValheimQoL.dll`.
 
 ## Shared map
 
-Install 0.3.2 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.3.3 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -29,8 +29,9 @@ Everyone in a shared world can edit its markers.
   Stale edits cannot resurrect deleted pins.
 
 Back up `BepInEx/config/ValheimQoL/<world UID>.map` and its `.bak` with the
-world. Changes save approximately every 15 seconds, on world saves and at
-shutdown. A crash can lose recent updates. Restoring a world does not roll
+world. Pin edits are saved in batches before the server acknowledges them.
+Exploration saves approximately every 15 seconds, on world saves and at
+shutdown. A crash can lose recent exploration. Restoring a world does not roll
 back this file automatically. The limit is 4096 active pins and 65536 total
 records including deletions.
 
@@ -125,9 +126,8 @@ Back up the world and characters. Use a disposable world and fresh characters
 on a test server. Copy the DLL into BepInEx/plugins on each stopped instance.
 Servers running shared features require the same plugin version and matching
 dedicated slot, planting and shared map settings on clients.
-AutoModSync 2.6.1 packaged the plugin and verified an already installed DLL
-on a local dedicated server. Automatic installation on a fresh client still
-needs testing. Preinstall the same DLL on both clients for the first rehearsal.
+AutoModSync 2.6.1 successfully updated an installed 0.3.2 client to 0.3.3
+on a local dedicated server. A fresh installation still needs testing. Preinstall the same DLL on both clients for the first rehearsal.
 
 Use a completed automatic backup or stop the server before copying a live save.
 For a chunked world, copy the entire world folder including all chunks,

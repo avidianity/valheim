@@ -7,7 +7,25 @@ foreach($dll in 'netstandard','UnityEngine.SharedInternalsModule','UnityEngine.C
     $null=Import-GameAssembly "$m\$dll.dll"
 }
 $null=Import-GameAssembly "$game\BepInEx\core\0Harmony.dll"
-$mod=Import-GameAssembly "$PSScriptRoot\..\artifacts\ValheimQoL.dll"
+$null=Import-GameAssembly "$game\BepInEx\core\BepInEx.dll"
+$null=Import-GameAssembly "$game\BepInEx\core\Mono.Cecil.dll"
+# Unity Mono and Windows .NET Framework put Queue<T> in different assemblies.
+# Retarget only the in-memory test copy to the host runtime.
+$assembly=[Mono.Cecil.AssemblyDefinition]::ReadAssembly("$PSScriptRoot\..\artifacts\ValheimQoL.dll")
+$module=$assembly.MainModule
+$scope=$module.ImportReference([Collections.Generic.Queue[int]]).Scope
+foreach($ref in $module.GetTypeReferences()){
+    if($ref.FullName -eq 'System.Collections.Generic.Queue`1'){$ref.Scope=$scope}
+}
+# The headless runner needs a test logger without initializing Unity camera input.
+$pluginType=$module.GetType('ValheimQoL.Plugin')
+$initializer=$pluginType.Methods | Where-Object Name -eq '.cctor'
+if ($initializer) { $null=$pluginType.Methods.Remove($initializer) }
+$stream=[IO.MemoryStream]::new()
+$assembly.Write($stream)
+$mod=[Reflection.Assembly]::Load($stream.ToArray())
+$assembly.Dispose()
+$stream.Dispose()
 $flags=[Reflection.BindingFlags]'NonPublic,Static'
 $wire=$mod.GetType('ValheimQoL.MapWire',$true)
 $write=$wire.GetMethod('Area',$flags)
@@ -36,6 +54,17 @@ $dir=Join-Path $env:TEMP ('qol-map-'+[guid]::NewGuid().ToString('N'))
 $file=Join-Path $dir 'test.map'
 $create=@($file.ToString(),4194304)
 $store=$ctor.Invoke($create)
+$sync=$mod.GetType('ValheimQoL.MapSync',$true)
+$subscriber=$sync.GetNestedType('Subscriber',[Reflection.BindingFlags]::NonPublic)
+$peer=$subscriber.GetConstructors($instance)[0].Invoke(@($store))
+$allow=$subscriber.GetMethod('Allow',$instance)
+$retry=$subscriber.GetMethod('TakeResend',$instance)
+foreach($i in 1..100){Assert-Map ($allow.Invoke($peer,@([single]1,$false))) 'normal rate rejected'}
+Assert-Map (!$allow.Invoke($peer,@([single]1,$true))) 'burst not limited'
+Assert-Map (!$retry.Invoke($peer,@([single]1.5))) 'retry requested too early'
+Assert-Map ($allow.Invoke($peer,@([single]2,$false))) 'new window rejected'
+Assert-Map ($retry.Invoke($peer,@([single]2))) 'missing exploration retry'
+Assert-Map (!$retry.Invoke($peer,@([single]3))) 'duplicate retry'
 $pin=[Activator]::CreateInstance($pinType,$true)
 $pin.Id=[guid]::NewGuid().ToString('N')
 $pin.Name='Forest'
@@ -47,6 +76,21 @@ Assert-Map ($reply.Id -eq $pin.Id -and $reply.Position.z -eq -3) 'pin transport'
 Assert-Map ($merge.Invoke($store,@(0,[byte[]](1,4)))) 'peer A explored'
 Assert-Map ($merge.Invoke($store,@(0,[byte[]](2,4)))) 'peer B explored'
 Assert-Map (!$merge.Invoke($store,@(0,[byte[]](1,4)))) 'duplicate changed map'
+$sync.GetField('store',$flags).SetValue($null,$store)
+$receipts=$sync.GetField('receipts',$flags).GetValue($null)
+$sync.GetMethod('Edit',$flags).Invoke($null,@($null,$reply))
+Assert-Map ($receipts.Count -eq 1 -and !(Test-Path $file)) 'premature acknowledgement'
+$commit=$sync.GetMethod('CommitPins',$flags)
+$mod.GetType('ValheimQoL.Plugin',$true).GetField('Log',$flags).SetValue($null,[BepInEx.Logging.ManualLogSource]::new('Map tests'))
+$null=[IO.Directory]::CreateDirectory($dir)
+$lock=[IO.File]::Open("$file.tmp",[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+try {
+    $commit.Invoke($null,@([single]2))
+    Assert-Map ($receipts.Count -eq 1 -and !(Test-Path $file)) 'acknowledged failed disk write'
+} finally { $lock.Dispose() }
+$commit.Invoke($null,@([single]7))
+Assert-Map ($receipts.Count -eq 0 -and (Test-Path $file)) 'missing commit'
+$store=$ctor.Invoke($create)
 $first=$edit.Invoke($store,@($reply))
 Assert-Map ($first.Revision -eq 1) 'create'
 $tryEdit=$storeType.GetMethod('TryEdit',$instance)
@@ -62,6 +106,9 @@ Assert-Map $mismatch 'wrong resolution treated as corrupt data'
 $first.Name='Forest camp'
 $first.Checked=$true
 $latest=$edit.Invoke($store,@($first))
+$current=$storeType.GetMethod('IsCurrent',$instance)
+Assert-Map (!$current.Invoke($store,@($canonical))) 'stale duplicate receipt accepted after rename'
+Assert-Map ($current.Invoke($store,@($latest))) 'current receipt rejected'
 $first.Deleted=$true
 $attempt=[object[]]@($first,$true)
 $conflict=$tryEdit.Invoke($store,$attempt)
@@ -100,7 +147,14 @@ Assert-Map (!$eligible.Invoke($null,@($local))) 'other player marker included'
 $local.m_ownerID=0
 $local.m_name='  !hide'
 Assert-Map (!$eligible.Invoke($null,@($local))) 'private marker included'
+$table=$mod.GetType('ValheimQoL.MapPins',$true).GetMethod('AllowTablePin',$flags)
+foreach ($name in @('  !hide','<private>',('a' * 65))) {
+    $local.m_name=$name
+    Assert-Map (!$table.Invoke($null,@($local))) 'cartography table leaked local-only pin'
+}
 $local.m_name='Camp'
+Assert-Map ($table.Invoke($null,@($local))) 'cartography table lost valid pin'
 $local.m_type=4
+Assert-Map ($table.Invoke($null,@($local))) 'automatic pin changed by table filter'
 Assert-Map (!$eligible.Invoke($null,@($local))) 'automatic marker included'
 'Passed personal pin eligibility checks.'

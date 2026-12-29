@@ -90,6 +90,25 @@ foreach ($id in $states.Keys) {
 }
 # The plugin binds the private input filter once and processes the toggle in GetCameraPosition.
 $player = $gameTypes.GetType('Player')
+# The chest payment must be based on the same costs and run before the
+# backpack debit. Valheim also checks material provenance before spawning.
+$placement = ($player.Methods | Where-Object Name -eq 'TryPlacePiece').Body.Instructions
+$tag = @($placement | Where-Object {
+    $_.Operand.FullName -eq 'System.Boolean Inventory::ItemCheated(Piece/Requirement[],System.Int32,System.Boolean)'
+})
+$spawn = @($placement | Where-Object { $_.Operand.Name -eq 'PlacePiece' })
+if ($tag.Count -ne 1 -or $spawn.Count -ne 1 -or $tag[0].Offset -ge $spawn[0].Offset) {
+    throw 'Review building material provenance'
+}
+$update = ($player.Methods | Where-Object Name -eq 'UpdatePlacement').Body.Instructions
+$attempt = @($update | Where-Object { $_.Operand.Name -eq 'TryPlacePiece' })
+$debit = @($update | Where-Object { $_.Operand.Name -eq 'ConsumeResources' })
+if ($attempt.Count -ne 1 -or $debit.Count -ne 1 -or $attempt[0].Offset -ge $debit[0].Offset -or
+    $debit[0].Previous.OpCode.Name -ne 'ldc.i4.1' -or
+    $debit[0].Previous.Previous.OpCode.Name -ne 'ldc.i4.m1' -or
+    $debit[0].Previous.Previous.Previous.OpCode.Name -ne 'ldc.i4.0') {
+    throw 'Review hammer costs and payment order'
+}
 $filter = @($player.Methods | Where-Object {
     $_.Name -eq 'TakeInput' -and !$_.IsStatic -and !$_.Parameters.Count -and
         $_.ReturnType.FullName -eq 'System.Boolean'

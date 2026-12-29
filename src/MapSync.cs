@@ -31,6 +31,8 @@ namespace ValheimQoL
         private static MapStore store;
         private static Minimap local;
         private static ZRpc upstream;
+        // The avatar can disappear during respawn before the one-time reply.
+        private static long joiningPlayer;
         private static float nextSave, nextPins, nextJoin, nextWarning;
         private static bool stopped;
         internal static bool Ready { get; private set; }
@@ -104,25 +106,32 @@ namespace ValheimQoL
 
         private static void Accept(ZRpc rpc, int pixels)
         {
-            if (rpc != upstream || !local) return;
+            if (rpc != upstream || !local || Ready || joiningPlayer == 0) return;
             Ready = pixels > 0 && MapExploration.PixelCount(local) == pixels;
-            if (Ready) Plugin.Log.LogInfo("Shared map connected. Prefix private pins with !");
+            if (Ready)
+            {
+                MapPins.BeginSession(local, ZNet.instance.GetWorldUID(), joiningPlayer);
+                Plugin.Log.LogInfo("Shared map connected. Prefix private pins with !");
+            }
             else Plugin.Log.LogWarning("Shared map unavailable. New pins stay local.");
         }
 
         private static void Connect(Minimap map, ZNet net)
         {
             int pixels = MapExploration.PixelCount(map);
-            if (pixels == 0 || !FeatureHandshake.CompatibleWorld) return;
+            long player = Player.m_localPlayer.GetPlayerID();
+            if (pixels == 0 || player == 0 || !FeatureHandshake.CompatibleWorld) return;
             local = map;
             if (net.IsServer())
             {
                 if (receipts.Count != 0 || !Open(pixels)) return;
+                MapPins.BeginSession(map, net.GetWorldUID(), player);
                 Ready = initialPins = true;
                 foreach (var pin in store.Pins) QueuePin(pin);
                 MapExploration.ApplyInitial(map, store.Area);
                 return;
             }
+            joiningPlayer = player;
             upstream = net.GetServerRPC();
             if (upstream != null) upstream.Invoke(Join, pixels);
         }
@@ -356,6 +365,7 @@ namespace ValheimQoL
         {
             Ready = initialPins = false;
             upstream = null;
+            joiningPlayer = 0;
             local = null;
             localPins.Clear();
             MapPins.Reset();

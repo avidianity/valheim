@@ -8,7 +8,7 @@ is `artifacts\ValheimQoL.dll`.
 
 ## Shared map
 
-Install 0.3.5 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.3.6 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -25,9 +25,18 @@ Everyone in a shared world can edit its markers.
 * Click to check, right-click to remove, or Shift + left-click to rename
   and press Enter. A rename starting with `!` removes the public marker and
   keeps a personal copy. Others may already have seen its previous name.
+  If you disconnect before a removal is confirmed, reconnect with the same
+  character on the same computer. The client retries only if the public pin
+  still matches its previous state or your outstanding edit. A teammate's
+  conflicting edit wins. The old marker may remain visible until confirmation.
   Names longer than 64 characters or containing angle brackets stay local.
 * The first accepted edit wins when players change the same revision.
   Stale edits cannot resurrect deleted pins.
+
+Pending removals use a local `<world UID>.<player ID>.removals` file in
+`BepInEx/config/ValheimQoL`. It stores IDs and fingerprints of public marker
+states. Keep it out of client sync. A disk write failure can prevent recovery
+after disconnect. Closed solo worlds use the game's normal cartography rules.
 
 Back up `BepInEx/config/ValheimQoL/<world UID>.map` and its `.bak` with the
 world. Pin edits are saved in batches before the server acknowledges them.
@@ -53,7 +62,9 @@ boats and graves are excluded. Crafting and planting are unchanged.
 
 The preview can lag by 0.3 seconds. Placement rechecks inventory and access.
 If another client owns a needed chest, wait for access and click again.
-A rejected placement spends nothing. Test simultaneous builds and ownership
+If two builders need the same chests, the lower network peer ID gets priority
+for up to 1.5 seconds. This rule only affects build requests. A rejected
+placement spends nothing. Test simultaneous builds and ownership
 transfer with two clients before deploying to a valued world.
 
 Behavior references include [AzuCraftyBoxes](https://thunderstore.io/c/valheim/p/Azumatt/AzuCraftyBoxes/)
@@ -169,7 +180,8 @@ backup is loaded automatically. Rollback discards progress since the checkpoint.
 
 1. In separate Windows PowerShell sessions run `tests/check.ps1` to verify
    patch signatures, `tests/inventory.ps1` for inventory tests, `tests/map.ps1`
-   for persistence and retries, and `tests/controller.ps1` for navigation.
+   for persistence and retries, `tests/contention.ps1` for simultaneous chest
+   requests and `tests/controller.ps1` for navigation.
    Use `tests/check.ps1 -DedicatedDir <server directory>` for server signatures.
    These checks cannot verify actual Harmony execution, rendering or networking.
    Run `codeint check` for code quality.

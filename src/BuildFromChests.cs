@@ -88,13 +88,41 @@ namespace ValheimQoL
             }
         }
 
+        // Vanilla checks the backpack just before recording build stats and
+        // spawning the piece. Keep the game's own bypass and tagging rules.
+        [ThreadStatic] private static BuildPayment active;
+        [ThreadStatic] private static Piece.Requirement[] costs;
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Inventory), "ItemCheated", typeof(Piece.Requirement[]), typeof(int), typeof(bool))]
+        private static void IncludeChestMaterials(Inventory __instance, Piece.Requirement[] __0, ref bool __result)
+        {
+            if (!__result && active != null && __0 == costs && Player.m_localPlayer &&
+                __instance == Player.m_localPlayer.GetInventory())
+                __result = active.HasCheatedMaterials();
+        }
+
+        [HarmonyFinalizer, HarmonyPatch(typeof(Player), "TryPlacePiece")]
+        private static void EndPlacement(BuildPayment __state)
+        {
+            if (__state == null || active != __state) return;
+            BuildChests.EndIntent();
+            active = null;
+            costs = null;
+        }
+
         [HarmonyPrefix, HarmonyPatch(typeof(Player), "TryPlacePiece"), HarmonyPriority(Priority.Last)]
         private static bool BeforePlace(Player __instance, Piece __0, out BuildPayment __state)
         {
             __state = null;
             if (!Building(__instance) || __instance.PlacementCostDisabled ||
                 ZoneSystem.instance.GetGlobalKey(__0.FreeBuildKey())) return true;
-            return PlanPayment(__instance, __0, out __state);
+            if (!PlanPayment(__instance, __0, out __state)) return false;
+            if (__state != null)
+            {
+                active = __state;
+                costs = __0.m_resources;
+            }
+            return true;
         }
 
         private static bool PlanPayment(Player player, Piece piece, out BuildPayment plan)
@@ -121,6 +149,7 @@ namespace ValheimQoL
         private static bool PrepareSources(List<Container> chests, Player player, BuildPayment payment, List<Inventory> sources)
         {
             bool ready = true;
+            BuildChests.RegisterIntent(chests, payment);
             sources.Clear();
             foreach (Container chest in chests)
             {

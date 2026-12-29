@@ -172,7 +172,7 @@ namespace ValheimQoL
         }
 
         // MoveToUpperInventoryGrid updates only X. After tabbing away from the
-        // panel, the saved Y is a storage row, not a visible backpack row.
+        // panel, Y can be a storage row and wide chests can supply X beyond the backpack.
         [HarmonyPrefix, HarmonyPatch(typeof(InventoryGrid), "SetGamepadSelection")]
         private static void ReturnFromContainer(InventoryGrid __instance, ref Vector2i __0)
         {
@@ -181,7 +181,7 @@ namespace ValheimQoL
 
         private static Vector2i BackpackSelection(Vector2i pos)
         {
-            return new Vector2i(pos.x, System.Math.Min(3, pos.y));
+            return new Vector2i(System.Math.Min(7, pos.x), System.Math.Min(3, pos.y));
         }
 
         // Like vanilla, require releasing Down before moving from the last row into a chest.

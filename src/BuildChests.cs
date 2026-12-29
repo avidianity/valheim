@@ -19,6 +19,7 @@ namespace ValheimQoL
         private static readonly Dictionary<ZNetView, Container> Storage = new Dictionary<ZNetView, Container>();
         private static readonly List<Container> Cached = new List<Container>();
         private static readonly List<Container> Remote = new List<Container>();
+        private static readonly BuildIntent Intent = new BuildIntent();
         private static Player cachedPlayer;
         private static float expires;
         private static readonly Func<Container, bool> Load =
@@ -139,6 +140,21 @@ namespace ValheimQoL
             }
         }
 
+        // Include remote sources before sending any requests. A newly acquired
+        // chest must follow the same priority rule as one we already owned.
+        internal static void RegisterIntent(List<Container> chests, BuildPayment payment)
+        {
+            Intent.Begin(Time.unscaledTime);
+            foreach (Container chest in chests)
+            {
+                Inventory source = chest.GetInventory();
+                if (payment.Uses(source)) Intent.Include(source);
+            }
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "OnDestroy")]
+        internal static void EndIntent() { Intent.Clear(); }
+
         internal static bool PrepareChest(Container chest, Player player)
         {
             if (!chest || player != Player.m_localPlayer) return false;
@@ -174,9 +190,37 @@ namespace ValheimQoL
             if (!player || !Eligible(chest, view, player, Ranges(player))) return;
             // Follow vanilla RPC_RequestOpen without opening the inventory UI.
             ZDO zdo = view.GetZDO();
+            if (Intent.Keep(chest.GetInventory(), zdo.GetOwner(), sender, Time.unscaledTime)) return;
             ZDOMan.instance.ForceSendZDO(sender, zdo.m_uid);
             zdo.SetOwner(sender);
             expires = 0f;
+        }
+    }
+
+    // Only the custom build RPC consults this preference. The smaller peer
+    // ID wins on every contested chest, independent of request arrival order.
+    internal sealed class BuildIntent
+    {
+        private readonly HashSet<Inventory> sources = new HashSet<Inventory>();
+        private float until;
+
+        internal void Begin(float now)
+        {
+            sources.Clear();
+            until = now + 1.5f;
+        }
+
+        internal void Include(Inventory source) { sources.Add(source); }
+
+        internal void Clear()
+        {
+            sources.Clear();
+            until = 0f;
+        }
+
+        internal bool Keep(Inventory source, long owner, long sender, float now)
+        {
+            return now < until && owner < sender && sources.Contains(source);
         }
     }
 }

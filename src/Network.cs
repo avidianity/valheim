@@ -8,9 +8,18 @@ namespace ValheimQoL
     {
         // Camera settings are local. Only features that affect saved data need to match.
         private static bool Required { get { return Plugin.EnabledSlots || Plugin.PlantingEnabled || Plugin.SharedMap || Plugin.ChestBuilding; } }
+        // Feature settings are startup-only. Cache after configuration is loaded
+        // because the build menu checks compatibility for every visible piece.
+        private static string protocol;
         private static string Protocol
         {
-            get { return Plugin.Version + ":" + Plugin.EnabledSlots + ":" + Plugin.PlantingEnabled + ":" + Plugin.SharedMap + ":" + Plugin.ChestBuilding; }
+            get
+            {
+                if (protocol == null)
+                    protocol = Plugin.Version + ":" + Plugin.EnabledSlots + ":" + Plugin.PlantingEnabled +
+                        ":" + Plugin.SharedMap + ":" + Plugin.ChestBuilding;
+                return protocol;
+            }
         }
 
         internal static bool PlantingAllowed { get { return Plugin.PlantingEnabled && CompatibleWorld; } }

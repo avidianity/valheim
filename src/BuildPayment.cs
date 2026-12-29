@@ -52,6 +52,16 @@ namespace ValheimQoL
             return false;
         }
 
+        // Match vanilla's name, quality and world-level checks, but only
+        // inspect materials actually sourced from each selected chest.
+        internal bool HasCheatedMaterials()
+        {
+            if (!ready) return false;
+            foreach (var draw in draws)
+                if (draw.Source.ItemCheated(draw.Name, -1, true)) return true;
+            return false;
+        }
+
         internal bool Uses(Inventory inventory)
         {
             foreach (var draw in draws)

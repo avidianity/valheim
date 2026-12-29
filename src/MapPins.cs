@@ -33,9 +33,32 @@ namespace ValheimQoL
         private static Pin rename;
         private static Pin submitting;
         private static bool protectLabel;
+        private static MapRemovals removals;
+
+        // Keep private markers off cartography tables even while waiting for
+        // the initial map handshake or if the shared store is unavailable.
+        private static bool ProtectPrivatePins
+        {
+            get
+            {
+                return Plugin.SharedMap && FeatureHandshake.CompatibleWorld &&
+                    Multiplayer(ZNet.instance.IsServer(), ZNet.IsOpenServer());
+            }
+        }
+
+        private static bool Multiplayer(bool host, bool open) { return !host || open; }
+
+        internal static void BeginSession(Minimap map, long world, long player)
+        {
+            Reset();
+            owner = map;
+            removals = new MapRemovals(System.IO.Path.Combine(BepInEx.Paths.ConfigPath, "ValheimQoL"), world, player);
+        }
 
         internal static void Reset()
         {
+            if (removals != null) removals.Save();
+            removals = null;
             if (owner)
                 foreach (var entry in Entries.Values)
                     if (entry.Local != null && !entry.Local.m_save)
@@ -100,7 +123,7 @@ namespace ValheimQoL
         private static void Submitting(Pin ___m_namePin, GUIFramework.GuiInputField ___m_nameInput)
         {
             submitting = null;
-            if (!Plugin.SharedMap || ___m_namePin == null) return;
+            if (!ProtectPrivatePins || ___m_namePin == null) return;
             string raw = ___m_nameInput.text;
             bool cancel = ___m_nameInput.wasCanceled || ZInput.GetKey(KeyCode.Escape, false) ||
                 ZInput.GetButton("JoyButtonB");
@@ -134,13 +157,14 @@ namespace ValheimQoL
         [HarmonyPrefix, HarmonyPatch(typeof(Minimap), "HidePinTextInput")]
         private static void RefreshLabel(Minimap __instance, Pin ___m_namePin)
         {
-            if (!Plugin.SharedMap || ___m_namePin == null) return;
+            if (!ProtectPrivatePins || ___m_namePin == null) return;
             if (!FinishDraft(__instance, ___m_namePin)) return;
             // Preserve privacy after vanilla replaces angle brackets with spaces.
             bool protect = submitting == ___m_namePin && protectLabel;
             if (protect) ___m_namePin.m_name = PrivateName(___m_namePin.m_name);
             if (!protect && (__instance != owner || ___m_namePin.m_save)) return;
             UpdateName(___m_namePin);
+            if (Private(___m_namePin)) CaptureRemovals(__instance);
         }
 
         private static void UpdateName(Pin pin)
@@ -157,7 +181,7 @@ namespace ValheimQoL
         private static void FilterTable(ref List<Pin> ___m_pins, out List<Pin> __state)
         {
             __state = null;
-            if (!Plugin.SharedMap) return;
+            if (!ProtectPrivatePins) return;
             __state = ___m_pins;
             ___m_pins = ___m_pins.FindAll(AllowTablePin);
         }
@@ -222,6 +246,11 @@ namespace ValheimQoL
             if (!MapSync.Ready) return;
             if (map != owner) { Reset(); owner = map; }
             UpdateShareButton(map);
+            if (removals != null)
+            {
+                if (MapSync.CanImport) removals.FinishSnapshot(Entries.Keys);
+                removals.Save();
+            }
             if (Drafts.Count == 0 && Entries.Count == 0) return;
             sendsLeft = 4;
             cancelled.Clear();
@@ -262,12 +291,12 @@ namespace ValheimQoL
         private static void DispatchChanges(Pin editing, float now)
         {
             foreach (var pair in Entries)
-                if (!pair.Value.Bulk || pair.Value.Accepted != null)
+                if (!pair.Value.Bulk || pair.Value.Accepted != null || pair.Value.Local == null)
                     Push(pair.Key, pair.Value, editing, now);
             foreach (var pair in Entries)
             {
                 if (sendsLeft == 0) break;
-                if (pair.Value.Bulk && pair.Value.Accepted == null)
+                if (pair.Value.Bulk && pair.Value.Accepted == null && pair.Value.Local != null)
                     Push(pair.Key, pair.Value, editing, now);
             }
         }
@@ -276,19 +305,50 @@ namespace ValheimQoL
         {
             Pin local = entry.Local;
             if (local != null && local == editing) return;
+            if (!Retain(id, entry)) return;
+            if (sendsLeft > 0) Dispatch(id, entry, entry.Local, now);
+        }
+
+        private static bool Retain(string id, Entry entry)
+        {
+            Pin local = entry.Local;
             if (local != null && (!Present.Contains(local) || Private(local)))
             {
                 if (entry.Accepted == null && entry.Pending == null)
                 {
                     cancelled.Add(id);
-                    return;
+                    return false;
                 }
-                // A private rename keeps a personal copy. The deletion
-                // below references only data already known to the server.
-                local.m_save = true;
-                entry.Local = local = null;
+                Detach(id, entry);
             }
-            if (sendsLeft > 0) Dispatch(id, entry, local, now);
+            return true;
+        }
+
+        private static void Detach(string id, Entry entry)
+        {
+            // A private rename keeps a personal copy. Only public states
+            // already sent to the server can authorize a removal.
+            entry.Local.m_save = true;
+            entry.Local = null;
+            if (removals != null) removals.Remember(id, entry.Accepted, entry.Pending);
+        }
+
+        // Capture UI changes before disconnect or a profile reload can discard
+        // the old pin list, even if this import has not had a send slot yet.
+        [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "RemovePinUnderPointer")]
+        private static void CaptureRemovals(Minimap __instance)
+        {
+            if (__instance != owner || reloading || Entries.Count == 0) return;
+            CapturePresent((List<Pin>)Pins.GetValue(__instance));
+        }
+
+        private static void CapturePresent(List<Pin> pins)
+        {
+            Present.Clear();
+            Present.UnionWith(pins);
+            cancelled.Clear();
+            foreach (var pair in Entries) Retain(pair.Key, pair.Value);
+            foreach (string id in cancelled) Entries.Remove(id);
         }
 
         // Keep a large import below the per-peer RPC budget alongside exploration.
@@ -331,10 +391,11 @@ namespace ValheimQoL
         // Wait for those pins before rebuilding our unsaved shared markers.
         private static bool reloading;
 
-        [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "ClearPins")]
+        [HarmonyPrefix, HarmonyPatch(typeof(Minimap), "ClearPins")]
         private static void Clearing(Minimap __instance)
         {
             if (__instance != owner) return;
+            CaptureRemovals(__instance);
             Drafts.Clear();
             reloading = true;
         }
@@ -389,7 +450,7 @@ namespace ValheimQoL
             if (canonical != null && canonical.Id == proposal) return;
             Entry entry;
             if (!Entries.TryGetValue(proposal, out entry) || entry.Accepted != null) return;
-            Entries.Remove(proposal);
+            Retire(proposal);
             Pin pin = entry.Local;
             if (pin == null) return;
             if (canonical != null && Matches(pin, canonical) && Editing.GetValue(map) != pin)
@@ -399,17 +460,18 @@ namespace ValheimQoL
                 Player.m_localPlayer.Message(MessageHud.MessageType.Center, "Pin could not be shared. Kept locally.");
         }
 
+        private static void Retire(string id)
+        {
+            Entries.Remove(id);
+            if (removals != null) removals.Forget(id);
+        }
+
         internal static void Apply(Minimap map, SharedPin pin)
         {
             if (owner != map) Reset();
             owner = map;
-            Entry entry;
-            if (!Entries.TryGetValue(pin.Id, out entry))
-            {
-                if (pin.Deleted) return;
-                entry = new Entry();
-                Entries.Add(pin.Id, entry);
-            }
+            Entry entry = FindEntry(pin);
+            if (entry == null) return;
             if (entry.Accepted != null && pin.Revision <= entry.Accepted.Revision) return;
             if (entry.Deferred != null && pin.Revision < entry.Deferred.Revision) return;
             // Replacing the pin while the text box is open would leave the
@@ -423,6 +485,20 @@ namespace ValheimQoL
             Reconcile(map, entry, pin);
         }
 
+        private static Entry FindEntry(SharedPin pin)
+        {
+            Entry entry;
+            if (Entries.TryGetValue(pin.Id, out entry)) return entry;
+            if (pin.Deleted)
+            {
+                Retire(pin.Id);
+                return null;
+            }
+            entry = new Entry();
+            Entries.Add(pin.Id, entry);
+            return entry;
+        }
+
         private static bool Acknowledged(SharedPin sent, SharedPin pin)
         {
             return sent != null && !sent.Deleted && pin.Revision == sent.Revision + 1 &&
@@ -430,24 +506,27 @@ namespace ValheimQoL
                 sent.Type == pin.Type && sent.Position.Equals(pin.Position);
         }
 
-        private static void Reconcile(Minimap map, Entry entry, SharedPin pin)
+        private static SharedPin Accept(Entry entry, SharedPin pin)
         {
-            Pin local = entry.Local;
-            if (local != null && Private(local))
-            {
-                local.m_save = true;
-                entry.Local = local = null;
-            }
+            if (entry.Local != null && Private(entry.Local)) Detach(pin.Id, entry);
             SharedPin sent = entry.Pending;
             entry.Pending = null;
             entry.Accepted = pin;
-            if (local != null) local.m_save = false;
+            if (entry.Local != null) entry.Local.m_save = false;
+            return sent;
+        }
+
+        private static void Reconcile(Minimap map, Entry entry, SharedPin pin)
+        {
+            SharedPin sent = Accept(entry, pin);
+            Pin local = entry.Local;
             if (pin.Deleted)
             {
                 if (local != null) map.RemovePin(local);
-                Entries.Remove(pin.Id);
+                Retire(pin.Id);
                 return;
             }
+            if (removals != null && removals.Retry(pin)) return;
             // Do not undo a second click or deletion made while awaiting our echo.
             if (Acknowledged(sent, pin)) return;
             if (Matches(local, pin)) return;

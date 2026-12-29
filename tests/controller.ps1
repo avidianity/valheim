@@ -29,10 +29,10 @@ function Get-Cell([int]$index) {
 }
 $checks=0
 $backpack=$move.DeclaringType.GetMethod('BackpackSelection',[Reflection.BindingFlags]'NonPublic,Static')
-foreach ($column in 0..7) {
+foreach ($column in 0..8) {
     foreach ($savedRow in 0..5) {
         $pos=$backpack.Invoke($null,@([Vector2i]::new($column,$savedRow)))
-        if ($pos.x -ne $column -or $pos.y -ne @(0,1,2,3,3,3)[$savedRow]) {
+        if ($pos.x -ne @(0,1,2,3,4,5,6,7,7)[$column] -or $pos.y -ne @(0,1,2,3,3,3)[$savedRow]) {
             throw "Chest return at column $column with saved row $savedRow"
         }
         $checks++

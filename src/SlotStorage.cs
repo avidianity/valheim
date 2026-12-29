@@ -109,8 +109,12 @@ namespace ValheimQoL
             return true;
         }
 
-        // Inventory.Load clamps stacks to the current prefab limit. A changed
-        // prefab must not silently consume a larger saved stack.
+        // Loading a changed prefab can clamp the stack or reset its variant.
+        private static bool MatchesSavedItem(ItemDrop.ItemData item, ItemDrop.ItemData saved)
+        {
+            return item != null && item.m_stack == saved.m_stack && item.m_variant == saved.m_variant;
+        }
+
         private static bool MatchesRecords(Inventory slots, ZPackage data)
         {
             data.SetPos(0);
@@ -122,7 +126,7 @@ namespace ValheimQoL
                 var record = ItemDrop.ItemData.Load(data, version);
                 var saved = record.Item2;
                 var item = slots.GetItemAt(saved.m_gridPos.x, saved.m_gridPos.y);
-                if (item == null || item.m_stack != saved.m_stack || !item.m_dropPrefab ||
+                if (!MatchesSavedItem(item, saved) || !item.m_dropPrefab ||
                     item.m_dropPrefab != ObjectDB.instance.GetItemPrefab(record.Item1)) return false;
             }
             return data.GetPos() == data.Size();

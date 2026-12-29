@@ -18,6 +18,18 @@ $scope=$module.ImportReference([Collections.Generic.Queue[int]]).Scope
 foreach($ref in $module.GetTypeReferences()){
     if($ref.FullName -eq 'System.Collections.Generic.Queue`1'){$ref.Scope=$scope}
 }
+# The server sends Begin only once. Respawn can remove the avatar after Join.
+$handshake=$module.GetType('ValheimQoL.MapSync').Methods
+$acceptBody=($handshake | Where-Object Name -eq 'Accept').Body.Instructions
+if ($acceptBody.Operand.Name -contains 'm_localPlayer' -or
+    $acceptBody.Operand.Name -contains 'get_m_localPlayer' -or
+    $acceptBody.Operand.Name -notcontains 'joiningPlayer') { throw 'Map reply depends on a live avatar' }
+foreach ($stage in 'Connect','ResetClient') {
+    $body=($handshake | Where-Object Name -eq $stage).Body.Instructions
+    if (!($body | Where-Object { $_.OpCode.Name -eq 'stsfld' -and $_.Operand.Name -eq 'joiningPlayer' })) {
+        throw "Map character scope missing from $stage"
+    }
+}
 # The headless runner needs a test logger without initializing Unity camera input.
 $pluginType=$module.GetType('ValheimQoL.Plugin')
 $initializer=$pluginType.Methods | Where-Object Name -eq '.cctor'
@@ -224,3 +236,76 @@ $pins.GetMethod('DispatchChanges',$flags).Invoke($null,@($null,[single]1))
 Assert-Map ($receipts.Count -eq 4) 'incorrect import budget'
 Assert-Map ($receipts.Peek().GetType().GetField('Id',$instance).GetValue($receipts.Peek()) -eq $reply.Id) 'import delayed deletion'
 'Passed draft privacy and 1000-pin import scheduling checks.'
+# A queued import removed before its turn must be cancelled before ClearPins.
+$queued=[Activator]::CreateInstance($entryType,$true)
+$entryType.GetField('Bulk',$instance).SetValue($queued,$true)
+$missing=[Runtime.Serialization.FormatterServices]::GetUninitializedObject([Minimap+PinData])
+$missing.m_save=$true
+$missing.m_name='Deleted'
+$entryType.GetField('Local',$instance).SetValue($queued,$missing)
+$entries.Add('deleted',$queued)
+$restored.Add($local)
+$capture=$pins.GetMethod('CapturePresent',$flags)
+$capture.Invoke($null,@(,$restored))
+Assert-Map (!$entries.ContainsKey('deleted') -and $entries.Count -eq 1001) 'reload resurrected deleted queued pin'
+$entries.Clear()
+
+# Exercise both branches of a disconnect after a check but before its echo.
+$journal=$mod.GetType('ValheimQoL.MapRemovals',$true)
+$open=$journal.GetConstructors($instance)[0]
+$retryPin=$journal.GetMethod('Retry',$instance)
+$scope=@($dir.ToString(),[long]123,[long]456)
+$pending=$pinType.GetMethod('Copy',$instance).Invoke($accepted,$null)
+$pending.Checked=$true
+$echo=$edit.Invoke($store,@($pending))
+$journalField=$pins.GetField('removals',$flags)
+$journalField.SetValue($null,$open.Invoke($scope))
+$entryType.GetField('Local',$instance).SetValue($deletion,$local)
+$entryType.GetField('Pending',$instance).SetValue($deletion,$pending)
+$entries.Add($accepted.Id,$deletion)
+$local.m_name='!secret'
+$local.m_save=$false
+$capture.Invoke($null,@(,$restored))
+Assert-Map ($local.m_save -and !$entryType.GetField('Local',$instance).GetValue($deletion)) 'lost private copy'
+$journalFile=Join-Path $dir '123.456.removals'
+Assert-Map (![IO.File]::ReadAllText($journalFile).Contains('secret')) 'persisted private text'
+Assert-Map ($retryPin.Invoke($open.Invoke($scope),@($accepted))) 'missed uncommitted edit'
+Assert-Map (!$retryPin.Invoke($open.Invoke(@($dir.ToString(),[long]124,[long]456)),@($echo))) 'wrong world'
+Assert-Map (!$retryPin.Invoke($open.Invoke(@($dir.ToString(),[long]123,[long]457)),@($echo))) 'wrong character'
+$conflict=$pinType.GetMethod('Copy',$instance).Invoke($echo,$null)
+$conflict.Name='Competing edit'
+Assert-Map (!$retryPin.Invoke($open.Invoke($scope),@($conflict))) 'deleted competing revision'
+$conflict.Name=$echo.Name
+$conflict.Revision++
+Assert-Map (!$retryPin.Invoke($open.Invoke($scope),@($conflict))) 'deleted newer revision'
+$reopened=$open.Invoke($scope)
+$journalField.SetValue($null,$reopened)
+$rejoined=[Activator]::CreateInstance($entryType,$true)
+$pins.GetMethod('Reconcile',$flags).Invoke($null,@($null,$rejoined,$echo))
+$remove=$pins.GetMethod('Proposal',$flags).Invoke($null,@($echo.Id,$entryType.GetField('Accepted',$instance).GetValue($rejoined),$null))
+Assert-Map ($remove.Deleted -and $remove.Name -eq $echo.Name -and $remove.Revision -eq $echo.Revision) 'wrong delete after reconnect'
+$removed=$edit.Invoke($store,@($remove))
+Assert-Map ($removed.Deleted -and !$retryPin.Invoke($reopened,@($removed))) 'delete not resolved'
+$journal.GetMethod('Save',$instance).Invoke($reopened,$null)
+Assert-Map (!(Test-Path $journalFile)) 'kept acknowledged removal'
+$entries.Clear()
+$entryType.GetField('Accepted',$instance).SetValue($deletion,$null)
+$entryType.GetField('Local',$instance).SetValue($deletion,$missing)
+$entryType.GetField('Pending',$instance).SetValue($deletion,$reply)
+$entries.Add($reply.Id,$deletion)
+$capture.Invoke($null,@(,$restored))
+$reopened=$open.Invoke($scope)
+Assert-Map ($retryPin.Invoke($reopened,@($accepted))) 'missed removal during create'
+$journal.GetMethod('FinishSnapshot',$instance).Invoke($reopened,@(,[string[]]@()))
+$journal.GetMethod('Save',$instance).Invoke($reopened,$null)
+Assert-Map (!(Test-Path $journalFile)) 'kept absent removal'
+[IO.Directory]::Delete($dir)
+$multiplayer=$pins.GetMethod('Multiplayer',$flags)
+Assert-Map (!$multiplayer.Invoke($null,@($true,$false))) 'solo world opted into protection'
+Assert-Map ($multiplayer.Invoke($null,@($true,$true))) 'open host skipped protection'
+Assert-Map ($multiplayer.Invoke($null,@($false,$false))) 'joining client skipped protection'
+$arguments=[object[]]@($restored,$null)
+$pins.GetMethod('FilterTable',$flags).Invoke($null,$arguments)
+Assert-Map ([object]::ReferenceEquals($restored,$arguments[0]) -and !$arguments[1]) 'filtered solo cartography'
+$pins.GetMethod('Submitting',$flags).Invoke($null,@($local,$null))
+'Passed pre-reload cancellation, offline removals, private rename recovery, conflict and solo checks.'

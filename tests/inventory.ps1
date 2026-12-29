@@ -57,6 +57,14 @@ Assert-Result ($guard.Invoke($null,@($bag,$gear))) 'block full bag gear upgrade'
 Assert-Result (!$guard.Invoke($null,@($bag,$bag.GetAllItems()[1]))) 'allow ordinary upgrade'
 $saved=[Inventory]::new('Saved',$null,8,6)
 $other=New-TestItem Legs 2 4
+$matchesSaved=$storage.GetMethod('MatchesSavedItem',$flags)
+$original=New-TestItem Legs 2 4
+$original.m_variant=2
+Assert-Result (!$matchesSaved.Invoke($null,@($other,$original))) 'reject variant reset to default'
+$other.m_variant=2
+Assert-Result ($matchesSaved.Invoke($null,@($other,$original))) 'preserve nondefault variant'
+$original.m_stack=2
+Assert-Result (!$matchesSaved.Invoke($null,@($other,$original))) 'reject clamped stack'
 $saved.GetAllItems().Add($other)
 Assert-Result ($validate.Invoke($null,@($bag,$saved,1))) 'valid snapshot'
 Assert-Result (!$validate.Invoke($null,@($bag,$saved,2))) 'missing entry'
@@ -258,6 +266,14 @@ Add-BuildStack $sources[1] Stone 4
 Assert-Result ($plan.Invoke($pay,@($bag,$sources))) 'combined chest and bag resources'
 Assert-Result ($null -eq $finish.Invoke($pay,@($false))) 'rejected placement costs nothing'
 Assert-Result ($plan.Invoke($pay,@($bag,$sources))) 'retry placement'
+$hasCheated=$paymentType.GetMethod('HasCheatedMaterials',$methods)
+Assert-Result (!$hasCheated.Invoke($pay,$null)) 'ordinary build materials'
+$sources[1].GetItemAt(0,0).m_cheated=$true
+Assert-Result ($hasCheated.Invoke($pay,$null)) 'cheated wood from second chest'
+$sources[1].GetItemAt(0,0).m_cheated=$false
+Add-BuildStack $sources[1] Coal 1
+$sources[1].GetItemAt(2,0).m_cheated=$true
+Assert-Result (!$hasCheated.Invoke($pay,$null)) 'ignore unrelated cheated coal'
 $charges=$finish.Invoke($pay,@($true))
 Assert-Result ($null -eq $finish.Invoke($pay,@($true))) 'cannot double charge'
 function Get-Charge($inv,$name) {

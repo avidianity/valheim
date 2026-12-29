@@ -44,6 +44,7 @@ namespace ValheimQoL
             Present.Clear();
             owner = null;
             rename = null;
+            reloading = false;
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(Minimap), "OnMapLeftClick")]
@@ -249,22 +250,46 @@ namespace ValheimQoL
             return deletion;
         }
 
-        // Clearing the map during a reload isn't a request to delete every pin.
+        // SetMapData calls ClearPins before restoring the profile's saved pins.
+        // Wait for those pins before rebuilding our unsaved shared markers.
+        private static bool reloading;
+
         [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "ClearPins")]
-        private static void Reloaded(Minimap __instance)
+        private static void Clearing(Minimap __instance)
         {
             if (__instance != owner) return;
             Drafts.Clear();
-            foreach (var entry in Entries.Values)
+            reloading = true;
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "SetMapData")]
+        internal static void Reloaded(Minimap __instance)
+        {
+            if (!reloading || __instance != owner) return;
+            reloading = false;
+            var restored = new List<Pin>((List<Pin>)Pins.GetValue(__instance));
+            foreach (var pair in Entries)
             {
-                SharedPin state = entry.Pending ?? entry.Accepted;
-                if (state != null && !state.Deleted && entry.Local != null)
-                {
-                    bool saved = entry.Local.m_save;
-                    entry.Local = Add(__instance, state);
-                    entry.Local.m_save = saved;
-                }
+                var entry = pair.Value;
+                if (entry.Local == null) continue;
+                bool saved = entry.Local.m_save;
+                var state = Proposal(pair.Key, entry.Accepted, entry.Local);
+                var existing = saved ? TakeRestored(restored, state) : null;
+                entry.Local = existing ?? Add(__instance, state);
+                entry.Local.m_save = saved;
             }
+        }
+
+        private static Pin TakeRestored(List<Pin> pins, SharedPin state)
+        {
+            for (int i = 0; i < pins.Count; i++)
+            {
+                Pin pin = pins[i];
+                if (!pin.m_save || pin.m_ownerID != 0 || pin.m_author.IsValid || !Matches(pin, state)) continue;
+                pins.RemoveAt(i);
+                return pin;
+            }
+            return null;
         }
 
         private static Pin Add(Minimap map, SharedPin pin)

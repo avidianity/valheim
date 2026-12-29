@@ -56,7 +56,15 @@ namespace ValheimQoL
             if (target == null || item == null) return false;
             if (!Allowed(target, pos, item)) return false;
             Item other = target.GetItemAt(pos.x, pos.y);
-            return other == null || Allowed(from, item.m_gridPos, other);
+            return other == null || CanMerge(item, other) || Allowed(from, item.m_gridPos, other);
+        }
+
+        // Merging even part of a stack never moves the destination back into
+        // the source. Check both qualities against the grid's swap rules.
+        private static bool CanMerge(Item item, Item other)
+        {
+            return other.m_shared.m_maxStackSize > other.m_stack &&
+                item.m_quality == other.m_quality && other.IsSameType(item);
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(InventoryGrid), "DropItem")]
@@ -69,10 +77,29 @@ namespace ValheimQoL
         // after that work is done, using the actual item clone now in the destination.
         private static Item droppedGear;
 
+        private static readonly System.Reflection.MethodInfo SetupDrag =
+            AccessTools.Method(typeof(InventoryGui), "SetupDragItem");
+
+        [HarmonyPriority(Priority.First)]
         [HarmonyPrefix, HarmonyPatch(typeof(InventoryGui), "OnSelectedItem")]
-        private static void StartSelection()
+        private static bool StartSelection(InventoryGui __instance, InventoryGrid __0, Vector2i __2,
+            Item ___m_dragItem, Inventory ___m_dragInventory)
         {
             droppedGear = null;
+            // DropItem reports success on a no-op, after vanilla has already
+            // cleared equip actions. Cancel before either of those steps.
+            if (___m_dragItem == null || !Local(___m_dragInventory) ||
+                !SameCell(___m_dragInventory, ___m_dragItem, __0.GetInventory(), __2)) return true;
+            SetupDrag.Invoke(__instance, new object[] { null, null, 1 });
+            return false;
+        }
+
+        private static bool SameCell(Inventory from, Item item, Inventory target, Vector2i pos)
+        {
+            // Only gear destinations trigger AfterDrop's auto-equip. Let
+            // vanilla complete all other drops, including split-stack cleanup.
+            return pos.y == 4 && (uint)pos.x < Gear.Length && from == target &&
+                item.m_gridPos.x == pos.x && item.m_gridPos.y == pos.y;
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(InventoryGrid), "DropItem")]
@@ -241,8 +268,38 @@ namespace ValheimQoL
             if (!__result || !Local(__instance)) return;
             Vector2i first;
             int slots = Free(__instance) + SpecialtySpace(__instance, __0, out first);
-            int existing = __instance.FindFreeStackSpace(__0.m_shared.m_name, __0.m_worldLevel);
+            int existing = 0;
+            foreach (Item stack in __instance.GetAllItems())
+                if ((Plugin.EnabledSlots || stack.m_gridPos.y < 4) && CanMerge(__0, stack))
+                    existing += stack.m_shared.m_maxStackSize - stack.m_stack;
             __result = existing + slots * __0.m_shared.m_maxStackSize >= (__1 > 0 ? __1 : __0.m_stack);
+        }
+
+        // Automatic pickups must not refill the rows being emptied for removal.
+        [HarmonyPostfix, HarmonyPatch(typeof(Inventory), "FindFreeStackItem")]
+        private static void RecoveryStack(Inventory __instance, string __0, int __1, float __2, ref Item __result)
+        {
+            if (Plugin.EnabledSlots || __result == null || __result.m_gridPos.y < 4 || !Local(__instance)) return;
+            __result = BackpackStack(__instance, __0, __1, __2);
+        }
+
+        private static Item BackpackStack(Inventory inv, string name, int quality, float level)
+        {
+            foreach (Item stack in inv.GetAllItems())
+                if (stack.m_gridPos.y < 4 && stack.m_shared.m_name == name && stack.m_quality == quality &&
+                    stack.m_worldLevel == level && stack.m_stack < stack.m_shared.m_maxStackSize) return stack;
+            return null;
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(TombStone), "EasyFitInInventory")]
+        private static bool GraveFit(Player __0, Container ___m_container, ref bool __result)
+        {
+            Inventory bag = __0.GetInventory();
+            if (!Local(bag)) return true;
+            Inventory grave = ___m_container.GetInventory();
+            __result = bag.GetTotalWeight() + grave.GetTotalWeight() <= __0.GetMaxCarryWeight() &&
+                GraveRecovery.Fits(bag, grave, Plugin.EnabledSlots);
+            return false;
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(Inventory), "MoveItemToThis", typeof(Inventory),

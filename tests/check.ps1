@@ -1,9 +1,11 @@
 # Validate Harmony targets using metadata only. Does not launch Unity or install the plugin.
+param([string]$DedicatedDir)
 $ErrorActionPreference = 'Stop'
 $game = $env:VALHEIM_DIR
 if (!$game) { $game = "${env:ProgramFiles(x86)}\Steam\steamapps\common\Valheim" }
 [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$game\BepInEx\core\Mono.Cecil.dll"))
-$gameTypes = [Mono.Cecil.AssemblyDefinition]::ReadAssembly("$game\valheim_Data\Managed\assembly_valheim.dll").MainModule
+$managed = if ($DedicatedDir) { Join-Path $DedicatedDir 'valheim_server_Data\Managed' } else { Join-Path $game 'valheim_Data\Managed' }
+$gameTypes = [Mono.Cecil.AssemblyDefinition]::ReadAssembly("$managed\assembly_valheim.dll").MainModule
 $plugin = [Mono.Cecil.AssemblyDefinition]::ReadAssembly("$PSScriptRoot\..\artifacts\ValheimQoL.dll").MainModule
 $count = 0
 $states = @{}
@@ -22,12 +24,36 @@ foreach ($method in $plugin.Types.Methods) {
         $target = $targets[0]
         $transpiler = $method.CustomAttributes | Where-Object { $_.AttributeType.Name -eq 'HarmonyTranspiler' }
         if ($transpiler) {
-            $hooks = @($target.Body.Instructions | Where-Object {
-                $_.Operand.FullName -eq 'UnityEngine.GameObject UnityEngine.Component::get_gameObject()'
-            })
-            if ($name -ne 'PlacePiece' -or $hooks.Count -ne 1 -or
-                $hooks[0].Previous.OpCode.Name -ne 'ldarg.1') {
-                throw 'Review planting prefab selection before building for this game version'
+            $il = $target.Body.Instructions
+            switch ($name) {
+                'PlacePiece' {
+                    $hooks = @($il | Where-Object {
+                        $_.Operand.FullName -eq 'UnityEngine.GameObject UnityEngine.Component::get_gameObject()'
+                    })
+                    if ($hooks.Count -ne 1 -or $hooks[0].Previous.OpCode.Name -ne 'ldarg.1') {
+                        throw 'Review planting prefab selection before building for this game version'
+                    }
+                }
+                'UpdateGui' {
+                    $resize = @($il | Where-Object {
+                        $_.Operand.FullName -eq 'System.Void UnityEngine.RectTransform::SetSizeWithCurrentAnchors(UnityEngine.RectTransform/Axis,System.Single)'
+                    })
+                    if ($resize.Count -ne 1 -or $resize[0].Previous.Previous.OpCode.Name -ne 'ldc.i4.1') {
+                        throw 'Review inventory height adjustment'
+                    }
+                }
+                'UpdateGamepad' {
+                    $start = @($il | Where-Object { $_.Operand -eq 'JoyDPadLeft' })
+                    $end = @($il | Where-Object { $_.Operand.FullName -eq 'System.Boolean Vector2i::op_Inequality(Vector2i,Vector2i)' })
+                    if ($start.Count -ne 1 -or $end.Count -ne 1 -or
+                        $start[0].Previous.OpCode.Name -ne 'stloc.0' -or
+                        $start[0].Previous.Previous.Operand.Name -ne 'm_selected' -or
+                        $end[0].Previous.OpCode.Name -ne 'ldloc.0' -or
+                        $end[0].Previous.Previous.Operand.Name -ne 'm_selected' -or
+                        $end[0].Previous.Previous.Previous.OpCode.Name -ne 'ldarg.0' -or
+                        $end[0].Offset -le $start[0].Offset) { throw 'Review controller selection handling' }
+                }
+                default { throw "Unchecked transpiler for $type.$name" }
             }
             $count++
             continue

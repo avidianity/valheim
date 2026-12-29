@@ -98,7 +98,18 @@ $reply.Id=[guid]::NewGuid().ToString('N')
 $attempt=[object[]]@($reply,$false)
 $canonical=$tryEdit.Invoke($store,$attempt)
 Assert-Map (!$attempt[1] -and $canonical.Id -eq $first.Id) 'concurrent imports duplicated pin'
-$save.Invoke($store,$null)
+# B imports a duplicate before A renames and deletes the original. A delayed
+# response causes B to retry the identical proposal after each commit.
+$sync.GetField('store',$flags).SetValue($null,$store)
+$submit=$sync.GetMethod('Edit',$flags)
+$submit.Invoke($null,@($null,$reply))
+$commit.Invoke($null,@([single]8))
+$history=$subscriber.GetField('Proposals',$instance)
+$remote=$history.GetValue($peer)
+$apply=$remote.GetType().GetMethod('Apply',$instance)
+$duplicateArgs=[object[]]@($store,$reply,$false)
+$resolved=$apply.Invoke($remote,$duplicateArgs)
+Assert-Map (!$duplicateArgs[2] -and $resolved.Id -eq $first.Id) 'peer duplicate decision'
 $mismatch=$false
 try { $null=$ctor.Invoke(@($file.ToString(),1048576)) }
 catch { $mismatch=$_.Exception.GetBaseException() -is [ArgumentException] }
@@ -109,6 +120,9 @@ $latest=$edit.Invoke($store,@($first))
 $current=$storeType.GetMethod('IsCurrent',$instance)
 Assert-Map (!$current.Invoke($store,@($canonical))) 'stale duplicate receipt accepted after rename'
 Assert-Map ($current.Invoke($store,@($latest))) 'current receipt rejected'
+$submit.Invoke($null,@($null,$reply))
+$commit.Invoke($null,@([single]14))
+Assert-Map (@($storeType.GetProperty('Pins',$instance).GetValue($store,$null)).Count -eq 1) 'retry recreated renamed marker'
 $first.Deleted=$true
 $attempt=[object[]]@($first,$true)
 $conflict=$tryEdit.Invoke($store,$attempt)
@@ -120,9 +134,18 @@ Assert-Map ($area.GetValue($store)[0] -eq 3) 'exploration union lost'
 Assert-Map ($edit.Invoke($store,@($pin)).Name -eq 'Forest camp') 'rejoin lost rename'
 $latest.Deleted=$true
 $removed=$edit.Invoke($store,@($latest))
-$save.Invoke($store,$null)
+$sync.GetField('store',$flags).SetValue($null,$store)
+$submit.Invoke($null,@($null,$reply))
+$commit.Invoke($null,@([single]20))
 $store=$ctor.Invoke($create)
 Assert-Map ($edit.Invoke($store,@($pin)).Deleted) 'resurrected deleted pin'
+Assert-Map (@($storeType.GetProperty('Pins',$instance).GetValue($store,$null)).Count -eq 0) 'retry recreated deleted marker'
+$duplicateArgs=[object[]]@($store,$reply,$false)
+$resolved=$apply.Invoke($remote,$duplicateArgs)
+Assert-Map (!$duplicateArgs[2] -and !$current.Invoke($store,@($resolved))) 'peer retry resurrected deleted marker'
+$newPeer=$subscriber.GetConstructors($instance)[0].Invoke(@($store))
+$resolved=$apply.Invoke($history.GetValue($newPeer),$duplicateArgs)
+Assert-Map ($duplicateArgs[2] -and $resolved.Id -eq $reply.Id) 'connection retained stale decision'
 $pin.Name='!secret'
 Assert-Map ($null -eq $edit.Invoke($store,@($pin))) 'accepted private pin'
 [IO.File]::WriteAllBytes($file,[byte[]](1,2))
@@ -157,4 +180,15 @@ Assert-Map ($table.Invoke($null,@($local))) 'cartography table lost valid pin'
 $local.m_type=4
 Assert-Map ($table.Invoke($null,@($local))) 'automatic pin changed by table filter'
 Assert-Map (!$eligible.Invoke($null,@($local))) 'automatic marker included'
-'Passed personal pin eligibility checks.'
+$restored=[Collections.Generic.List[Minimap+PinData]]::new()
+$local.m_type=$reply.Type
+$local.m_name=$reply.Name
+$local.m_pos=$reply.Position
+$restored.Add($local)
+$take=$mod.GetType('ValheimQoL.MapPins',$true).GetMethod('TakeRestored',$flags)
+$local.m_ownerID=12
+Assert-Map ($null -eq $take.Invoke($null,@($restored,$reply))) 'rebound another player marker'
+$local.m_ownerID=0
+Assert-Map ([object]::ReferenceEquals($local,$take.Invoke($null,@($restored,$reply)))) 'pending marker not rebound'
+Assert-Map ($null -eq $take.Invoke($null,@($restored,$reply))) 'restored marker reused twice'
+'Passed privacy, personal pin eligibility and pending reload checks.'

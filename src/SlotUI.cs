@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Reflection.Emit;
 using HarmonyLib;
 using TMPro;
 using UnityEngine;
@@ -15,17 +16,52 @@ namespace ValheimQoL
 
         private static InventoryElement firstSlot;
         private static float lastWidth;
+        private static float lastStep;
+        private static bool resizeReady, navigationReady;
+
+        private static bool HasPanel(InventoryGrid grid)
+        {
+            return resizeReady && navigationReady && SlotStorage.Active(grid.GetInventory()) &&
+                InventoryGui.instance && InventoryGui.instance.m_playerGrid == grid;
+        }
+
+        // UpdateGui writes the height every frame. Correct that write at the source
+        // so the layout never oscillates between six and four rows.
+        [HarmonyTranspiler, HarmonyPatch(typeof(InventoryGrid), "UpdateGui")]
+        private static IEnumerable<CodeInstruction> Resize(IEnumerable<CodeInstruction> instructions)
+        {
+            var code = new List<CodeInstruction>(instructions);
+            var resize = AccessTools.Method(typeof(RectTransform), "SetSizeWithCurrentAnchors");
+            int at = code.FindIndex(c => c.Calls(resize));
+            resizeReady = at >= 0 && at == code.FindLastIndex(c => c.Calls(resize));
+            if (!resizeReady)
+            {
+                Plugin.Log.LogWarning("Unknown inventory resize code. Keeping the original grid layout.");
+                return code;
+            }
+            code[at].opcode = OpCodes.Call;
+            code[at].operand = AccessTools.Method(typeof(SlotUI), "SetGridSize");
+            code.Insert(at, new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(code[at]));
+            return code;
+        }
+
+        private static void SetGridSize(RectTransform root, RectTransform.Axis axis, float size, InventoryGrid grid)
+        {
+            if (axis == RectTransform.Axis.Vertical && root == grid.m_gridRoot && HasPanel(grid))
+            {
+                size = 4 * grid.m_elementSpace;
+                if (Mathf.Approximately(root.rect.height, size)) return;
+            }
+            root.SetSizeWithCurrentAnchors(axis, size);
+        }
 
         [HarmonyPostfix, HarmonyPatch(typeof(InventoryGrid), "UpdateGui")]
         private static void Layout(InventoryGrid __instance, List<InventoryElement> ___m_elements)
         {
-            InventoryGui gui = InventoryGui.instance;
-            if (!gui || gui.m_playerGrid != __instance ||
-                ___m_elements.Count != 48 || !SlotStorage.Active(__instance.GetInventory())) return;
+            if (___m_elements.Count != 48 || !HasPanel(__instance)) return;
 
             // Keep vanilla's list order and click handlers. Only the visuals move.
             float step = __instance.m_elementSpace;
-            __instance.m_gridRoot.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, 4 * step);
             for (int i = 44; i < 48; i++)
             {
                 InventoryElement cell = ___m_elements[i];
@@ -33,11 +69,12 @@ namespace ValheimQoL
                     cell.gameObject.SetActive(cell.m_used);
             }
 
-            float width = gui.m_player.rect.width;
-            if (firstSlot == ___m_elements[32] && width == lastWidth) return;
+            float width = InventoryGui.instance.m_player.rect.width;
+            if (firstSlot == ___m_elements[32] && width == lastWidth && step == lastStep) return;
             PlaceCells(___m_elements, width, step);
             firstSlot = ___m_elements[32];
             lastWidth = width;
+            lastStep = step;
         }
 
         private static void PlaceCells(List<InventoryElement> cells, float width, float step)
@@ -47,7 +84,8 @@ namespace ValheimQoL
             for (int i = 0; i < 16; i++)
             {
                 RectTransform rect = (RectTransform)cells[32 + i].transform;
-                rect.anchoredPosition = origin + step * new Vector2(i < 12 ? i % 3 : 3, -(i < 12 ? i / 3 : i - 12));
+                Vector2i cell = PanelCell(i);
+                rect.anchoredPosition = origin + step * new Vector2(cell.x, -cell.y);
                 if (i >= 12) continue;
 
                 Label(rect, i);
@@ -71,14 +109,94 @@ namespace ValheimQoL
             label.enabled = true;
         }
 
-        [HarmonyPrefix, HarmonyPatch(typeof(InventoryGrid), "GetGamepadSelectedElement")]
-        private static void SkipHidden(InventoryGrid __instance, ref Vector2i ___m_selected)
+        private static Vector2i PanelCell(int index)
         {
-            var pos = ___m_selected;
-            if (pos.y != 5 || pos.x < 4) return;
-            var inv = __instance.GetInventory();
-            if (SlotStorage.Active(inv) && inv.GetItemAt(pos.x, pos.y) == null)
-                ___m_selected.x = 3;
+            return index < 12 ? new Vector2i(index % 3, index / 3) : new Vector2i(3, index - 12);
+        }
+
+        // Leave vanilla focus checks, selection/scroll updates and button actions intact.
+        // Branch over only the directional block, after the old selection was saved.
+        [HarmonyTranspiler, HarmonyPatch(typeof(InventoryGrid), "UpdateGamepad")]
+        private static IEnumerable<CodeInstruction> Directions(IEnumerable<CodeInstruction> instructions, ILGenerator generator)
+        {
+            var code = new List<CodeInstruction>(instructions);
+            var selected = AccessTools.Field(typeof(InventoryGrid), "m_selected");
+            var jump = AccessTools.Field(typeof(InventoryGrid), "jumpToNextContainer");
+            var changed = AccessTools.Method(typeof(Vector2i), "op_Inequality");
+            int start = code.FindIndex(c => c.opcode == OpCodes.Ldstr && Equals(c.operand, "JoyDPadLeft"));
+            int end = code.FindIndex(c => c.Calls(changed)) - 3;
+            navigationReady = selected != null && selected.FieldType == typeof(Vector2i) &&
+                jump != null && jump.FieldType == typeof(bool) && end > start &&
+                SelectionSequence(code, start - 3, selected, OpCodes.Stloc_0) &&
+                SelectionSequence(code, end, selected, OpCodes.Ldloc_0) &&
+                end + 3 == code.FindLastIndex(c => c.Calls(changed));
+            if (!navigationReady)
+            {
+                Plugin.Log.LogWarning("Unknown controller navigation code. Keeping the original grid layout.");
+                return code;
+            }
+            Label compare = generator.DefineLabel();
+            code[end].labels.Add(compare);
+            code.InsertRange(start, new[] {
+                new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(code[start]),
+                new CodeInstruction(OpCodes.Ldarg_0),
+                new CodeInstruction(OpCodes.Ldflda, selected),
+                new CodeInstruction(OpCodes.Ldarg_0),
+                new CodeInstruction(OpCodes.Ldflda, jump),
+                new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(SlotUI), "Navigate")),
+                new CodeInstruction(OpCodes.Brtrue, compare)
+            });
+            return code;
+        }
+
+        private static bool SelectionSequence(List<CodeInstruction> code, int index,
+            System.Reflection.FieldInfo selected, OpCode local)
+        {
+            return index >= 0 && code[index].opcode == OpCodes.Ldarg_0 &&
+                code[index + 1].LoadsField(selected) && code[index + 2].opcode == local;
+        }
+
+        private static int Pressed(string dpad, string stick)
+        {
+            return ZInput.GetButtonDown(dpad) || ZInput.GetButtonDown(stick) ? 1 : 0;
+        }
+
+        private static bool Navigate(InventoryGrid grid, ref Vector2i pos, ref bool jump)
+        {
+            if ((pos.y < 3 && pos.x < 7) || !HasPanel(grid)) return false;
+            int dx = Pressed("JoyDPadRight", "JoyLStickRight") - Pressed("JoyDPadLeft", "JoyLStickLeft");
+            int dy = Pressed("JoyDPadDown", "JoyLStickDown") - Pressed("JoyDPadUp", "JoyLStickUp");
+            UpdateContainerJump(grid, pos, dx, dy, ref jump);
+            pos = Move(grid.GetInventory(), pos, dx, dy);
+            return true;
+        }
+
+        // Like vanilla, require releasing Down before moving from the last row into a chest.
+        private static void UpdateContainerJump(InventoryGrid grid, Vector2i pos, int dx, int dy, ref bool jump)
+        {
+            if (pos.y == 3 && dx == 0 && dy == 1 && jump && grid.OnMoveToLowerInventoryGrid != null)
+                grid.OnMoveToLowerInventoryGrid(pos);
+            if (dy != 0) jump = false;
+            else if (pos.y == 3 && !ZInput.GetButton("JoyDPadDown") && !ZInput.GetButton("JoyLStickDown"))
+                jump = true;
+        }
+
+        private static Vector2i Move(Inventory inventory, Vector2i pos, int dx, int dy)
+        {
+            if (pos.y >= 4)
+            {
+                pos = PanelCell((pos.y - 4) * 8 + pos.x);
+                pos.x += 8;
+            }
+            // The fourth panel column only exists on rows with a recovery item.
+            if (pos.x == 11 && inventory.GetItemAt(4 + pos.y, 5) == null) pos.x = 10;
+            pos.x = System.Math.Max(0, System.Math.Min(11, pos.x + dx));
+            if (pos.x == 11 && inventory.GetItemAt(4 + pos.y, 5) == null) pos.x = 10;
+            int row = System.Math.Max(0, System.Math.Min(3, pos.y + dy));
+            if (pos.x != 11 || inventory.GetItemAt(4 + row, 5) != null) pos.y = row;
+            if (pos.x < 8) return pos;
+            int index = pos.x == 11 ? 12 + pos.y : 3 * pos.y + pos.x - 8;
+            return new Vector2i(index % 8, 4 + index / 8);
         }
 
         // Vanilla unequips both items before DropItem checks the destination.

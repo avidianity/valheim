@@ -8,7 +8,7 @@ is `artifacts\ValheimQoL.dll`.
 
 ## Shared map
 
-Install 0.3.3 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.3.4 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -126,23 +126,32 @@ Back up the world and characters. Use a disposable world and fresh characters
 on a test server. Copy the DLL into BepInEx/plugins on each stopped instance.
 Servers running shared features require the same plugin version and matching
 dedicated slot, planting and shared map settings on clients.
-AutoModSync 2.6.1 successfully updated an installed 0.3.2 client to 0.3.3
-on a local dedicated server. A fresh installation still needs testing. Preinstall the same DLL on both clients for the first rehearsal.
+AutoModSync 2.6.1 updated an older DLL and installed a missing DLL on a
+previously trusted Windows client during local dedicated-server tests.
+Verify the first connection's trust code against the server log. After a
+download, Valheim may restart and prompt for the password again.
+Keep the matching DLL available for manual installation.
 
 Use a completed automatic backup or stop the server before copying a live save.
 For a chunked world, copy the entire world folder including all chunks,
 the manifest, and matching `.db2`, `.fwl2` and `.ok` files. For a legacy world
 copy the matching `.db` and `.fwl` files together. Both players should
 separately back up their characters.
-Rehearse with copies on an unlisted server using a separate save directory.
+Use disposable characters and an unlisted server with its own game installation,
+BepInEx configuration and save directory. A copied world retains its UID.
+Changing only `-savedir` can still overwrite the original shared map.
 Keep the original backups untouched. After the first run, include the shared
 map and its backup in server snapshots. Keep these files out of client sync.
 If the rehearsal fails, leave production unchanged. For a full rollback after
 launch, restore the world, both characters and any map files from the same
-checkpoint. This discards progress since that checkpoint.
+checkpoint. If the checkpoint predates map sharing, set aside both the newer
+`<world UID>.map` and `<world UID>.map.bak` before restarting. A remaining
+backup is loaded automatically. Rollback discards progress since the checkpoint.
 
 1. In separate Windows PowerShell sessions run `tests/check.ps1` to verify
-   patch signatures and `tests/inventory.ps1` for headless inventory tests.
+   patch signatures, `tests/inventory.ps1` for inventory tests, `tests/map.ps1`
+   for persistence and retries, and `tests/controller.ps1` for navigation.
+   Use `tests/check.ps1 -DedicatedDir <server directory>` for server signatures.
    These checks cannot verify actual Harmony execution, rendering or networking.
    Run `codeint check` for code quality.
 2. Test both cameras, including opening menus, swapping weapons and armor,
@@ -154,6 +163,8 @@ checkpoint. This discards progress since that checkpoint.
    cartography table. Verify a late join and a server restart preserve the map.
 4. Drag, equip, unequip and swap gear. Check invalid drops, full bags, weight,
    stack splitting, food use, ammo consumption and controller navigation.
+   On a controller, move right from the backpack into the side panel. To
+   enter a chest, release and press Down at the backpack's bottom row.
 5. Record every stack, save, reconnect, restart the server and compare counts.
    Repeat after death, including partial recovery and taking the entire grave.
 6. Test the cultivator in a disposable world. Check placement costs, ward
@@ -162,7 +173,9 @@ checkpoint. This discards progress since that checkpoint.
 7. Test removal on a copy. Recover all graves first. Set `DedicatedSlots = false`
    in `BepInEx/config/avidianity.ValheimQoL.cfg` on the server and clients.
    Restart with the plugin still installed, empty the extra cells, save,
-   reconnect and check counts before removing the DLL.
+   reconnect and check counts before removing the DLL. If planting and map
+   sharing are also off, use a closed solo world for this step. With all three
+   features disabled the server does not perform a compatibility handshake.
 
 Leave one ordinary backpack cell free before upgrading an item in a dedicated
 slot. The plugin blocks this upgrade when the backpack is full because the game

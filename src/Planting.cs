@@ -18,7 +18,9 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(ZNetScene), "Awake")]
         private static void Register(ZNetScene __instance)
         {
-            if (!Plugin.PlantingEnabled) return;
+            // Dedicated servers spawn the original network prefabs and never
+            // display a cultivator menu or placement preview.
+            if (!Plugin.PlantingEnabled || (ZNet.instance && ZNet.instance.IsDedicated())) return;
             var tool = __instance.GetPrefab("Cultivator");
             if (!tool || !tool.GetComponent<ItemDrop>()) return;
             table = tool.GetComponent<ItemDrop>().m_itemData.m_shared.m_buildPieces;

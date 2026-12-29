@@ -159,6 +159,7 @@ namespace ValheimQoL
 
         private static void UpdateLocal(float now)
         {
+            MapPins.Reloaded(local); // Also handle a standalone ClearPins call.
             MapExploration.Tick(local);
             for (int i = 0; i < 16 && localPins.Count != 0; ++i)
             {
@@ -246,12 +247,36 @@ namespace ValheimQoL
         // has committed the change. Batch imports to avoid a disk sync per pin.
         private static readonly Queue<Receipt> receipts = new Queue<Receipt>();
         private static float nextCommit;
+        private static readonly Proposals hostProposals = new Proposals();
+
+        // A duplicate create has no record under its proposed ID. Remember that
+        // decision for the connection, even after the original pin is deleted.
+        private sealed class Proposals
+        {
+            private readonly Dictionary<string, SharedPin> declined = new Dictionary<string, SharedPin>();
+
+            internal SharedPin Apply(MapStore map, SharedPin request, out bool applied)
+            {
+                applied = false;
+                SharedPin prior;
+                if (declined.TryGetValue(request.Id, out prior)) return prior;
+                // Never evict a decision while retries can still arrive.
+                if (request.Revision == 0 && declined.Count >= 8192) return null;
+                var result = map.TryEdit(request, out applied);
+                if (!applied && request.Revision == 0 && (result == null || result.Id != request.Id))
+                    declined.Add(request.Id, result);
+                return result;
+            }
+
+            internal void Clear() { declined.Clear(); }
+        }
 
         private static void Edit(ZRpc sender, SharedPin request)
         {
             if (receipts.Count >= 2048) return; // Clients retain and retry pending edits.
             bool applied;
-            var result = store.TryEdit(request, out applied);
+            var proposals = sender == null ? hostProposals : clients[sender].Proposals;
+            var result = proposals.Apply(store, request, out applied);
             receipts.Enqueue(new Receipt { Sender = sender, Id = request.Id, Result = result, Applied = applied });
         }
 
@@ -339,6 +364,7 @@ namespace ValheimQoL
             waiting.Clear();
             clients.Clear();
             receipts.Clear();
+            hostProposals.Clear();
             nextCommit = 0;
             stopped = false;
             nextSave = nextJoin = nextPins = nextWarning = 0;
@@ -347,6 +373,7 @@ namespace ValheimQoL
 
         private sealed class Subscriber
         {
+            internal readonly Proposals Proposals = new Proposals();
             private readonly Queue<SharedPin> pins;
             private readonly HashSet<string> changed = new HashSet<string>();
             private bool notified;

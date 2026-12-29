@@ -29,17 +29,25 @@ namespace ValheimQoL
             if (!Plugin.FirstPersonEnabled) selected = false;
         }
 
-        [HarmonyPostfix, HarmonyPatch(typeof(GameCamera), "GetCameraPosition"), HarmonyPriority(Priority.Low)]
-        private static void SetPosition(Camera ___m_camera, ref Vector3 pos)
+        // Decide before vanilla computes near clipping, so the exit frame uses
+        // the current surroundings even when switching into the build camera.
+        [HarmonyPrefix, HarmonyPatch(typeof(GameCamera), "GetCameraPosition")]
+        private static void ChooseView(out bool __state)
         {
             Player player = Player.m_localPlayer;
-            if (!Plugin.FirstPersonEnabled || BuildCamera.Active ||
-                !Plugin.CanUseCamera(player) || !player.m_eye) return;
-
-            if (ZInput.GetKeyDown(Plugin.FirstPersonKey, false) && Plugin.CameraInputAllowed())
+            bool available = Plugin.FirstPersonEnabled && !BuildCamera.Active &&
+                Plugin.CanUseCamera(player) && player.m_eye;
+            if (available && ZInput.GetKeyDown(Plugin.FirstPersonKey, false) && Plugin.CameraInputAllowed())
                 selected = !selected;
-            if (!selected) return;
+            __state = available && selected;
+            if (!__state && clipped) RestoreClip();
+        }
 
+        [HarmonyPostfix, HarmonyPatch(typeof(GameCamera), "GetCameraPosition"), HarmonyPriority(Priority.Low)]
+        private static void SetPosition(Camera ___m_camera, ref Vector3 pos, bool __state)
+        {
+            if (!__state) return;
+            Player player = Player.m_localPlayer;
             // Keep vanilla rotation, ship tilt, camera shake and third-person zoom settings.
             // Follow the animated head. The hands share the player's skinned body mesh.
             Vector3 eyeOffset = player.IsDrawingBow() ? Vector3.up * 0.2f :

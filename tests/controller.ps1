@@ -91,3 +91,40 @@ $patched=$rewrite.Invoke($null,@($original,$parameters[1]))
 $hooks=@($patched | Where-Object { $_.operand.Name -eq 'Navigate' })
 if ($hooks.Count -ne 1) { throw 'Controller movement hook missing or ambiguous' }
 "Verified controller rewrite against installed game."
+
+# Validate the chest check on the valid branch only, after ghost refresh.
+# Windows .NET Framework cannot load Player's default interface methods.
+# check.ps1 verifies the actual switch layout for both game assemblies.
+$generator=$parameters[1]
+$original=[Collections.Generic.List[HarmonyLib.CodeInstruction]]::new()
+$errors=[Reflection.Emit.Label[]]@(1..14 | ForEach-Object { $generator.DefineLabel() })
+$success=$generator.DefineLabel()
+$original.Add([HarmonyLib.CodeInstruction]::new([Reflection.Emit.OpCodes]::Switch,$errors))
+$original.Add([HarmonyLib.CodeInstruction]::new([Reflection.Emit.OpCodes]::Br,$success))
+foreach ($label in $errors) {
+    $arm=[HarmonyLib.CodeInstruction]::new([Reflection.Emit.OpCodes]::Ldc_I4_0)
+    $arm.labels.Add($label)
+    $original.Add($arm)
+    $original.Add([HarmonyLib.CodeInstruction]::new([Reflection.Emit.OpCodes]::Ret))
+}
+$arm=[HarmonyLib.CodeInstruction]::new([Reflection.Emit.OpCodes]::Ldstr,'Placed ')
+$arm.labels.Add($success)
+$original.Add($arm)
+$builder=$move.DeclaringType.Assembly.GetType('ValheimQoL.BuildFromChests',$true)
+$gate=$builder.GetMethod('GatePlacement',[Reflection.BindingFlags]'NonPublic,Static')
+$patched=$gate.Invoke($null,@(,$original))
+$branch=@($patched | Where-Object { $_.opcode.Name -eq 'switch' })
+$index=$patched.IndexOf($branch[0])
+$valid=$patched[$index+4]
+if ($branch.Count -ne 1 -or $patched[$index+3].operand.Name -ne 'AuthorizeBuild' -or
+    $valid.opcode.Name -ne 'brtrue' -or $patched[$index+5].opcode.Name -ne 'ldc.i4.0' -or
+    $patched[$index+6].opcode.Name -ne 'ret') { throw 'Incorrect placement gate' }
+$place=@($patched | Where-Object { $_.operand -is [string] -and $_.operand -ceq 'Placed ' })
+if (!$place[0].labels.Contains($valid.operand)) { throw 'Successful build bypasses vanilla placement' }
+foreach ($label in $branch[0].operand) {
+    $errorArm=@($patched | Where-Object { $_.labels.Contains($label) })
+    if ($errorArm.Count -ne 1 -or $patched.IndexOf($errorArm[0]) -le $index+6) {
+        throw 'Invalid position can request chest ownership'
+    }
+}
+'Verified placement branches bypass chest requests on all vanilla errors.'

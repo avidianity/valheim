@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using HarmonyLib;
+using System.Reflection.Emit;
 using UnityEngine;
 
 namespace ValheimQoL
@@ -91,38 +92,56 @@ namespace ValheimQoL
         // Vanilla checks the backpack just before recording build stats and
         // spawning the piece. Keep the game's own bypass and tagging rules.
         [ThreadStatic] private static BuildPayment active;
-        [ThreadStatic] private static Piece.Requirement[] costs;
+
 
         [HarmonyPostfix, HarmonyPatch(typeof(Inventory), "ItemCheated", typeof(Piece.Requirement[]), typeof(int), typeof(bool))]
         private static void IncludeChestMaterials(Inventory __instance, Piece.Requirement[] __0, ref bool __result)
         {
-            if (!__result && active != null && __0 == costs && Player.m_localPlayer &&
+            if (!__result && active != null && __0 == active.Requirements && Player.m_localPlayer &&
                 __instance == Player.m_localPlayer.GetInventory())
                 __result = active.HasCheatedMaterials();
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Player), "TryPlacePiece")]
+        private static void BeginPlacement(out BuildPayment __state)
+        {
+            __state = active;
+            active = null;
         }
 
         [HarmonyFinalizer, HarmonyPatch(typeof(Player), "TryPlacePiece")]
         private static void EndPlacement(BuildPayment __state)
         {
-            if (__state == null || active != __state) return;
-            BuildChests.EndIntent();
-            active = null;
-            costs = null;
+            if (active != null) BuildChests.EndIntent();
+            active = __state;
         }
 
-        [HarmonyPrefix, HarmonyPatch(typeof(Player), "TryPlacePiece"), HarmonyPriority(Priority.Last)]
-        private static bool BeforePlace(Player __instance, Piece __0, out BuildPayment __state)
+        // Only the valid arm jumps past all vanilla placement errors. Gate
+        // that jump before the game records stats or instantiates a piece.
+        [HarmonyTranspiler, HarmonyPatch(typeof(Player), "TryPlacePiece")]
+        private static IEnumerable<CodeInstruction> GatePlacement(IEnumerable<CodeInstruction> instructions)
         {
-            __state = null;
-            if (!Building(__instance) || __instance.PlacementCostDisabled ||
-                ZoneSystem.instance.GetGlobalKey(__0.FreeBuildKey())) return true;
-            if (!PlanPayment(__instance, __0, out __state)) return false;
-            if (__state != null)
-            {
-                active = __state;
-                costs = __0.m_resources;
-            }
-            return true;
+            var code = new List<CodeInstruction>(instructions);
+            int index = code.FindIndex(x => x.opcode == OpCodes.Switch) + 1;
+            if (index == 0 || index >= code.Count || code[index].opcode != OpCodes.Br ||
+                !code.Exists(x => x.labels.Contains((Label)code[index].operand) && x.opcode == OpCodes.Ldstr && (string)x.operand == "Placed "))
+                throw new InvalidOperationException("Unable to identify the valid placement branch");
+            var jump = code[index];
+            jump.opcode = OpCodes.Brtrue;
+            code.InsertRange(index, new[] {
+                new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(jump),
+                new CodeInstruction(OpCodes.Ldarg_1),
+                new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(BuildFromChests), "AuthorizeBuild"))
+            });
+            code.InsertRange(index + 4, new[] { new CodeInstruction(OpCodes.Ldc_I4_0), new CodeInstruction(OpCodes.Ret) });
+            return code;
+        }
+
+        private static bool AuthorizeBuild(Player player, Piece piece)
+        {
+            if (!Building(player) || player.PlacementCostDisabled ||
+                ZoneSystem.instance.GetGlobalKey(piece.FreeBuildKey())) return true;
+            return PlanPayment(player, piece, out active);
         }
 
         private static bool PlanPayment(Player player, Piece piece, out BuildPayment plan)
@@ -142,6 +161,7 @@ namespace ValheimQoL
             if (!PrepareSources(chests, player, payment, sources))
                 return Reject(player, "Waiting for chest access. Try building again.");
             if (!payment.Plan(bag, sources)) return Reject(player, "$msg_missingrequirement");
+            payment.Requirements = piece.m_resources;
             plan = payment;
             return true;
         }
@@ -168,10 +188,10 @@ namespace ValheimQoL
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Player), "TryPlacePiece")]
-        private static void AfterPlace(bool __result, BuildPayment __state)
+        private static void AfterPlace(bool __result)
         {
-            if (__state == null) return;
-            var charges = __state.Finish(__result);
+            if (active == null) return;
+            var charges = active.Finish(__result);
             if (charges == null) return;
             foreach (var draw in charges)
                 draw.Source.RemoveItem(draw.Name, draw.Amount, -1, true);

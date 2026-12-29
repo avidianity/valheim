@@ -17,24 +17,36 @@ namespace ValheimQoL
         private static GameObject templates;
 
         [HarmonyPostfix, HarmonyPatch(typeof(ZNetScene), "Awake")]
-        private static void Register(ZNetScene __instance)
+        private static void BeginScene()
         {
             // Awake can replace the singleton before the old scene's OnDestroy.
             // Remove our old recipes while we still have their original table.
             ClearRecipes();
-            // Dedicated servers spawn the original network prefabs and never
-            // display a cultivator menu or placement preview.
-            if (!Plugin.PlantingEnabled || (ZNet.instance && ZNet.instance.IsDedicated())) return;
-            var tool = __instance.GetPrefab("Cultivator");
+        }
+
+        // Scene startup precedes the server handshake. SpawnPlayer runs after
+        // connection but before Instantiate triggers Player.Awake's recipe scan.
+        [HarmonyPrefix, HarmonyPatch(typeof(Game), "SpawnPlayer")]
+        private static void BeforeSpawn()
+        {
+            Register(ZNetScene.instance, FeatureHandshake.PlantingAllowed && !ZNet.instance.IsDedicated());
+        }
+
+        private static void Register(ZNetScene scene, bool allowed)
+        {
+            if (allowed && ReferenceEquals(owner, scene)) return;
+            ClearRecipes();
+            if (!allowed || !scene) return;
+            var tool = scene.GetPrefab("Cultivator");
             if (!tool || !tool.GetComponent<ItemDrop>()) return;
             table = tool.GetComponent<ItemDrop>().m_itemData.m_shared.m_buildPieces;
             if (!table) return;
-            owner = __instance;
+            owner = scene;
 
             // Children keep activeSelf so the game's ghost becomes active when cloned.
             templates = new GameObject("ValheimQoL planting recipes");
             templates.SetActive(false);
-            templates.transform.SetParent(__instance.transform, false);
+            templates.transform.SetParent(scene.transform, false);
 
             Add("RaspberryBush", "Raspberry bush", 5);
             Add("BlueberryBush", "Blueberry bush", 5);
@@ -120,6 +132,7 @@ namespace ValheimQoL
             if (!ReferenceEquals(table, null) && table.m_pieces != null)
                 table.m_pieces.RemoveAll(Originals.ContainsKey);
             Originals.Clear();
+            if (!ReferenceEquals(templates, null) && templates) Object.Destroy(templates);
             owner = null;
             table = null;
             templates = null;

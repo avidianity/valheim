@@ -26,16 +26,14 @@ namespace ValheimQoL
             personal.Clear();
             confirmed.Clear();
             uploading.Clear();
+            shared.Clear();
             shownCount = -1;
             confirmUntil = 0;
         }
 
         private static bool Eligible(Pin pin)
         {
-            // Clicking a cartography import clears its owner ID but preserves
-            // its author. Only original personal markers lack both fields.
-            return pin != null && pin.m_save && pin.m_ownerID == 0 &&
-                !pin.m_author.IsValid && !Private(pin);
+            return pin != null && pin.m_save && !Imported(pin) && !Private(pin);
         }
 
         private static void CollectPersonal(Minimap map)
@@ -99,25 +97,61 @@ namespace ValheimQoL
 
             // Remove a local duplicate only when the matching marker is already
             // acknowledged. Other pins retain their local save flag until echoed.
+            IndexShared();
             foreach (Pin pin in personal)
             {
                 if (AlreadyShared(pin)) owner.RemovePin(pin);
                 else Entries.Add(Guid.NewGuid().ToString("N"), new Entry { Local = pin, Bulk = true });
             }
+            shared.Clear();
             Plugin.Log.LogInfo("Personal pins selected for sharing: " + personal.Count);
             HideButton();
         }
 
-        private static bool AlreadyShared(Pin pin)
+        // Index stable markers once per confirmation. Equality uses exactly
+        // the same fields as Matches, including altitude and check state.
+        private struct PinKey : IEquatable<PinKey>
         {
-            foreach (var entry in Entries.Values)
-                // The local marker may already be detached or edited before
-                // the next dispatch. Keep the personal copy in that case.
-                if (entry.Accepted != null && entry.Pending == null && entry.Deferred == null &&
-                    Matches(pin, entry.Accepted) && Matches(entry.Local, entry.Accepted))
-                    return true;
-            return false;
+            private readonly string name;
+            private readonly Vector3 position;
+            private readonly Minimap.PinType type;
+            private readonly bool marked;
+
+            internal PinKey(Pin pin)
+            {
+                name = pin.m_name;
+                position = pin.m_pos;
+                type = pin.m_type;
+                marked = pin.m_checked;
+            }
+
+            public bool Equals(PinKey other)
+            {
+                return type == other.type && marked == other.marked &&
+                    position.Equals(other.position) && name == other.name;
+            }
+
+            public override bool Equals(object obj) { return obj is PinKey && Equals((PinKey)obj); }
+
+            public override int GetHashCode()
+            {
+                return position.GetHashCode() ^ (int)type ^ (marked ? 1024 : 0) ^
+                    (name == null ? 0 : name.GetHashCode());
+            }
         }
+
+        private static readonly HashSet<PinKey> shared = new HashSet<PinKey>();
+
+        private static void IndexShared()
+        {
+            shared.Clear();
+            foreach (var entry in Entries.Values)
+                if (entry.Accepted != null && entry.Pending == null && entry.Deferred == null &&
+                    Matches(entry.Local, entry.Accepted))
+                    shared.Add(new PinKey(entry.Local));
+        }
+
+        private static bool AlreadyShared(Pin pin) { return shared.Contains(new PinKey(pin)); }
 
         private static void CreateButton(Minimap map)
         {

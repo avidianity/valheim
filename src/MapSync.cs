@@ -276,10 +276,13 @@ namespace ValheimQoL
                 applied = false;
                 SharedPin prior;
                 if (declined.TryGetValue(request.Id, out prior)) return prior;
-                // Never evict a decision while retries can still arrive.
-                if (request.Revision == 0 && declined.Count >= 8192) return null;
+                // Even at capacity, a cancellation must find an accepted create
+                // whose echo was lost. New creates stay blocked until disconnect.
+                bool full = declined.Count >= 8192;
+                if (request.Revision == 0 && full && !request.Deleted) return null;
                 var result = map.TryEdit(request, out applied);
-                if (!applied && request.Revision == 0 && (result == null || result.Id != request.Id))
+                // Remember absent cancellations too, so late creates cannot win.
+                if (!full && !applied && request.Revision == 0 && (result == null || result.Id != request.Id))
                     declined.Add(request.Id, result);
                 return result;
             }

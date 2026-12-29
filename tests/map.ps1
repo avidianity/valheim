@@ -263,23 +263,28 @@ $entries.Clear()
 
 # A pending local change must not retire an identical saved personal marker.
 $already=$pins.GetMethod('AlreadyShared',$flags)
+$indexShared=$pins.GetMethod('IndexShared',$flags)
 $local.m_name=$accepted.Name
 $entryType.GetField('Pending',$instance).SetValue($deletion,$null)
 $entries.Add($accepted.Id,$deletion)
+$indexShared.Invoke($null,$null)
 Assert-Map (!$already.Invoke($null,@($local))) 'merged into detached shared pin'
 $public=[Runtime.Serialization.FormatterServices]::GetUninitializedObject([Minimap+PinData])
 $public.m_type=$accepted.Type
 $public.m_name=$accepted.Name
 $public.m_pos=$accepted.Position
 $entryType.GetField('Local',$instance).SetValue($deletion,$public)
+$indexShared.Invoke($null,$null)
 Assert-Map ($already.Invoke($null,@($local))) 'missed stable shared duplicate'
 $public.m_checked=$true
+$indexShared.Invoke($null,$null)
 Assert-Map (!$already.Invoke($null,@($local))) 'merged into edited shared pin'
 $public.m_checked=$false
 $tombstone=$pinType.GetMethod('Copy',$instance).Invoke($accepted,$null)
 $tombstone.Deleted=$true
 $tombstone.Revision++
 $entryType.GetField('Deferred',$instance).SetValue($deletion,$tombstone)
+$indexShared.Invoke($null,$null)
 Assert-Map (!$already.Invoke($null,@($local))) 'merged into deferred deletion'
 $entryType.GetField('Local',$instance).SetValue($deletion,$null)
 $pins.GetMethod('CollectResumed',$flags).Invoke($null,@($null))
@@ -336,6 +341,72 @@ Assert-Map ($retryPin.Invoke($reopened,@($accepted))) 'missed removal during cre
 $journal.GetMethod('FinishSnapshot',$instance).Invoke($reopened,@(,[string[]]@()))
 $journal.GetMethod('Save',$instance).Invoke($reopened,$null)
 Assert-Map (!(Test-Path $journalFile)) 'kept absent removal'
+# Drop a create, remove the marker, then cross the five-second retry boundary.
+# The host path exercises the same proposal decisions and receipts as a peer.
+$journalField.SetValue($null,$open.Invoke($scope))
+$entries.Clear()
+$receipts.Clear()
+$store=$ctor.Invoke($create)
+$sync.GetField('store',$flags).SetValue($null,$store)
+$dispatch=$pins.GetMethod('DispatchChanges',$flags)
+$pendingField=$entryType.GetField('Pending',$instance)
+$budget=$pins.GetField('sendsLeft',$flags)
+$budget.SetValue($null,4)
+$newId=[guid]::NewGuid().ToString('N')
+$draft=[Activator]::CreateInstance($entryType,$true)
+$entryType.GetField('Local',$instance).SetValue($draft,$missing)
+$entries.Add($newId,$draft)
+$restored.Add($missing)
+$capture.Invoke($null,@(,$restored))
+$dispatch.Invoke($null,@($null,[single]1))
+$original=$pendingField.GetValue($draft)
+Assert-Map ($receipts.Count -eq 1 -and $original.Name -eq 'Deleted') 'missing initial create'
+$receipts.Clear()
+$empty=$ctor.Invoke($create)
+$sync.GetField('store',$flags).SetValue($null,$empty)
+$null=$restored.Remove($missing)
+$capture.Invoke($null,@(,$restored))
+$dispatch.Invoke($null,@($null,[single]7))
+$probe=$pendingField.GetValue($draft)
+Assert-Map ($probe.Deleted -and !$probe.Name -and !$probe.Revision -and $probe.Id -eq $newId) 'retried deleted content'
+$submit.Invoke($null,@($null,$original))
+Assert-Map ($receipts.Count -eq 2 -and !$storeType.GetProperty('Dirty',$instance).GetValue($empty,$null)) 'late create republished deleted marker'
+$pins.GetMethod('Resolve',$flags).Invoke($null,@($null,$newId,$null))
+Assert-Map (!$entries.ContainsKey($newId)) 'unresolved absent create'
+
+# On the server that received the create, the same probe must return its
+# revision without mutating it, even if a competing player has changed it.
+$existing=$edit.Invoke($store,@($probe))
+Assert-Map ($existing.Revision -eq 1 -and !$existing.Deleted) 'probe changed existing pin'
+$existing.Name='Competing edit'
+$changed=$edit.Invoke($store,@($existing))
+$result=$edit.Invoke($store,@($probe))
+Assert-Map ($result.Name -eq $changed.Name -and !$result.Deleted) 'probe removed concurrent edit'
+
+# A lost edit must never be published after switching to private.
+$newId=[guid]::NewGuid().ToString('N')
+$original.Id=$newId
+$original.Name='Public'
+$changed=$edit.Invoke($store,@($original))
+$entryType.GetField('Accepted',$instance).SetValue($draft,$changed)
+$entryType.GetField('Local',$instance).SetValue($draft,$local)
+$pendingField.SetValue($draft,$null)
+$entries.Add($newId,$draft)
+$local.m_name='Unsynced edit'
+$dispatch.Invoke($null,@($null,[single]8))
+Assert-Map ($pendingField.GetValue($draft).Name -eq 'Unsynced edit') 'missing edit'
+$local.m_name='!secret'
+$capture.Invoke($null,@(,$restored))
+$sync.GetField('store',$flags).SetValue($null,$store)
+$dispatch.Invoke($null,@($null,[single]14))
+$delete=$pendingField.GetValue($draft)
+Assert-Map ($delete.Deleted -and $delete.Revision -eq $changed.Revision -and $delete.Name -eq $changed.Name) 'retried detached edit'
+$result=$edit.Invoke($store,@($original))
+Assert-Map ($result.Deleted -and $result.Revision -eq 2) 'lost edit replayed before delete'
+$entries.Clear()
+$journal.GetMethod('Forget',$instance).Invoke($journalField.GetValue($null),@($newId))
+$journal.GetMethod('Save',$instance).Invoke($journalField.GetValue($null),$null)
+'Passed dropped create, late retry, missing echo and detached edit checks.'
 [IO.Directory]::Delete($dir)
 $multiplayer=$pins.GetMethod('Multiplayer',$flags)
 Assert-Map (!$multiplayer.Invoke($null,@($true,$false))) 'solo world opted into protection'
@@ -346,3 +417,33 @@ $pins.GetMethod('FilterTable',$flags).Invoke($null,$arguments)
 Assert-Map ([object]::ReferenceEquals($restored,$arguments[0]) -and !$arguments[1]) 'filtered solo cartography'
 $pins.GetMethod('Submitting',$flags).Invoke($null,@($local,$null))
 'Passed pre-reload cancellation, offline removals, private rename recovery, conflict and solo checks.'
+
+# Exercise a full shared map and include the cost of constructing the index.
+$entries.Clear()
+$local.m_name='Not a duplicate'
+$local.m_save=$true
+$local.m_ownerID=0
+foreach($i in 1..4096) {
+    $e=[Activator]::CreateInstance($entryType,$true)
+    $a=$pinType.GetMethod('Copy',$instance).Invoke($accepted,$null)
+    $a.Name="Marker $i"
+    $shown=[Runtime.Serialization.FormatterServices]::GetUninitializedObject([Minimap+PinData])
+    $shown.m_type=$a.Type
+    $shown.m_name=$a.Name
+    $shown.m_pos=$a.Position
+    $shown.m_checked=$a.Checked
+    $entryType.GetField('Local',$instance).SetValue($e,$shown)
+    $entryType.GetField('Accepted',$instance).SetValue($e,$a)
+    $entries.Add([guid]::NewGuid().ToString('N'),$e)
+}
+$args1=[object[]]@($local)
+foreach($n in 1000,4096) {
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    $indexShared.Invoke($null,$null)
+    for($i=0;$i -lt $n;$i++){if ($already.Invoke($null,$args1)){throw 'False duplicate'}}
+    $watch.Stop()
+    "Shared pin index with 4096 records and $n lookups took $($watch.Elapsed.TotalMilliseconds) ms"
+}
+Assert-Map ($already.Invoke($null,@($shown))) 'missing exact duplicate'
+$shown.m_pos=[UnityEngine.Vector3]::new($a.Position.x,($a.Position.y+1),$a.Position.z)
+Assert-Map (!$already.Invoke($null,@($shown))) 'merged markers with different heights'

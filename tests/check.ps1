@@ -30,6 +30,15 @@ foreach ($method in $plugin.Types.Methods) {
         if ($transpiler) {
             $il = $target.Body.Instructions
             switch ($name) {
+                'TryPlacePiece' {
+                    $arms = @($il | Where-Object { $_.OpCode.Name -eq 'switch' })
+                    if ($arms.Count -ne 1 -or $arms[0].Next.OpCode.Name -ne 'br' -or
+                        $arms[0].Next.Operand.Operand -ne 'Placed ' -or
+                        $arms[0].Previous.OpCode.Name -ne 'sub' -or
+                        $arms[0].Previous.Previous.OpCode.Name -ne 'ldc.i4.1') {
+                        throw 'Review placement validation before requesting chest ownership'
+                    }
+                }
                 'PlacePiece' {
                     $hooks = @($il | Where-Object {
                         $_.Operand.FullName -eq 'UnityEngine.GameObject UnityEngine.Component::get_gameObject()'

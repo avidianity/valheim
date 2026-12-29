@@ -338,6 +338,13 @@ namespace ValheimQoL
             entry.Local.m_save = true;
             entry.Local = null;
             if (removals != null) removals.Remember(id, entry.Accepted, entry.Pending);
+            // Never retry a detached create or edit. A revision-zero deletion
+            // only queries the proposal ID. For edits, try the last accepted
+            // revision first. Either may return a newer state for Retry to check.
+            entry.Pending = entry.Accepted == null
+                ? new SharedPin { Id = id, Deleted = true, Name = "" }
+                : null;
+            entry.RetryAt = 0;
         }
 
         // Capture UI changes before disconnect or a profile reload can discard
@@ -430,7 +437,7 @@ namespace ValheimQoL
             for (int i = 0; i < pins.Count; i++)
             {
                 Pin pin = pins[i];
-                if (!pin.m_save || pin.m_ownerID != 0 || pin.m_author.IsValid || !Matches(pin, state)) continue;
+                if (!pin.m_save || Imported(pin) || !Matches(pin, state)) continue;
                 pins.RemoveAt(i);
                 return pin;
             }
@@ -460,6 +467,11 @@ namespace ValheimQoL
             Retire(proposal);
             Pin pin = entry.Local;
             if (pin == null) return;
+            ResolveLocal(map, pin, canonical);
+        }
+
+        private static void ResolveLocal(Minimap map, Pin pin, SharedPin canonical)
+        {
             if (canonical != null && Matches(pin, canonical) && Editing.GetValue(map) != pin)
                 map.RemovePin(pin);
             else pin.m_save = true;

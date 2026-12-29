@@ -33,6 +33,7 @@ namespace ValheimQoL
         private readonly Dictionary<string, int> costs = new Dictionary<string, int>();
         private readonly List<Draw> draws = new List<Draw>();
         private bool ready;
+        internal Piece.Requirement[] Requirements;
 
         internal void Require(string name, int count)
         {

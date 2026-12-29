@@ -8,7 +8,7 @@ is `artifacts\ValheimQoL.dll`.
 
 ## Shared map
 
-Install 0.3.7 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.3.8 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -22,6 +22,9 @@ Everyone in a shared world can edit its markers.
   eligible pins remain. Automatic markers, other players' pins and names
   beginning with `!` are excluded. Exact matches already received from the
   server are merged. A queued marker stays locally saved until acknowledged.
+  Claiming a legacy cartography marker keeps it out of bulk sharing. It may
+  appear unclaimed again after reload. Older saves that already lost both the
+  owner and author cannot distinguish those markers from your own.
 * Click to check, right-click to remove, or Shift + left-click to rename
   and press Enter. A rename starting with `!` removes the public marker and
   keeps a personal copy. Others may already have seen its previous name.
@@ -123,8 +126,9 @@ slot recovery and handshake warnings.
 ## Cultivator
 
 The `[Cultivator]` setting `Planting` is enabled by default. Both players and
-the server must agree on it. The cultivator can show recipes on an unmodded
-server, but this plugin blocks placing them there.
+the server must agree on it. Extra recipes register at player spawn in solo
+and compatible multiplayer worlds. Joining an unmodded server does not teach
+new custom recipes. Existing recipe history is preserved.
 
 The plugin defines 27 recipes based on the feature list of
 [Plant Everything](https://thunderstore.io/c/valheim/p/Advize/PlantEverything/).
@@ -183,7 +187,8 @@ backup is loaded automatically. Rollback discards progress since the checkpoint.
 
 1. In separate Windows PowerShell sessions run `tests/check.ps1` to verify
    patch signatures, `tests/inventory.ps1` for inventory tests, `tests/map.ps1`
-   for persistence and retries, `tests/contention.ps1` for simultaneous chest
+   for persistence and retries, `tests/imports.ps1` for legacy cartography,
+   `tests/contention.ps1` for simultaneous chest
    requests and mixed stacks, `tests/planting.ps1` for recipe cleanup, and
    `tests/controller.ps1` for navigation.
    Use `tests/check.ps1 -DedicatedDir <server directory>` for server signatures.

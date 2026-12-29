@@ -1,6 +1,6 @@
 # Valheim dedicated slots
 
-Run `node build.mjs` from the repository root with Node, curl and tar on PATH.
+Run `.\build.cmd` on 64-bit Windows with .NET Framework 4.8. The script compiles Build.cs with the included C# compiler.
 The build verifies three Thunderstore archives and stages a fresh
 `dist/BepInEx` folder. Move an existing output aside before rebuilding.
 

@@ -1,0 +1,21 @@
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <AssemblyName>ValheimQoL</AssemblyName>
+    <OutputType>Library</OutputType>
+    <OutputPath>artifacts\</OutputPath>
+    <TargetFrameworkVersion>v4.0</TargetFrameworkVersion>
+    <Managed>$(VALHEIM_DIR)\valheim_Data\Managed</Managed>
+    <Core>$(VALHEIM_DIR)\BepInEx\core</Core>
+    <FrameworkPathOverride>$(Managed)</FrameworkPathOverride>
+    <NoStdLib>true</NoStdLib>
+    <NoConfig>true</NoConfig>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="src\**\*.cs" />
+    <Reference Include="$(Core)\0Harmony.dll;$(Core)\BepInEx.dll;$(Managed)\mscorlib.dll;$(Managed)\System.dll;$(Managed)\System.Core.dll;$(Managed)\netstandard.dll;$(Managed)\assembly_valheim.dll;$(Managed)\assembly_utils.dll;$(Managed)\assembly_guiutils.dll;$(Managed)\gui_framework.dll;$(Managed)\Splatform.dll;$(Managed)\SoftReferenceableAssets.dll;$(Managed)\UnityEngine.dll;$(Managed)\UnityEngine.CoreModule.dll;$(Managed)\UnityEngine.InputLegacyModule.dll;$(Managed)\Unity.InputSystem.dll;$(Managed)\UnityEngine.PhysicsModule.dll;$(Managed)\UnityEngine.UI.dll;$(Managed)\UnityEngine.UIModule.dll;$(Managed)\UnityEngine.TextRenderingModule.dll;$(Managed)\Unity.TextMeshPro.dll">
+      <Private>False</Private>
+    </Reference>
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

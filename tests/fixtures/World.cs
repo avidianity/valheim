@@ -1,0 +1,176 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+using UnityEngine;
+using Item=ItemDrop.ItemData;
+
+class ZPackage {
+    readonly MemoryStream bytes;
+    public readonly BinaryReader reader;
+    public readonly BinaryWriter writer;
+    public ZPackage(byte[] source=null) {
+        bytes=source==null?new MemoryStream():new MemoryStream(source);
+        reader=new BinaryReader(bytes);writer=new BinaryWriter(bytes);
+    }
+    public int Size(){return (int)bytes.Length;}
+    public int GetPos(){return (int)bytes.Position;}
+    public void SetPos(int pos){bytes.Position=pos;}
+    public void Write(int x){writer.Write(x);}
+    public int ReadInt(){return reader.ReadInt32();}
+    public ushort ReadUShort(){return reader.ReadUInt16();}
+    public Vector3 ReadVector3(){return new Vector3(reader.ReadSingle(),reader.ReadSingle(),reader.ReadSingle());}
+    public byte[] GetArray(){return bytes.ToArray();}
+}
+static class Stable { public static int GetStableHashCode(this string text){return text.GetHashCode();} }
+class ZRpc {
+    public Dictionary<string,Action<ZRpc,string>> callbacks=new Dictionary<string,Action<ZRpc,string>>();
+    public string last;
+    public object payload;
+    public void Register<T>(string key,Action<ZRpc,T> callback){callbacks[key]=(s,x)=>callback(s,(T)(object)x);}
+    public void Unregister(string key){callbacks.Remove(key);}
+    public void Invoke(string key,object value){last=key;payload=value;}
+}
+class ZNetPeer {public ZRpc m_rpc=new ZRpc();}
+class ZNet : Component {
+    public enum ConnectionStatus {ErrorVersion}
+    public static ZNet instance=new ZNet();
+    public bool host=true,dedicated;
+    public ZRpc upstream;
+    public bool IsDedicated(){return dedicated;}
+    public bool IsServer(){return host;}
+    public ZRpc GetServerRPC(){return upstream;}
+}
+class ZNetScene : Component {
+    public static ZNetScene instance;
+    public Dictionary<string,GameObject> prefabs=new Dictionary<string,GameObject>();
+    public GameObject GetPrefab(string key){GameObject obj;return prefabs.TryGetValue(key,out obj)?obj:null;}
+}
+struct ZDOID { public int id; }
+class ZDOVars { public static int s_inUse=1,s_cheatedQueued=2; }
+class ZDO {
+    public long owner=1;
+    public int inUse;
+    public bool cheated;
+    public uint DataRevision;
+    public Vector3 position;
+    public ZDOID m_uid;
+    public int GetInt(int key,int d){return inUse;}
+    public bool GetBool(int key,bool d){return cheated;}
+    public long GetOwner(){return owner;}
+    public void SetOwner(long sender){owner=sender;}
+    public bool IsValid(){return true;}
+    public Vector3 GetPosition(){return position;}
+    public int GetPrefab(){return "Cart".GetStableHashCode();}
+}
+class ZDOMan {
+    public static ZDOMan instance=new ZDOMan();
+    public List<ZDO> carts=new List<ZDO>();
+    public bool fail;
+    public void ForceSendZDO(long sender,ZDOID id){}
+    public bool GetAllZDOsWithPrefabIterative(string prefab,List<ZDO> found,ref int cursor){
+        if(fail)throw new IOException();
+        found.AddRange(carts);return true;
+    }
+    public ZDO GetZDO(ZDOID id){return carts.FirstOrDefault(x=>x.m_uid.id==id.id);}
+}
+class ZNetView : Component {
+    public static bool m_forceDisableInit;
+    public bool m_persistent=true;
+    public ZDO data=new ZDO();
+    public Action<long> grant;
+    public int requests;
+    public ZDO GetZDO(){return data;}
+    public bool IsValid(){return data!=null;}
+    public bool IsOwner(){return data.owner==1;}
+    public bool HasOwner(){return data.owner!=0;}
+    public void Register(string request,Action<long> callback){grant=callback;}
+    public void InvokeRPC(string request){requests++;}
+}
+class Minimap:Component {
+    public enum PinType {None}
+    public class PinData {
+        public PinType m_type;
+        public bool m_save;
+        public Sprite m_icon;
+        public string m_name;
+        public Vector3 m_pos;
+    }
+    public List<PinData> pins=new List<PinData>();
+    public void RemovePin(PinData pin){pins.Remove(pin);}
+}
+class PieceTable : Component {
+    public List<GameObject> m_pieces=new List<GameObject>();
+    public List<Piece.PieceCategory> m_categories=new List<Piece.PieceCategory>();
+}
+class Piece : Component {
+    public enum PieceCategory {Misc}
+    public PieceCategory m_category;
+    public string m_name,m_description;
+    public Sprite m_icon;
+    public bool m_canBeRemoved,m_noInWater,m_notOnFloor,m_groundOnly,m_clipGround;
+    public bool IsPlacedByPlayer(){return true;}
+    public Requirement[] m_resources;
+    public class Requirement {
+        public ItemDrop m_resItem;
+        public int m_amount,m_amountPerLevel;
+        public bool m_recover;
+    }
+}
+class Pickable : Component { public GameObject m_itemPrefab; public float m_respawnTimeMinutes; }
+interface Interactable {}
+class Switch:Component,Interactable {}
+class Container:Component,Interactable {
+    public Inventory inventory=new Inventory();
+    public ZNetView m_nview;
+    public bool busy,accessError,allowed=true;
+    public bool IsInUse(){return busy;}
+    public Inventory GetInventory(){return inventory;}
+    bool CheckAccess(long id){
+        if(accessError)throw new InvalidOperationException("Access check unavailable");
+        return allowed;
+    }
+}
+class Smelter:Component {
+    public ZNetView m_nview;
+    public int m_maxOre=10,m_maxFuel=20;
+    public Switch m_addWoodSwitch,m_addOreSwitch;
+    public ItemDrop m_fuelItem;
+    public class Effect { public int played; public void Create(Vector3 pos,int rotation){played++;} }
+    public Effect m_fuelAddedEffects=new Effect(),m_oreAddedEffects=new Effect();
+    public class Conversion {public ItemDrop m_from;}
+    public List<Conversion> m_conversion=new List<Conversion>();
+    public List<string> queue=new List<string>();
+    public int limit=10;
+    public float fuel;
+    float GetFuel(){return fuel;}
+    void SetFuel(float value){fuel=value;}
+    int GetQueueSize(){return queue.Count;}
+    void QueueOre(string name,bool cheated){if(queue.Count<limit)queue.Add(name);}
+}
+namespace ValheimQoL {
+    static class MapSync {
+        public static bool HasSubscribers=true;
+        public static List<byte[]> packets=new List<byte[]>();
+        public static void SendCarts(ZPackage p){packets.Add(p.GetArray());}
+        public static void Tick(){}
+        public static void Register(ZNet net,ZNetPeer peer){}
+    }
+    static class MapWire {
+        public static void WritePosition(ZPackage p,Vector3 pos){
+            p.writer.Write(pos.x);p.writer.Write(pos.y);p.writer.Write(pos.z);
+        }
+    }
+    static class DiagnosticWire {public static void Register(ZNet net,ZNetPeer peer){}}
+    static class BuildChests {
+        public static bool IsChest(Container c){return c;}
+        public static Player Requester(long sender){return Player.m_localPlayer;}
+        public static bool WardAccess(Player p,Vector3 pos){return true;}
+    }
+    class BuildIntent {
+        public static BuildIntent Current=new BuildIntent();
+        public bool reserved;
+        public bool Keep(Inventory bag,long owner,long sender,float now){return reserved;}
+    }
+    static class ChestState {public static bool Current(Container chest,uint revision){return revision==0;}}
+}

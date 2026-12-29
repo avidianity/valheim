@@ -1,0 +1,537 @@
+# Run the compiled camera, melee and station patches against an offline scene.
+# Redirect external engine types only in memory. Keep the plugin's method bodies,
+# telemetry and any line probes intact. No process attaches to the running game.
+$ErrorActionPreference = 'Stop'
+$game = $env:VALHEIM_DIR
+if (!$game) { $game = "${env:ProgramFiles(x86)}\Steam\steamapps\common\Valheim" }
+$managed = "$game\valheim_Data\Managed"
+$refs = @('netstandard','UnityEngine.SharedInternalsModule','UnityEngine.CoreModule') |
+    ForEach-Object { "$managed\$_.dll" }
+foreach ($dll in $refs + "$game\BepInEx\core\Mono.Cecil.dll") {
+    [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($dll))
+}
+
+# Retain Unity's actual managed Vector2/3, Rect, KeyCode and shadow modes.
+# Host-side stand-ins supply input, transforms, clocks, physics and UI.
+$scene = @'
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace Offline {
+    public class BaseUnityPlugin {}
+    public class ManualLogSource {
+        public readonly List<string> lines = new List<string>();
+        public void LogInfo(object o) { lines.Add(o.ToString()); }
+        public void LogError(object o) { lines.Add("error " + o); }
+        public void LogWarning(object o) { lines.Add("warning " + o); }
+    }
+    public static class AccessTools {
+        public static MethodInfo Method(Type type, string name, Type[] args, Type[] generics) {
+            return type.GetMethod(name, BindingFlags.Public | BindingFlags.Instance);
+        }
+    }
+    public class Object {
+        public string name { get; set; }
+        public static implicit operator bool(Object o) { return !ReferenceEquals(o,null); }
+        public static bool operator ==(Object a,Object b) { return ReferenceEquals(a,b); }
+        public static bool operator !=(Object a,Object b) { return !ReferenceEquals(a,b); }
+        public override int GetHashCode() { return base.GetHashCode(); }
+        public override bool Equals(object o) { return ReferenceEquals(this,o); }
+        public static void Destroy(Object o) { ((GameObject)o).SetActive(false); }
+        public static T Instantiate<T>(T source, Transform parent, bool world) {
+            return (T)(object)((RectTransform)(object)source).CloneTree(parent);
+        }
+    }
+    public class GameObject : Object {
+        public bool activeSelf { get; private set; }
+        public GameObject() { activeSelf=true; }
+        public void SetActive(bool value) { activeSelf=value; }
+    }
+    public class Component : Object {
+        public GameObject gameObject { get; set; }
+        public Transform transform { get; set; }
+        public readonly List<Component> parts = new List<Component>();
+        public Component() {
+            gameObject = new GameObject();
+            transform = this as Transform ?? new Transform();
+        }
+        public T GetComponent<T>() { return parts.OfType<T>().FirstOrDefault(); }
+        public T GetComponentInChildren<T>(bool all) { return GetComponentsInChildren<T>(all).FirstOrDefault(); }
+        public T[] GetComponentsInChildren<T>(bool all) {
+            return parts.OfType<T>().Concat(transform.children.SelectMany(t=>t.GetComponentsInChildren<T>(all))).ToArray();
+        }
+        public void GetComponentsInChildren<T>(bool all, List<T> results) {
+            results.Clear(); results.AddRange(GetComponentsInChildren<T>(all));
+        }
+    }
+    public class Transform : Component {
+        public Vector3 position { get; set; }
+        public Vector3 eulerAngles { get; set; }
+        public Vector3 up { get {return Vector3.up;} }
+        public Vector3 forward { get {return Vector3.forward;} }
+        public Vector3 right { get {return Vector3.right;} }
+        public Vector3 localScale { get {return Vector3.one;} }
+        public Transform parent { get; set; }
+        public readonly List<Transform> children = new List<Transform>();
+        public bool IsChildOf(Transform t) { return t==this || (parent && parent.IsChildOf(t)); }
+        public int GetSiblingIndex(){return parent.children.IndexOf(this);}
+        public Transform GetChild(int i){return children[i];}
+    }
+    public struct Quaternion {
+        float yaw;
+        public static Quaternion identity { get {return new Quaternion();} }
+        public static Quaternion Euler(float x,float y,float z) {return new Quaternion {yaw=y};}
+        public static Vector3 operator *(Quaternion q,Vector3 v) {
+            double a=q.yaw*Math.PI/180;
+            return new Vector3((float)(v.x*Math.Cos(a)+v.z*Math.Sin(a)),v.y,(float)(v.z*Math.Cos(a)-v.x*Math.Sin(a)));
+        }
+    }
+    public static class Time {
+        public static float unscaledTime {get;set;}
+        public static float unscaledDeltaTime {get;set;}
+    }
+    public class Renderer:Component { public ShadowCastingMode shadowCastingMode { get; set; } }
+    public class Camera:Component { public float nearClipPlane { get; set; } }
+    public class GameCamera:Component {
+        public static bool free;
+        public static bool InFreeFly(){return free;}
+    }
+    public class Utils {
+        public static Camera camera;
+        public static Camera GetMainCamera(){return camera;}
+    }
+    public class VisEquipment:Component {public Transform m_helmet;}
+    public static class ZInput {
+        public static KeyCode pressed;
+        public static string[] buttons = new string[0];
+        public static bool GetButton(string name){return buttons.Contains(name);}
+        public static bool GetKeyDown(KeyCode key,bool consume){return key==pressed;}
+    }
+    public class Hud:Object {
+        public static Hud instance {get;set;}
+        public static bool radial,picking;
+        public static bool InRadial(){return radial;}
+        public static bool IsPieceSelectionVisible(){return picking;}
+    }
+    public class ZRpc {}
+    public class ZNet:Object {
+        public static ZNet instance {get;set;}
+        public bool IsServer(){return true;}
+        public ZRpc GetServerRPC(){return null;}
+    }
+    public class MessageHud {public enum MessageType {TopLeft=1,Center=2}}
+    public class Character:Component {
+        public Transform m_eye = new Transform();
+        public GameObject visual = new GameObject();
+        public Vector3 look;
+        public bool dead,teleport,cutscene,building,attached,bow;
+        public bool IsDead(){return dead;}
+        public bool IsTeleporting(){return teleport;}
+        public bool InCutscene(){return cutscene;}
+        public bool InPlaceMode(){return building;}
+        public bool IsAttached(){return attached;}
+        public bool IsDrawingBow(){return bow;}
+        public Vector3 GetHeadPoint(){return new Vector3(0,2,0);}
+        public Vector3 GetLookDir(){return look;}
+        public GameObject GetVisual(){return visual;}
+        public string lastMessage;
+        public float skill;
+        public void Message(MessageHud.MessageType t,string msg,int n,Sprite sprite,bool show){lastMessage=msg;}
+        public void RaiseSkill(Skills.SkillType t,float amount){skill+=amount;}
+    }
+    public class Humanoid:Character {
+        public Inventory bag=new Inventory();
+        public Inventory GetInventory(){return bag;}
+    }
+    public class Player:Humanoid {
+        public static Player m_localPlayer;
+        public static bool m_debugMode;
+        public bool m_autoRun,acceptInput;
+        public bool TakeInput(){return acceptInput;}
+        public CraftingStation station;
+        public CraftingStation GetCurrentCraftingStation(){return station;}
+    }
+    public class Collider:Component {}
+    public struct RaycastHit {
+        public Collider collider {get;set;}
+        public Vector3 point {get;set;}
+        public float distance {get;set;}
+    }
+    public enum QueryTriggerInteraction {UseGlobal,Ignore,Collide}
+    public static class Physics {
+        public static RaycastHit[] scene = new RaycastHit[0];
+        public static int RaycastNonAlloc(Vector3 origin,Vector3 forward,RaycastHit[] hits,float limit,int mask,QueryTriggerInteraction triggers) {
+            int n=Math.Min(hits.Length,scene.Length);
+            Array.Copy(scene,hits,n);return n;
+        }
+    }
+    public class Attack {
+        public enum AttackType {Horizontal,Vertical}
+        public AttackType m_attackType;
+        public float m_attackHeight,m_attackAngle,m_attackOffset,m_attackRange;
+        public bool m_pickaxeSpecial,m_harvest;
+    }
+    public class Skills {public enum SkillType {Swords=1,Bows=8,Crafting=107}}
+    public class ItemDrop {
+        public class ItemData {
+            public class SharedData {public Skills.SkillType m_skillType;}
+            public SharedData m_shared = new SharedData();
+            public float m_durability;
+            public bool eligible;
+            public float GetMaxDurability(){return 100f;}
+        }
+    }
+    public class Inventory {
+        public List<ItemDrop.ItemData> items=new List<ItemDrop.ItemData>();
+        public void GetWornItems(List<ItemDrop.ItemData> worn){worn.AddRange(items);}
+    }
+    public struct ZDOID {}
+    public class EffectList {
+        public int runs;
+        public GameObject[] Create(Vector3 p, Quaternion q, Transform t,float scale,int variant,ZDOID id){runs++;return null;}
+    }
+    public class CraftingStation:Component {
+        public bool m_canRepair,near,usable;
+        public EffectList m_repairItemDoneEffects=new EffectList();
+        public bool InUseDistance(Humanoid player){return near;}
+        public bool CheckUsable(Player player,bool display){return usable;}
+    }
+    public class InventoryGui:Object {
+        public int refresh,craft;
+        public bool fail;
+        public bool CanRepair(ItemDrop.ItemData item){if(fail)throw new InvalidOperationException();return item.eligible;}
+        public void UpdateRepair(){refresh++;}
+        public void UpdateCraftingPanel(bool reset){craft++;}
+    }
+    public class Behaviour:Component {public bool enabled {get;set;}}
+    public class UIGamePad:Behaviour {}
+    public class UITooltip:Behaviour {public string m_topic,m_text;}
+    public class Graphic:Behaviour {public Color color {get;set;}}
+    public class Image:Graphic {}
+    public class Selectable:Behaviour {
+        public bool interactable {get;set;}
+        public Navigation navigation {get;set;}
+        public bool IsInteractable(){return interactable;}
+    }
+    public struct Navigation {
+        public enum Mode {None}
+        public Mode mode {get;set;}
+    }
+    public delegate void UnityAction();
+    public class UnityEvent {
+        UnityAction clicked;
+        public void AddListener(UnityAction listener){clicked+=listener;}
+        public void Invoke(){clicked();}
+    }
+    public class Button:Selectable {
+        public class ButtonClickedEvent:UnityEvent {}
+        public ButtonClickedEvent onClick {get;set;}
+    }
+    public class RectTransform:Transform {
+        public Rect rect {get;set;}
+        public Vector2 anchoredPosition {get;set;}
+        public RectTransform CloneTree(Transform container) {
+            var copy=new RectTransform {parent=container,rect=rect};
+            foreach(var part in parts) {
+                var clone=(Component)Activator.CreateInstance(part.GetType());
+                clone.transform=copy;copy.parts.Add(clone);
+            }
+            foreach(var child in children.Cast<RectTransform>()) copy.children.Add(child.CloneTree(copy));
+            return copy;
+        }
+    }
+}
+'@
+
+
+Add-Type -TypeDefinition $scene -ReferencedAssemblies ($refs + 'System.Core.dll')
+$fixture = [Offline.Player].Assembly
+$assembly = [Mono.Cecil.AssemblyDefinition]::ReadAssembly("$PSScriptRoot\..\artifacts\ValheimQoL.dll")
+$stream=[IO.MemoryStream]::new()
+try {
+    $module=$assembly.MainModule
+    $scope=$module.ImportReference([Offline.Player]).Scope
+    foreach ($type in $module.GetTypeReferences()) {
+        if ($type.DeclaringType -or $type.Namespace -like 'System*') {continue}
+        if ($fixture.GetType("Offline.$($type.Name)")) {
+            $type.Namespace='Offline'
+            $type.Scope=$scope
+        }
+    }
+    $assembly.Write($stream)
+    $mod=[Reflection.Assembly]::Load($stream.ToArray())
+} finally { $assembly.Dispose();$stream.Dispose() }
+
+$flags=[Reflection.BindingFlags]'Static,NonPublic'
+function Get-Patch($type,$name) { $mod.GetType("ValheimQoL.$type",$true).GetMethod($name,$flags) }
+function Get-State($type,$name) { $mod.GetType("ValheimQoL.$type",$true).GetField($name,$flags).GetValue($null) }
+function Set-State($type,$name,$value) { $mod.GetType("ValheimQoL.$type",$true).GetField($name,$flags).SetValue($null,$value) }
+function Invoke-Patch($type,$name) { (Get-Patch $type $name).Invoke($null,$args) }
+function Test-Toggle($type,$name) {
+    $values=[object[]]@($false)
+    [void](Get-Patch $type $name).Invoke($null,$values)
+    return $values[0]
+}
+function Assert-Scene([bool]$ok,$label) { if (!$ok) {throw "Scene check failed for $label"} }
+function Assert-Point($actual,$x,$y,$z) {
+    $expected=[UnityEngine.Vector3]::new($x,$y,$z)
+    Assert-Scene ([UnityEngine.Vector3]::Distance($expected,$actual) -lt 0.0001) "position $actual vs $expected"
+}
+$logger=[Offline.ManualLogSource]::new()
+Set-State Plugin Log $logger
+Set-State Plugin BuildToggleAllowed $true
+Set-State Plugin BuildKey ([UnityEngine.KeyCode]::B)
+Set-State Plugin FirstPersonKey ([UnityEngine.KeyCode]::F6)
+Set-State Plugin BuildRadius ([single]5)
+Set-State Plugin VerticalMelee $true
+$player=[Offline.Player]::new()
+$other=[Offline.Player]::new()
+[Offline.Player]::m_localPlayer=$player
+[Offline.Hud]::instance=[Offline.Hud]::new()
+[Offline.ZNet]::instance=[Offline.ZNet]::new()
+$player.acceptInput=$true
+$player.building=$true
+Assert-Scene (!(Test-Toggle BuildCamera Toggle)) 'camera on by default'
+[Offline.ZInput]::pressed=[UnityEngine.KeyCode]::B
+Assert-Scene (Test-Toggle BuildCamera Toggle) 'build camera start'
+
+$rig=[Offline.GameCamera]::new()
+$move=[UnityEngine.Vector3]::forward
+$player.m_autoRun=$true
+$controls=[object[]]@($player,$move,$true,$true,$true,$true,$true)
+$route=Get-Patch BuildCamera RouteMovement
+[void]$route.Invoke($null,$controls)
+Assert-Point $controls[1] 0 0 0
+Assert-Scene (!$player.m_autoRun -and $controls[2..6] -notcontains $true) 'avatar input blocked while building'
+$controls=[object[]]@($other,$move,$true,$true,$true,$true,$true)
+[void]$route.Invoke($null,$controls)
+Assert-Point $controls[1] 0 0 1
+Assert-Scene ($controls[2..6] -notcontains $false) 'remote input preserved'
+$rig.transform.eulerAngles=[UnityEngine.Vector3]::new(0,90,0)
+Invoke-Patch BuildCamera Move $rig ([single]1) $true
+Assert-Point $rig.transform.position 4 0 0
+[Offline.ZInput]::buttons=@('Run')
+Invoke-Patch BuildCamera Move $rig ([single]1) $false
+Assert-Point $rig.transform.position 5 0 0
+[void]$route.Invoke($null,([object[]]@($player,[UnityEngine.Vector3]::zero,$false,$false,$false,$false,$false)))
+$rig.transform.position=[UnityEngine.Vector3]::zero
+[Offline.ZInput]::buttons=@('JoyJump','JoyRun')
+Invoke-Patch BuildCamera Move $rig ([single]0.25) $true
+Assert-Point $rig.transform.position 0 2.5 0
+[Offline.ZInput]::buttons=@('Crouch')
+Invoke-Patch BuildCamera Move $rig ([single]0.5) $false
+Assert-Point $rig.transform.position 0 0.5 0
+[Offline.Hud]::radial=$true
+Invoke-Patch BuildCamera Move $rig ([single]1) $false
+Assert-Point $rig.transform.position 0 0.5 0
+[Offline.Hud]::radial=$false
+Assert-Scene (!(Test-Toggle BuildCamera Toggle) -and !(Invoke-Patch BuildCamera get_Active)) 'shortcut releases camera'
+[Offline.Player]::m_debugMode=$true
+Assert-Scene (!(Test-Toggle BuildCamera Toggle)) 'debug key reserved'
+[Offline.Player]::m_debugMode=$false
+foreach ($state in 'dead','teleport','cutscene','attached') {
+    Assert-Scene (Test-Toggle BuildCamera Toggle) "enter before $state"
+    $player.$state=$true
+    Assert-Scene (!(Test-Toggle BuildCamera Toggle) -and !(Invoke-Patch BuildCamera get_Active)) "release during $state"
+    $player.$state=$false
+}
+$player.building=$false
+Assert-Scene (!(Test-Toggle BuildCamera Toggle)) 'must have hammer selected'
+Invoke-Patch BuildCamera Move $rig ([single]1) $false
+Assert-Point $rig.transform.position 0 0.5 0
+
+# The helmet changes shadow mode, but the body and hands remain visible.
+$camera=[Offline.Camera]::new()
+$camera.nearClipPlane=0.3
+$gear=[Offline.VisEquipment]::new()
+$gear.m_helmet=[Offline.Transform]::new()
+$player.parts.Add($gear)
+$helmet=[Offline.Renderer]::new()
+$helmet.shadowCastingMode='On'
+$shadow=[Offline.Renderer]::new()
+$shadow.shadowCastingMode='ShadowsOnly'
+$gear.m_helmet.parts.Add($helmet)
+$gear.m_helmet.parts.Add($shadow)
+$player.parts.Add([Offline.Renderer]::new())
+Invoke-Patch FirstPerson BeginFrame
+Assert-Scene (!(Test-Toggle FirstPerson ChooseView)) 'disabled first person'
+Set-State Plugin FirstPersonEnabled $true
+Set-State Plugin CameraDiagnostics $true
+[Offline.ZInput]::pressed=[UnityEngine.KeyCode]::F6
+Assert-Scene (Test-Toggle FirstPerson ChooseView) 'first person shortcut'
+[Offline.ZInput]::pressed=[UnityEngine.KeyCode]::None
+$position=Get-Patch FirstPerson SetPosition
+$pose=[object[]]@($camera,[UnityEngine.Vector3]::zero,$true)
+[void]$position.Invoke($null,$pose)
+Assert-Point $pose[1] 0 2.15 0.071
+Assert-Scene ($camera.nearClipPlane -eq [single]0.17 -and !(Invoke-Patch FirstPerson AllowVanillaClip $camera)) 'near clipping pinned'
+[Offline.Time]::unscaledDeltaTime=0.016
+Invoke-Patch FirstPerson FinishFrame
+Assert-Scene ($helmet.shadowCastingMode -eq 'ShadowsOnly' -and $player.parts[1].shadowCastingMode -eq 'Off') 'hide helmet only'
+Assert-Scene (!(Invoke-Patch FirstPerson KeepHandsVisible $player $false)) 'own hands cannot disappear'
+Assert-Scene (Invoke-Patch FirstPerson KeepHandsVisible $other $false) 'other player unchanged'
+$player.bow=$true
+[void]$position.Invoke($null,$pose)
+Assert-Point $pose[1] 0 2.2 0
+$player.bow=$false
+$camera.nearClipPlane=0.18
+[Offline.Time]::unscaledDeltaTime=0.06
+Invoke-Patch FirstPerson FinishFrame
+Assert-Scene ((Get-State CameraStats frames) -eq 2 -and (Get-State CameraStats slow) -eq 1 -and
+    (Get-State CameraStats changes) -eq 1) 'camera diagnostic frame sampling'
+$gear.m_helmet.parts.Clear()
+Invoke-Patch FirstPerson OutfitChanged ([Offline.VisEquipment]::new())
+Invoke-Patch FirstPerson FinishFrame
+Assert-Scene ($helmet.shadowCastingMode -eq 'ShadowsOnly') 'other outfit cannot invalidate cache'
+Invoke-Patch FirstPerson OutfitChanged $gear
+Invoke-Patch FirstPerson FinishFrame
+Assert-Scene ($helmet.shadowCastingMode -eq 'On' -and $shadow.shadowCastingMode -eq 'ShadowsOnly') 'removed gear restored'
+$gear.m_helmet.parts.Add($helmet)
+[Offline.Time]::unscaledTime=2
+[Offline.Time]::unscaledDeltaTime=10
+Invoke-Patch FirstPerson FinishFrame
+Assert-Scene ((Get-State CameraStats frames) -eq 0 -and $helmet.shadowCastingMode -eq 'ShadowsOnly') 'refresh period and diagnostics reset'
+Assert-Scene ([bool]($logger.lines -match 'frames=5 .*clipChanges=1 hidden=1')) 'camera stats emitted'
+[Offline.ZInput]::pressed=[UnityEngine.KeyCode]::F6
+Assert-Scene (!(Test-Toggle FirstPerson ChooseView)) 'toggle off'
+Assert-Scene ($camera.nearClipPlane -eq [single]0.3 -and (Invoke-Patch FirstPerson AllowVanillaClip $camera)) 'restore vanilla clipping'
+Invoke-Patch FirstPerson BeginFrame
+Invoke-Patch FirstPerson FinishFrame
+Assert-Scene ($helmet.shadowCastingMode -eq 'On' -and (Invoke-Patch FirstPerson KeepHandsVisible $player $false)) 'release renderer and hands'
+Assert-Scene (Test-Toggle FirstPerson ChooseView) 'toggle on after release'
+[void]$position.Invoke($null,$pose)
+$player.visual=$null
+Invoke-Patch FirstPerson FinishFrame
+Assert-Scene ($camera.nearClipPlane -eq [single]0.3) 'missing visual restores clipping'
+Invoke-Patch FirstPerson Detach
+Assert-Scene (!(Get-State FirstPerson selected)) 'scene unload clears preference'
+Set-State Plugin CameraDiagnostics $false
+Invoke-Patch CameraStats Sample $camera 0
+Assert-Scene ((Get-State CameraStats frames) -eq 0) 'disabled frame tracking'
+
+# Run the attack patch end to end, including unordered hits and blocked rays.
+$attack=[Offline.Attack]::new()
+$attack.m_attackHeight=1
+$attack.m_attackRange=2
+$attack.m_attackAngle=75
+$weapon=[Offline.ItemDrop+ItemData]::new()
+$weapon.m_shared.m_skillType='Swords'
+$aim=Get-Patch MeleeAim Aim
+function Get-Swing {
+    $call=[object[]]@($attack,$player.transform,[UnityEngine.Vector3]::forward,$player,$weapon,1)
+    [void]$aim.Invoke($null,$call)
+    return $call[2]
+}
+function New-Hit($height,$distance,$parent) {
+    $hit=[Offline.RaycastHit]::new()
+    $hit.point=[UnityEngine.Vector3]::new(0,$height,1)
+    $hit.distance=$distance
+    $hit.collider=[Offline.Collider]::new()
+    $hit.collider.transform.parent=$parent
+    return $hit
+}
+$player.look=[UnityEngine.Vector3]::new(0,-0.6,0.8)
+Assert-Point (Get-Swing) 0 -0.6 0.8
+[Offline.Utils]::camera=$camera
+[Offline.Physics]::scene=@((New-Hit 0.25 3 $null),(New-Hit 0 1 $player.transform),(New-Hit 1.75 2 $null),(New-Hit 1 4 $null))
+Assert-Point (Get-Swing) 0 0.6 0.8
+[Offline.Physics]::scene=[Offline.RaycastHit[]]::new(24)
+Assert-Point (Get-Swing) 0 -0.6 0.8
+$attack.m_attackAngle=360
+Assert-Point (Get-Swing) 0 0 1
+$attack.m_attackAngle=75
+$attack.m_pickaxeSpecial=$true
+Assert-Point (Get-Swing) 0 0 1
+$attack.m_pickaxeSpecial=$false
+$weapon.m_shared.m_skillType='Bows'
+Assert-Point (Get-Swing) 0 0 1
+$weapon.m_shared.m_skillType='Swords'
+[Offline.GameCamera]::free=$true
+Assert-Point (Get-Swing) 0 0 1
+[Offline.GameCamera]::free=$false
+foreach ($bad in [single]::NaN,[single]::NegativeInfinity,[single]::PositiveInfinity) {
+    Assert-Point (Invoke-Patch MeleeAim Tilt $move $bad) 0 0 1
+}
+Assert-Point (Invoke-Patch MeleeAim Tilt ([UnityEngine.Vector3]::up) ([single]0.25)) 0 1 0
+
+# Clone a stock repair control and follow the listener through to the real repair loop.
+$gui=[Offline.InventoryGui]::new()
+$station=[Offline.CraftingStation]::new()
+$station.m_canRepair=$station.usable=$station.near=$true
+$stock=[Offline.Button]::new()
+$panel=[Offline.RectTransform]::new()
+$panel.rect=[UnityEngine.Rect]::new(0,0,50,40)
+$panel.anchoredPosition=[UnityEngine.Vector2]::new(20,80)
+$light=[Offline.Image]::new()
+$selection=[Offline.RectTransform]::new()
+foreach ($part in $stock,$light) {
+    $t=[Offline.RectTransform]::new()
+    $t.parent=$panel
+    $t.parts.Add($part)
+    $part.transform=$t
+    $panel.children.Add($t)
+}
+$selection.parent=$panel
+$panel.children.Add($selection)
+$panel.parts.Add([Offline.UIGamePad]::new())
+$panel.parts.Add([Offline.UITooltip]::new())
+$stock.interactable=$true
+function Sync-Station {Invoke-Patch RepairAll Sync $gui $stock $panel $light $selection}
+Sync-Station
+Assert-Scene ($null -eq (Get-State RepairAll root)) 'station required'
+$player.station=$station
+Sync-Station
+if (Get-State RepairAll failed) {throw ($logger.lines -join "`n")}
+$root=Get-State RepairAll root
+$button=Get-State RepairAll button
+Assert-Scene ($root.anchoredPosition.x -eq 20 -and $root.anchoredPosition.y -eq 36) 'button below stock frame'
+Assert-Scene ($button.interactable -and !$root.GetChild(2).gameObject.activeSelf -and
+    !$root.parts[0].enabled -and $root.parts[1].m_topic -eq 'Repair all') 'clone bindings and tooltip'
+$light.gameObject.SetActive($false)
+$stock.interactable=$false
+Sync-Station
+Assert-Scene (!$button.interactable -and !(Get-State RepairAll glow).gameObject.activeSelf) 'match vanilla disabled glow'
+$wood=[Offline.ItemDrop+ItemData]::new()
+$metal=[Offline.ItemDrop+ItemData]::new()
+$wood.eligible=$true
+$wood.m_durability=25
+$player.bag.items.Add($wood)
+$player.bag.items.Add($metal)
+$button.onClick.Invoke()
+$stock.interactable=$true
+Sync-Station
+foreach ($flag in 'near','usable','m_canRepair') {
+    $station.$flag=$false
+    $button.onClick.Invoke()
+    $station.$flag=$true
+}
+Assert-Scene ($player.skill -eq 0 -and $wood.m_durability -eq 25) 'repair requires enabled button and usable station'
+$button.onClick.Invoke()
+Assert-Scene ($wood.m_durability -eq 100 -and $metal.m_durability -eq 0 -and $player.skill -eq 0.75 -and
+    $gui.refresh -eq 1 -and $gui.craft -eq 1 -and $player.lastMessage -eq 'Repaired 1 item') 'repair click'
+$button.onClick.Invoke()
+Assert-Scene ($station.m_repairItemDoneEffects.runs -eq 1 -and $player.skill -eq 0.75) 'no repeated awards'
+$metal.eligible=$true
+$wood.m_durability=0
+$button.onClick.Invoke()
+Assert-Scene ($player.lastMessage -eq 'Repaired 2 items' -and $player.skill -eq 2.75) 'multi-item repair'
+$gui.fail=$true
+$button.onClick.Invoke()
+Assert-Scene ($logger.lines[-1] -like 'error *') 'repair listener logs exceptions'
+$player.station=$null
+Sync-Station
+Assert-Scene (!$root.gameObject.activeSelf) 'hidden on leaving station'
+$player.station=$station
+Sync-Station
+Assert-Scene ($root.gameObject.activeSelf -and (Get-State RepairAll root) -eq $root) 'same button when returning'
+Invoke-Patch RepairAll Destroy $gui
+Assert-Scene (!(Get-State RepairAll root) -and !$root.gameObject.activeSelf) 'panel cleaned up'
+$stock.transform=[Offline.Transform]::new()
+Sync-Station
+Assert-Scene ((Get-State RepairAll failed) -and $logger.lines[-1] -like 'warning *') 'invalid panel fails closed'
+Invoke-Patch RepairAll Destroy $gui
+'Passed build and first-person cameras, renderer restoration, frame sampling, melee and station button behavior.'

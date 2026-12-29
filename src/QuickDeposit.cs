@@ -1,0 +1,248 @@
+using System;
+using HarmonyLib;
+using UnityEngine;
+using Item = ItemDrop.ItemData;
+
+namespace ValheimQoL
+{
+    [HarmonyPatch]
+    internal static class QuickDeposit
+    {
+        private const string Request = "ValheimQoL.DepositAccess";
+        // Use the exact view selected by vanilla Awake, including parent
+        // smelter views and containers with a root override.
+        private static readonly System.Reflection.FieldInfo ChestView = AccessTools.Field(typeof(Container), "m_nview");
+        private static readonly System.Reflection.FieldInfo MachineView = AccessTools.Field(typeof(Smelter), "m_nview");
+        private static readonly Func<Container, long, bool> CheckAccess =
+            (Func<Container, long, bool>)Delegate.CreateDelegate(typeof(Func<Container, long, bool>),
+                AccessTools.Method(typeof(Container), "CheckAccess"));
+        private static int consumedFrame = -1;
+        private static Component pending;
+        private static float until;
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Container), "Awake")]
+        private static void Chest(Container __instance, ZNetView ___m_nview)
+        {
+            if (BuildChests.IsChest(__instance)) Register(__instance, ___m_nview);
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Smelter), "Awake")]
+        private static void Machine(Smelter __instance, ZNetView ___m_nview)
+        {
+            Register(__instance, ___m_nview);
+        }
+
+        private static void Register(Component target, ZNetView view)
+        {
+            if (view && view.IsValid()) view.Register(Request, sender => Grant(target, view, sender));
+        }
+
+        // Only transfer ownership. The requesting client must still be at
+        // the same input and recheck capacity before moving any items.
+        private static void Grant(Component target, ZNetView view, long sender)
+        {
+            if (!target || !view || !view.IsValid() || !view.IsOwner() || sender == 0) return;
+            var player = BuildChests.Requester(sender);
+            if (!Allowed(target, view, player)) return;
+            var zdo = view.GetZDO();
+            if (target is Container && BuildIntent.Current.Keep(((Container)target).GetInventory(),
+                zdo.GetOwner(), sender, Time.unscaledTime)) return;
+            ZDOMan.instance.ForceSendZDO(sender, zdo.m_uid);
+            zdo.SetOwner(sender);
+        }
+
+        private static bool Allowed(Component target, ZNetView view, Player player)
+        {
+            if (!player || player.IsDead() || player.IsTeleporting() || player.GetPlayerID() == 0) return false;
+            var pos = target.transform.position;
+            if (Vector3.Distance(player.transform.position, pos) > player.m_maxInteractDistance + 2f ||
+                !BuildChests.WardAccess(player, pos)) return false;
+            return !(target is Container) || Accessible((Container)target, view, player);
+        }
+
+        private static bool Accessible(Container chest, ZNetView view, Player player)
+        {
+            var piece = chest.GetComponent<Piece>();
+            return piece && piece.IsPlacedByPlayer() && !chest.IsInUse() && chest.GetInventory() != null &&
+                view.GetZDO().GetInt(ZDOVars.s_inUse, 0) == 0 && CheckAccess(chest, player.GetPlayerID());
+        }
+
+        private static Smelter MachineAt(Switch input)
+        {
+            var machine = input.GetComponentInParent<Smelter>();
+            return machine && (machine.m_addOreSwitch == input || machine.m_addWoodSwitch == input) ? machine : null;
+        }
+
+        private static Component Target(GameObject hovered)
+        {
+            if (!hovered) return null;
+            var use = hovered.GetComponentInParent<Interactable>();
+            var input = use as Switch;
+            if (input && MachineAt(input)) return input;
+            var chest = use as Container;
+            return BuildChests.IsChest(chest) ? chest : null;
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Container), "GetHoverText")]
+        private static void ChestHint(Container __instance, ref string __result)
+        {
+            if (Plugin.DepositKey != KeyCode.None && BuildChests.IsChest(__instance) && FeatureHandshake.CompatibleWorld)
+                __result += Hint("Stack materials");
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Switch), "GetHoverText")]
+        private static void InputHint(Switch __instance, ref string __result)
+        {
+            if (Plugin.DepositKey != KeyCode.None && MachineAt(__instance) && FeatureHandshake.CompatibleWorld)
+                __result += Hint("Fill input");
+        }
+
+        private static string Hint(string text)
+        {
+            return "\n[<color=yellow><b>" + Plugin.DepositKey + "</b></color>] " + text;
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Player), "StartGuardianPower")]
+        private static bool Power(Player __instance)
+        {
+            return __instance != Player.m_localPlayer || consumedFrame != Time.frameCount;
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "OnDestroy")]
+        private static void Reset() { pending = null; consumedFrame = -1; }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Player), "UpdateHover")]
+        private static void Hover(Player __instance)
+        {
+            if (Plugin.DepositKey == KeyCode.None || __instance != Player.m_localPlayer) return;
+            bool pressed = ZInput.GetKeyDown(Plugin.DepositKey, false);
+            if (!pressed && !pending) return;
+            try { Handle(__instance, pressed); }
+            catch (Exception e)
+            {
+                pending = null;
+                Diagnostics.Event(DiagEvent.DepositFailure);
+                Plugin.Log.LogError(e);
+            }
+        }
+
+        private static void Handle(Player player, bool pressed)
+        {
+            var previous = pending;
+            pending = null;
+            var input = CanDeposit() ? Target(player.GetHoverObject()) : null;
+            if (previous && input != previous) Diagnostics.Count(DiagEvent.DepositCancelled);
+            if (!input || (!pressed && input != previous)) return;
+            if (pressed) consumedFrame = Time.frameCount;
+            if (player.InAttack() || player.InDodge()) return;
+            Deposit(player, input, pressed);
+        }
+
+        private static bool CanDeposit()
+        {
+            return !InventoryGui.IsVisible() && !BuildCamera.Active && Plugin.CameraInputAllowed() &&
+                FeatureHandshake.CompatibleWorld;
+        }
+
+        private static void Deposit(Player player, Component input, bool pressed)
+        {
+            Component root = input is Switch ? (Component)MachineAt((Switch)input) : input;
+            var view = (ZNetView)(root is Container ? ChestView : MachineView).GetValue(root);
+            if (!view || !view.HasOwner() || !Allowed(root, view, player))
+            {
+                Diagnostics.Count(DiagEvent.DepositBlocked);
+                player.Message(MessageHud.MessageType.TopLeft, "Storage unavailable");
+                return;
+            }
+            if (!Ready(player, input, view, pressed)) return;
+            long timer = Diagnostics.StartTimer();
+            var chest = root as Container;
+            int moved = chest ? DepositChest(player, chest, view) :
+                MachineFill.Load(player.GetInventory(), (Smelter)root, (Switch)input, view);
+            Diagnostics.Event(DiagEvent.QuickDeposit, chest ? 0 : 1, moved);
+            Diagnostics.Elapsed(DiagEvent.DepositTiming, timer);
+            player.Message(MessageHud.MessageType.TopLeft, moved > 0 ? "Deposited " + moved : "No matching items or space");
+        }
+
+        private static bool Ready(Player player, Component input, ZNetView view, bool pressed)
+        {
+            float now = Time.unscaledTime;
+            if (pressed) until = now + 2f;
+            if (now >= until)
+            {
+                Diagnostics.Count(DiagEvent.DepositTimeout);
+                player.Message(MessageHud.MessageType.TopLeft, "Access timed out");
+                return false;
+            }
+            if (view.IsOwner())
+            {
+                var chest = input as Container;
+                if (!chest || ChestState.Current(chest, view.GetZDO().DataRevision)) return true;
+            }
+            else if (pressed) view.InvokeRPC(Request);
+            if (pressed) Diagnostics.Count(DiagEvent.DepositWaiting);
+            pending = input;
+            return false;
+        }
+
+        internal static bool Material(Item item)
+        {
+            return item.m_shared.m_itemType == ItemDrop.ItemData.ItemType.Material &&
+                item.m_gridPos.y >= 0 && item.m_gridPos.y < 4 && item.m_stack > 0 &&
+                item.m_worldLevel >= Game.m_worldLevel && !item.m_equipped;
+        }
+
+        private static int DepositChest(Player player, Container chest, ZNetView view)
+        {
+            var inventory = chest.GetInventory();
+            return Stack(player.GetInventory(), inventory, () =>
+                chest && view && view.IsValid() && view.IsOwner() && inventory == chest.GetInventory() &&
+                Accessible(chest, view, player) && ChestState.Current(chest, view.GetZDO().DataRevision));
+        }
+
+        internal static int Stack(Inventory bag, Inventory chest, Func<bool> writable)
+        {
+            if (bag == chest) return 0;
+            int before = chest.CountItems(null, -1, true);
+            foreach (var item in bag.GetAllItems().ToArray())
+                if (Material(item) && chest.ContainsItemByName(item.m_shared.m_name))
+                    MoveStack(bag, chest, item, writable);
+            int moved = chest.CountItems(null, -1, true) - before;
+            Diagnostics.Count(DiagEvent.ChestStored, moved);
+            return moved;
+        }
+
+        // Inventory callbacks can move another stack or close access between
+        // transfers. Vanilla adds to the destination before debiting the bag.
+        private static void MoveStack(Inventory bag, Inventory chest, Item item, Func<bool> writable)
+        {
+            if (chest.GetEmptySlots() > 0)
+            {
+                if (writable() && bag.ContainsItem(item)) chest.MoveItemToThis(bag, item);
+                return;
+            }
+            FillPartialStacks(bag, chest, item, writable);
+        }
+
+        private static void FillPartialStacks(Inventory bag, Inventory chest, Item item, Func<bool> writable)
+        {
+            // A full grid can still absorb partial stacks. The generic move
+            // attempts to place the remainder in slot (-1,-1) and logs a warning.
+            foreach (var stack in chest.GetAllItems().ToArray())
+            {
+                int room = stack.m_shared.m_maxStackSize - stack.m_stack;
+                if (room <= 0 || !CanMerge(stack, item)) continue;
+                if (!writable() || !bag.ContainsItem(item) || !chest.ContainsItem(stack)) return;
+                chest.MoveItemToThis(bag, item, Math.Min(room, item.m_stack), stack.m_gridPos.x, stack.m_gridPos.y);
+                if (item.m_stack <= 0) return;
+            }
+        }
+
+        private static bool CanMerge(Item stack, Item item)
+        {
+            // The targeted move does not propagate the source's cheat flag.
+            return (!item.m_cheated || stack.m_cheated) && stack.IsSameType(item) &&
+                stack.m_worldLevel == item.m_worldLevel;
+        }
+    }
+}

@@ -1,0 +1,330 @@
+using System;
+using System.Collections.Generic;
+using HarmonyLib;
+using UnityEngine;
+
+namespace ValheimQoL
+{
+    [HarmonyPatch]
+    internal static class BuildChests
+    {
+        private const string CraftRequest = "ValheimQoL.RequestCraftChest";
+        private const string Request = "ValheimQoL.RequestBuildChest";
+        private static readonly HashSet<string> ChestPrefabs = new HashSet<string>
+        {
+            "piece_chest_wood", "piece_chest", "piece_chest_blackmetal", "piece_chest_grausten",
+            "piece_chest_barrel", "piece_chest_warderobe", "piece_chest_treasure"
+        };
+        private static readonly List<CraftingStation> Stations =
+            (List<CraftingStation>)AccessTools.Field(typeof(CraftingStation), "m_allStations").GetValue(null);
+        private static readonly Dictionary<ZNetView, Container> Storage = new Dictionary<ZNetView, Container>();
+        private static readonly HashSet<ZNetView> Open = new HashSet<ZNetView>();
+        private static readonly List<Container> Cached = new List<Container>();
+        private static readonly List<Container> Remote = new List<Container>();
+        private static BuildIntent Intent { get { return BuildIntent.Current; } }
+        private static readonly Func<PrivateArea, bool> Enabled =
+            (Func<PrivateArea, bool>)Delegate.CreateDelegate(typeof(Func<PrivateArea, bool>),
+                AccessTools.Method(typeof(PrivateArea), "IsEnabled"));
+        private static readonly Func<PrivateArea, long, bool> Permitted =
+            (Func<PrivateArea, long, bool>)Delegate.CreateDelegate(typeof(Func<PrivateArea, long, bool>),
+                AccessTools.Method(typeof(PrivateArea), "IsPermitted"));
+        private static readonly List<PrivateArea> Wards =
+            (List<PrivateArea>)AccessTools.Field(typeof(PrivateArea), "m_allAreas").GetValue(null);
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Container), "Awake")]
+        private static void Register(Container __instance, ZNetView ___m_nview, Piece ___m_piece)
+        {
+            // The creator is assigned after Awake when a new piece is built.
+            if (!Plugin.ChestBuilding && !Plugin.ChestCrafting) return;
+            if (!___m_nview || !___m_nview.IsValid() || !___m_piece ||
+                !ChestPrefabs.Contains(Utils.GetPrefabName(__instance.gameObject)) ||
+                __instance.m_privacy != Container.PrivacySetting.Public || Storage.ContainsKey(___m_nview)) return;
+            RegisterStorage(___m_nview, __instance);
+        }
+
+        private static void RegisterStorage(ZNetView view, Container chest)
+        {
+            Storage.Add(view, chest);
+            if (view.GetZDO().GetInt(ZDOVars.s_inUse, 0) != 0) Open.Add(view);
+            InvalidateMenus();
+            if (Plugin.ChestBuilding) view.Register(Request, sender => Grant(chest, view, sender, false));
+            if (Plugin.ChestCrafting) view.Register(CraftRequest, sender => Grant(chest, view, sender, true));
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(ZNetView), "OnDestroy")]
+        private static void Forget(ZNetView __instance)
+        {
+            if (!Storage.Remove(__instance)) return;
+            Open.Remove(__instance);
+            InvalidateMenus();
+        }
+
+        internal static void InvalidateMenus()
+        {
+            BuildFromChests.Invalidate();
+            CraftFromChests.Invalidate();
+        }
+
+        // SetInUse updates the visual immediately. Remote changes also pass
+        // through this path when the replicated chest state arrives.
+        [HarmonyPostfix, HarmonyPatch(typeof(Container), "UpdateUseVisual")]
+        private static void UseChanged(ZNetView ___m_nview)
+        {
+            if (!___m_nview || !Storage.ContainsKey(___m_nview) || !___m_nview.IsValid()) return;
+            bool busy = ___m_nview.GetZDO().GetInt(ZDOVars.s_inUse, 0) != 0;
+            if (busy ? Open.Add(___m_nview) : Open.Remove(___m_nview)) InvalidateMenus();
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Container), "OnContainerChanged")]
+        private static void ContentsChanged(ZNetView ___m_nview)
+        {
+            if (___m_nview && Storage.ContainsKey(___m_nview)) InvalidateMenus();
+        }
+
+        private struct StationRange
+        {
+            internal Vector3 Center;
+            internal float Radius;
+        }
+
+        private static List<StationRange> Ranges(Player player)
+        {
+            var ranges = new List<StationRange>();
+            if (!Plugin.ChestBuilding || !CanAccess(player)) return ranges;
+            // Peers may enumerate overlapping workbenches in different orders.
+            Vector3 position = player.transform.position;
+            foreach (CraftingStation station in Stations)
+            {
+                if (!station || station.m_name != "$piece_workbench") continue;
+                float radius = station.GetStationBuildRange();
+                Vector3 center = station.transform.position;
+                if (Utils.DistanceXZ(position, center) < radius)
+                    ranges.Add(new StationRange { Center = center, Radius = radius });
+            }
+            return ranges;
+        }
+
+        private static bool CanAccess(Player player)
+        {
+            return FeatureHandshake.CompatibleWorld && player && !player.IsDead() && !player.IsTeleporting() && player.GetPlayerID() != 0;
+        }
+
+        private static List<StationRange> CraftRanges(Player player, CraftingStation current)
+        {
+            var ranges = new List<StationRange>();
+            if (!Plugin.ChestCrafting || !CanAccess(player)) return ranges;
+            if (player == Player.m_localPlayer)
+            {
+                if (current && current == player.GetCurrentCraftingStation()) AddStation(player, current, ranges);
+            }
+            else
+            {
+                // Remote players do not replicate the selected menu. Require
+                // interaction distance to a real station on the owner's peer.
+                foreach (var station in Stations) AddStation(player, station, ranges);
+            }
+            return ranges;
+        }
+
+        private static void AddStation(Player player, CraftingStation station, List<StationRange> ranges)
+        {
+            if (!station || !station.InUseDistance(player)) return;
+            ranges.Add(new StationRange {
+                Center = station.transform.position, Radius = Mathf.Max(20f, station.GetStationBuildRange())
+            });
+        }
+
+        private static bool Covered(List<StationRange> ranges, Vector3 position)
+        {
+            foreach (var range in ranges)
+                if (Utils.DistanceXZ(position, range.Center) < range.Radius) return true;
+            return false;
+        }
+
+        // PrivateArea.CheckAccess always tests the local player. For an incoming RPC,
+        // mirror its rule that any overlapping ward can grant the requester access.
+        internal static bool WardAccess(Player player, Vector3 position)
+        {
+            if (player == Player.m_localPlayer) return PrivateArea.CheckAccess(position, 0f, false, false);
+            bool protectedArea = false;
+            long id = player.GetPlayerID();
+            foreach (PrivateArea ward in Wards)
+            {
+                if (!ward || Utils.DistanceXZ(position, ward.transform.position) >= ward.m_radius || !Enabled(ward)) continue;
+                protectedArea = true;
+                Piece piece = ward.GetComponent<Piece>();
+                if ((piece && piece.GetCreator() == id) || Permitted(ward, id)) return true;
+            }
+            return !protectedArea;
+        }
+
+        private static bool Available(Container chest, ZNetView view)
+        {
+            return view && view.HasOwner() && !chest.IsInUse() && view.GetZDO().GetInt(ZDOVars.s_inUse, 0) == 0 &&
+                chest.m_privacy == Container.PrivacySetting.Public && chest.GetInventory() != null;
+        }
+
+        private static bool Eligible(Container chest, ZNetView view, Player player, List<StationRange> ranges)
+        {
+            if (!chest || !Covered(ranges, chest.transform.position) || !Available(chest, view)) return false;
+            Piece piece = chest.GetComponent<Piece>();
+            return piece && piece.IsPlacedByPlayer() && WardAccess(player, chest.transform.position);
+        }
+
+        internal static bool SkippedStale { get; private set; }
+
+        internal static List<Container> Nearby(Player player, bool forPlacement, CraftingStation station = null)
+        {
+            long start = Diagnostics.StartTimer();
+            SkippedStale = false;
+            Cached.Clear();
+            Remote.Clear();
+            var ranges = ReferenceEquals(station, null) ? Ranges(player) : CraftRanges(player, station);
+            if (ranges.Count > 0) Collect(player, ranges, forPlacement);
+            Cached.AddRange(Remote);
+            Diagnostics.Elapsed(DiagEvent.ChestScanTiming, start);
+            return Cached;
+        }
+
+        private static void Collect(Player player, List<StationRange> ranges, bool forPlacement)
+        {
+            foreach (var entry in Storage)
+            {
+                if (!Eligible(entry.Value, entry.Key, player, ranges)) continue;
+                // A stale chest must not prevent a different, ready chest from paying.
+                if (forPlacement && !ChestState.Current(entry.Value, entry.Key.GetZDO().DataRevision))
+                {
+                    SkippedStale = true;
+                    Diagnostics.Count(DiagEvent.ChestStale);
+                    continue;
+                }
+                (entry.Key.IsOwner() ? Cached : Remote).Add(entry.Value);
+            }
+        }
+
+        // Include remote sources before sending any requests. A newly acquired
+        // chest must follow the same priority rule as one we already owned.
+        internal static void RegisterIntent(List<Container> chests, BuildPayment payment)
+        {
+            Intent.Begin(Time.unscaledTime);
+            foreach (Container chest in chests)
+            {
+                Inventory source = chest.GetInventory();
+                if (payment.Uses(source)) Intent.Include(source);
+            }
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "OnDestroy")]
+        internal static void EndIntent() { Intent.Clear(); }
+
+        internal static bool PrepareChest(Container chest, Player player, CraftingStation station)
+        {
+            if (!chest || player != Player.m_localPlayer) return false;
+            ZNetView view = chest.GetComponent<ZNetView>();
+            bool crafting = !ReferenceEquals(station, null);
+            var ranges = crafting ? CraftRanges(player, station) : Ranges(player);
+            if (!Registered(chest, view) || !Eligible(chest, view, player, ranges)) return false;
+            if (!view.IsOwner())
+            {
+                view.InvokeRPC(crafting ? CraftRequest : Request);
+                Diagnostics.Count(DiagEvent.ChestRequest);
+                return false;
+            }
+            // Vanilla owns deserialization. Wait for its next CheckForChanges
+            // instead of forcing a load of every chest on each hammer click.
+            bool current = ChestState.Current(chest, view.GetZDO().DataRevision);
+            if (!current) Diagnostics.Count(DiagEvent.ChestStale);
+            return current;
+        }
+
+        private static bool Registered(Container chest, ZNetView view)
+        {
+            Container registered;
+            return view && Storage.TryGetValue(view, out registered) && registered == chest;
+        }
+
+        internal static Player Requester(long sender)
+        {
+            foreach (Player player in Player.GetAllPlayers())
+            {
+                if (!player) continue;
+                ZNetView avatar = player.GetComponent<ZNetView>();
+                if (avatar && avatar.IsValid() && avatar.GetZDO().GetOwner() == sender) return player;
+            }
+            return null;
+        }
+
+        internal static bool IsChest(Container chest)
+        {
+            if (!chest) return false;
+            string name = Utils.GetPrefabName(chest.gameObject);
+            return name == "piece_chest_private" || ChestPrefabs.Contains(name);
+        }
+
+        private static void Grant(Container chest, ZNetView view, long sender, bool crafting)
+        {
+            if (!view || !view.IsValid() || !view.IsOwner() || sender == 0) return;
+            Player player = Requester(sender);
+            var ranges = crafting ? CraftRanges(player, null) : Ranges(player);
+            if (!player || !Eligible(chest, view, player, ranges))
+            {
+                Diagnostics.Count(DiagEvent.ChestDenied);
+                return;
+            }
+            // Follow vanilla RPC_RequestOpen without opening the inventory UI.
+            ZDO zdo = view.GetZDO();
+            if (Intent.Keep(chest.GetInventory(), zdo.GetOwner(), sender, Time.unscaledTime))
+            {
+                Diagnostics.Count(DiagEvent.ChestBusy);
+                return;
+            }
+            ZDOMan.instance.ForceSendZDO(sender, zdo.m_uid);
+            zdo.SetOwner(sender);
+            Diagnostics.Count(DiagEvent.ChestGranted);
+        }
+    }
+
+    internal static class ChestState
+    {
+        private const System.Reflection.BindingFlags Fields =
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        private static readonly System.Reflection.FieldInfo Loading = typeof(Container).GetField("m_loading", Fields);
+        private static readonly System.Reflection.FieldInfo Revision = typeof(Container).GetField("m_lastRevision", Fields);
+
+        internal static bool Current(Container chest, uint revision)
+        {
+            // Container.Load updates m_lastRevision before decoding, and
+            // OnContainerChanged suppresses saves while m_loading is true.
+            return Loading != null && Revision != null && !(bool)Loading.GetValue(chest) &&
+                (uint)Revision.GetValue(chest) == revision;
+        }
+    }
+
+    // Only the custom build RPC consults this preference. The smaller peer
+    // ID wins on every contested chest, independent of request arrival order.
+    internal sealed class BuildIntent
+    {
+        internal static readonly BuildIntent Current = new BuildIntent();
+        private readonly HashSet<Inventory> sources = new HashSet<Inventory>();
+        private float until;
+
+        internal void Begin(float now)
+        {
+            sources.Clear();
+            until = now + 1.5f;
+        }
+
+        internal void Include(Inventory source) { sources.Add(source); }
+
+        internal void Clear()
+        {
+            sources.Clear();
+            until = 0f;
+        }
+
+        internal bool Keep(Inventory source, long owner, long sender, float now)
+        {
+            return now < until && owner < sender && sources.Contains(source);
+        }
+    }
+}

@@ -1,0 +1,254 @@
+using System;
+using System.Collections.Generic;
+using HarmonyLib;
+using System.Reflection.Emit;
+using UnityEngine;
+
+namespace ValheimQoL
+{
+    [HarmonyPatch]
+    internal static class BuildFromChests
+    {
+        private static PieceTable hammer;
+        private static readonly Dictionary<string, int> available = new Dictionary<string, int>();
+        private static float nextCount;
+        [ThreadStatic] private static Inventory checking;
+
+        [HarmonyPostfix, HarmonyPatch(typeof(ZNetScene), "Awake")]
+        private static void Initialize(ZNetScene __instance)
+        {
+            available.Clear();
+            nextCount = 0;
+            var tool = __instance.GetPrefab("Hammer");
+            hammer = tool ? tool.GetComponent<ItemDrop>().m_itemData.m_shared.m_buildPieces : null;
+        }
+
+        private static bool Building(Player player)
+        {
+            return Plugin.ChestBuilding && player && player == Player.m_localPlayer &&
+                hammer && player.GetBuildTool() == hammer && FeatureHandshake.CompatibleWorld;
+        }
+
+        // Change material queries only inside hammer requirements and the build HUD.
+        // Vanilla still checks station type, discovery, DLC, stamina and placement.
+        [HarmonyPrefix, HarmonyPatch(typeof(Player), "HaveRequirements", typeof(Piece), typeof(Player.RequirementMode))]
+        private static void Requirements(Player __instance, Player.RequirementMode __1, out Inventory __state)
+        {
+            __state = checking;
+            checking = __1 != Player.RequirementMode.IsKnown && Building(__instance) ? __instance.GetInventory() : null;
+        }
+
+        [HarmonyFinalizer, HarmonyPatch(typeof(Player), "HaveRequirements", typeof(Piece), typeof(Player.RequirementMode))]
+        private static void EndRequirements(Inventory __state) { checking = __state; }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Hud), "SetupPieceInfo")]
+        private static void Preview(out Inventory __state)
+        {
+            __state = checking;
+            Player player = Player.m_localPlayer;
+            checking = Building(player) ? player.GetInventory() : null;
+        }
+
+        [HarmonyFinalizer, HarmonyPatch(typeof(Hud), "SetupPieceInfo")]
+        private static void EndPreview(Inventory __state) { checking = __state; }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Inventory), "CountItems", typeof(string), typeof(int), typeof(bool))]
+        private static void Count(Inventory __instance, string __0, int __1, bool __2, ref int __result)
+        {
+            if (checking == __instance && __1 == -1 && __2 && __0 != null) __result += Available(__0);
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Inventory), "HaveItem", typeof(string), typeof(bool))]
+        private static void Have(Inventory __instance, string __0, bool __1, ref bool __result)
+        {
+            if (!__result && checking == __instance && __1 && __0 != null) __result = Available(__0) > 0;
+        }
+
+        internal static void Invalidate() { nextCount = 0; }
+
+        private static int Available(string name)
+        {
+            if (Time.unscaledTime >= nextCount)
+            {
+                nextCount = Time.unscaledTime + 0.3f;
+                available.Clear();
+                foreach (Container chest in BuildChests.Nearby(Player.m_localPlayer, false))
+                    if (chest) AddContents(chest.GetInventory());
+            }
+            int total;
+            return available.TryGetValue(name, out total) ? total : 0;
+        }
+
+        private static void AddContents(Inventory inventory)
+        {
+            foreach (var item in inventory.GetAllItems())
+            {
+                if (item.m_worldLevel < Game.m_worldLevel) continue;
+                string name = item.m_shared.m_name;
+                int count;
+                available.TryGetValue(name, out count);
+                available[name] = count + item.m_stack;
+            }
+        }
+
+        // Vanilla checks the backpack just before recording build stats and
+        // spawning the piece. Keep the game's own bypass and tagging rules.
+        [ThreadStatic] private static BuildPayment active;
+
+        private struct PlacementState
+        {
+            internal BuildPayment Previous;
+            internal long Start;
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Inventory), "ItemCheated", typeof(Piece.Requirement[]), typeof(int), typeof(bool))]
+        private static void IncludeChestMaterials(Inventory __instance, Piece.Requirement[] __0, ref bool __result)
+        {
+            if (!__result && active != null && __0 == active.Requirements && Player.m_localPlayer &&
+                __instance == Player.m_localPlayer.GetInventory())
+                __result = active.HasCheatedMaterials();
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Player), "TryPlacePiece")]
+        private static void BeginPlacement(out PlacementState __state)
+        {
+            __state = new PlacementState { Previous = active, Start = Diagnostics.StartTimer() };
+            active = null;
+        }
+
+        [HarmonyFinalizer, HarmonyPatch(typeof(Player), "TryPlacePiece")]
+        private static void EndPlacement(PlacementState __state, Exception __exception)
+        {
+            bool planned = active != null;
+            if (planned) BuildChests.EndIntent();
+            active = __state.Previous;
+            if (!planned) return;
+            Diagnostics.Elapsed(DiagEvent.BuildTiming, __state.Start);
+            if (__exception != null) Diagnostics.Event(DiagEvent.BuildFailure, 2);
+        }
+
+        // Only the valid arm jumps past all vanilla placement errors. Gate
+        // that jump before the game records stats or instantiates a piece.
+        [HarmonyTranspiler, HarmonyPatch(typeof(Player), "TryPlacePiece")]
+        private static IEnumerable<CodeInstruction> GatePlacement(IEnumerable<CodeInstruction> instructions)
+        {
+            var code = new List<CodeInstruction>(instructions);
+            int index = code.FindIndex(x => x.opcode == OpCodes.Switch) + 1;
+            if (index == 0 || index >= code.Count || code[index].opcode != OpCodes.Br ||
+                !code.Exists(x => x.labels.Contains((Label)code[index].operand) && x.opcode == OpCodes.Ldstr && (string)x.operand == "Placed "))
+                throw new InvalidOperationException("Unable to identify the valid placement branch");
+            var jump = code[index];
+            jump.opcode = OpCodes.Brtrue;
+            code.InsertRange(index, new[] {
+                new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(jump),
+                new CodeInstruction(OpCodes.Ldarg_1),
+                new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(BuildFromChests), "AuthorizeBuild"))
+            });
+            code.InsertRange(index + 4, new[] { new CodeInstruction(OpCodes.Ldc_I4_0), new CodeInstruction(OpCodes.Ret) });
+            return code;
+        }
+
+        private static bool AuthorizeBuild(Player player, Piece piece)
+        {
+            if (!Building(player) || player.PlacementCostDisabled ||
+                ZoneSystem.instance.GetGlobalKey(piece.FreeBuildKey())) return true;
+            try { return PlanPayment(player, piece, out active); }
+            catch (Exception)
+            {
+                Diagnostics.Event(DiagEvent.BuildFailure, 1);
+                throw;
+            }
+        }
+
+        private static bool PlanPayment(Player player, Piece piece, out BuildPayment plan)
+        {
+            plan = null;
+            var payment = new BuildPayment();
+            foreach (var resource in piece.m_resources)
+                if (resource.m_resItem && !resource.m_upgraderResource)
+                    payment.Require(resource.m_resItem.m_itemData.m_shared.m_name, resource.GetAmount(0));
+
+            var sources = new List<Inventory>();
+            var bag = player.GetInventory();
+            if (payment.Plan(bag, sources)) return true;
+            var chests = BuildChests.Nearby(player, true);
+            foreach (var chest in chests) sources.Add(chest.GetInventory());
+            if (!payment.Plan(bag, sources)) return Reject(player, "$msg_missingrequirement", DiagEvent.BuildMissing);
+            if (!PrepareSources(chests, player, payment, sources))
+                return Reject(player, "Waiting for chest access. Try building again.", DiagEvent.ChestWaiting);
+            if (!payment.Plan(bag, sources)) return Reject(player, "$msg_missingrequirement", DiagEvent.BuildMissing);
+            payment.Requirements = piece.m_resources;
+            plan = payment;
+            return true;
+        }
+
+        internal static bool PrepareSources(List<Container> chests, Player player, BuildPayment payment, List<Inventory> sources,
+            CraftingStation station = null)
+        {
+            bool ready = true;
+            BuildChests.RegisterIntent(chests, payment);
+            sources.Clear();
+            foreach (Container chest in chests)
+            {
+                if (!payment.Uses(chest.GetInventory())) continue;
+                if (BuildChests.PrepareChest(chest, player, station)) sources.Add(chest.GetInventory());
+                else ready = false;
+            }
+            return ready;
+        }
+
+        private static bool Reject(Player player, string reason, DiagEvent code)
+        {
+            Diagnostics.Count(code);
+            nextCount = 0;
+            player.Message(MessageHud.MessageType.TopLeft, reason);
+            return false;
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Player), "TryPlacePiece")]
+        private static void AfterPlace(bool __result)
+        {
+            if (active == null) return;
+            var charges = active.Finish(__result);
+            if (charges == null)
+            {
+                if (!__result) Diagnostics.Count(DiagEvent.BuildBlocked);
+                return;
+            }
+            Debit(charges);
+            Diagnostics.Count(DiagEvent.BuildPlaced);
+        }
+
+        internal static void Debit(List<BuildPayment.Draw> charges)
+        {
+            foreach (var draw in charges)
+            {
+                int before = Measure(draw);
+                draw.Source.RemoveItem(draw.Name, draw.Amount, draw.Quality, true);
+                Diagnostics.Count(DiagEvent.ChestDebit);
+                if (before < 0) continue;
+                int after = Measure(draw);
+                if (after >= 0 && before - after != draw.Amount)
+                    Diagnostics.Event(DiagEvent.ChestMismatch, draw.Amount, before - after);
+            }
+            BuildChests.InvalidateMenus();
+        }
+
+        // RemoveItem returns void. Mirror its stack filter without invoking
+        // patched CountItems or changing payment if inspection is unavailable.
+        private static int Measure(BuildPayment.Draw draw)
+        {
+            if (!Diagnostics.Allows(DiagEvent.ChestMismatch)) return -1;
+            try
+            {
+                int total = 0;
+                foreach (var item in draw.Source.GetAllItems())
+                    if (item.m_shared.m_name == draw.Name && (draw.Quality < 0 || item.m_quality == draw.Quality) &&
+                        item.m_worldLevel >= Game.m_worldLevel)
+                        total = checked(total + item.m_stack);
+                return total;
+            }
+            catch (Exception) { return -1; }
+        }
+    }
+}

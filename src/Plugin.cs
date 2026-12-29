@@ -1,0 +1,101 @@
+using BepInEx;
+using HarmonyLib;
+using UnityEngine;
+
+namespace ValheimQoL
+{
+    [BepInPlugin(Id, "Valheim QoL", Version)]
+    [BepInIncompatibility("shudnal.ExtraSlots")]
+    public sealed class Plugin : BaseUnityPlugin
+    {
+        internal const string Version = "0.4.3";
+        private const string Id = "avidianity.ValheimQoL";
+        internal static bool EnabledSlots, PlantingEnabled, SharedMap, ChestBuilding, ChestCrafting;
+        internal static bool BuildToggleAllowed, FirstPersonEnabled, VerticalMelee;
+        internal static KeyCode BuildKey, FirstPersonKey;
+        internal static KeyCode DepositKey;
+        internal static float BuildRadius;
+        internal static BepInEx.Logging.ManualLogSource Log;
+        internal static bool CameraDiagnostics;
+        private static bool dirty;
+
+        // Reuse Valheim's own chat, menu, cutscene and teleport checks.
+        private static readonly System.Func<Player, bool> TakeInput =
+            (System.Func<Player, bool>)System.Delegate.CreateDelegate(typeof(System.Func<Player, bool>),
+                AccessTools.Method(typeof(Player), "TakeInput", System.Type.EmptyTypes));
+
+        internal static bool CanUseCamera(Player player)
+        {
+            return player && !player.IsDead() && !player.IsTeleporting() &&
+                !player.InCutscene() && !GameCamera.InFreeFly();
+        }
+
+        internal static bool CameraInputAllowed()
+        {
+            var player = Player.m_localPlayer;
+            return player && Hud.instance && TakeInput(player) && !Hud.InRadial() && !Hud.IsPieceSelectionVisible();
+        }
+
+        private void Awake()
+        {
+            Log = Logger;
+            DepositKey = Config.Bind("Interaction", "DepositKey", KeyCode.F,
+                "Stack matching materials or fill the machine input under the crosshair. None disables.").Value;
+            VerticalMelee = Config.Bind("Combat", "VerticalMelee", true,
+                "Aim local melee swings up and down slopes with the crosshair.").Value;
+            CameraDiagnostics = Config.Bind("Diagnostics", "CameraSamples", true,
+                "Log first-person timing summaries every 10 seconds.").Value;
+            SharedMap = Config.Bind("Map", "SharedMap", true,
+                "Share exploration and new manual pins in compatible multiplayer worlds. Prefix private pins with !.").Value;
+            ChestCrafting = Config.Bind("Crafting", "UseStationChests", true,
+                "Craft and upgrade at stations using accessible nearby storage.").Value;
+            ChestBuilding = Config.Bind("Building", "UseWorkbenchChests", true,
+                "Use accessible storage chests within the workbench radius for hammer construction.").Value;
+            EnabledSlots = Config.Bind("Inventory", "DedicatedSlots", true,
+                "Enable dedicated slots on startup. Disable to empty them before removal.").Value;
+            PlantingEnabled = Config.Bind("Cultivator", "Planting", true,
+                "Add planting recipes. Set the same value on server and clients.").Value;
+            BuildToggleAllowed = Config.Bind("Camera", "BuildCamera", true, "Allow the BuildKey shortcut. The camera starts off and resets when you leave build mode.").Value;
+            FirstPersonEnabled = Config.Bind("Camera", "FirstPerson", true, "Allow first person.").Value;
+            BuildKey = Config.Bind("Camera", "BuildKey", KeyCode.B, "Toggle while building.").Value;
+            FirstPersonKey = Config.Bind("Camera", "FirstPersonKey", KeyCode.F6, "Toggle first person.").Value;
+            BuildRadius = Mathf.Clamp(Config.Bind("Camera", "BuildRadius", 10f,
+                "Camera travel in meters (1 to 20). Does not extend build reach.").Value, 1f, 20f);
+            Diagnostics.Start(Config);
+            var harmony = new Harmony(Id);
+            try { harmony.PatchAll(typeof(Plugin).Assembly); }
+            catch (System.Exception error)
+            {
+                Diagnostics.Event(DiagEvent.PatchFailure);
+                Diagnostics.Stop();
+                Log.LogError(error);
+                harmony.UnpatchSelf();
+                throw;
+            }
+            Diagnostics.Event(DiagEvent.Startup, Diagnostics.Features);
+            Log.LogInfo("Ready " + Version + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
+                " verticalMelee=" + VerticalMelee + " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
+                " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap + " chestBuilding=" + ChestBuilding + " chestCrafting=" + ChestCrafting);
+        }
+
+        internal static void MarkDirty() { dirty = true; }
+
+        private void OnDestroy() { Diagnostics.Stop(); }
+        private void OnApplicationQuit() { Diagnostics.Stop(); }
+
+        private void LateUpdate()
+        {
+            Diagnostics.Tick(Time.unscaledTime);
+            CartMap.Tick(Time.unscaledTime);
+            if (SharedMap)
+            {
+                long start = Diagnostics.StartTimer();
+                MapSync.Tick();
+                Diagnostics.Elapsed(DiagEvent.MapTiming, start);
+            }
+            if (!dirty || !EnabledSlots || !Player.m_localPlayer) return;
+            dirty = false;
+            Slots.Refresh(Player.m_localPlayer);
+        }
+    }
+}

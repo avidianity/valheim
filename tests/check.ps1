@@ -139,6 +139,14 @@ foreach ($id in $states.Keys) {
 }
 # Repair All uses the native eligibility predicate and panel refresh methods.
 $gui = $gameTypes.GetType('InventoryGui')
+$attack = $gameTypes.GetType('Attack')
+$swing = ($attack.Methods | Where-Object Name -eq 'DoMeleeAttack').Body.Instructions
+$direction = @($swing | Where-Object { $_.Operand.FullName -eq 'System.Void Attack::GetMeleeAttackDir(UnityEngine.Transform&,UnityEngine.Vector3&)' })
+$rotation = @($swing | Where-Object { $_.Operand.Name -eq 'InverseTransformDirection' })
+if ($direction.Count -ne 1 -or !$rotation.Count -or $direction[0].Offset -ge $rotation[0].Offset -or
+    'm_attackHeight' -notin $swing.Operand.Name -or 'm_attackOffset' -notin $swing.Operand.Name) {
+    throw 'Review melee direction and swing origin'
+}
 foreach ($signature in 'System.Boolean InventoryGui::CanRepair(ItemDrop/ItemData)',
     'System.Void InventoryGui::UpdateRepair()', 'System.Void InventoryGui::UpdateCraftingPanel(System.Boolean)') {
     $matchesFound = @($gui.Methods | Where-Object { !$_.IsStatic -and $_.FullName -eq $signature })

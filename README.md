@@ -54,6 +54,19 @@ a late join, server restart and world switching before live deployment.
 [ServerSideMap](https://github.com/Mydayyy/Valheim-ServerSideMap) informed
 the chunked map transfer and server-managed pins.
 
+## Melee on slopes
+
+Aim the crosshair higher or lower to tilt a melee swing up to 60 degrees.
+The local player keeps the normal facing direction, swing origin, reach,
+damage and collision checks. The character animation may still look level.
+Throws, area attacks, full spins, mining and harvesting keep their usual aim.
+Set `[Combat] VerticalMelee = false` and restart the client to disable it.
+
+The implementation uses the game's melee direction hook. References include
+[Digitalroot's patch](https://github.com/Digitalroot-Valheim/Digitalroot.Valheim.SlopeCombatFix/blob/main/src/Digitalroot.SlopeCombatAssistance/Patch.cs),
+[SlopeCombat](https://github.com/mugshot-source/SlopeCombat/blob/main/HitboxFix/HitboxFix.cs)
+and [FreeAngleMelee](https://thunderstore.io/c/valheim/p/AreaZ/FreeAngleMelee/).
+
 ## Repair all
 
 At a station that supports repairs, the original hammer repairs one item.
@@ -232,7 +245,8 @@ backup is loaded automatically. Rollback discards progress since the checkpoint.
    for persistence and retries, `tests/imports.ps1` for legacy cartography,
    `tests/contention.ps1` for simultaneous chest
    requests and mixed stacks, `tests/crafting.ps1` for station payments,
-   `tests/repair.ps1` for durability and skill awards, `tests/planting.ps1` for recipe cleanup, and
+   `tests/repair.ps1` for durability and skill awards, `tests/melee.ps1` for slope aim,
+   `tests/planting.ps1` for recipe cleanup, and
    `tests/controller.ps1` for navigation.
    Use `tests/check.ps1 -DedicatedDir <server directory>` for server signatures.
    These checks cannot verify actual Harmony execution, rendering or networking.

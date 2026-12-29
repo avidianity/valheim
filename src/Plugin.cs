@@ -11,7 +11,7 @@ namespace ValheimQoL
         internal const string Version = "0.4.2";
         private const string Id = "avidianity.ValheimQoL";
         internal static bool EnabledSlots, PlantingEnabled, SharedMap, ChestBuilding, ChestCrafting;
-        internal static bool BuildToggleAllowed, FirstPersonEnabled;
+        internal static bool BuildToggleAllowed, FirstPersonEnabled, VerticalMelee;
         internal static KeyCode BuildKey, FirstPersonKey;
         internal static float BuildRadius;
         internal static BepInEx.Logging.ManualLogSource Log;
@@ -38,6 +38,8 @@ namespace ValheimQoL
         private void Awake()
         {
             Log = Logger;
+            VerticalMelee = Config.Bind("Combat", "VerticalMelee", true,
+                "Aim local melee swings up and down slopes with the crosshair.").Value;
             CameraDiagnostics = Config.Bind("Diagnostics", "CameraSamples", true,
                 "Log first-person timing summaries every 10 seconds.").Value;
             SharedMap = Config.Bind("Map", "SharedMap", true,
@@ -69,7 +71,7 @@ namespace ValheimQoL
             }
             Diagnostics.Event(DiagEvent.Startup, Diagnostics.Features);
             Log.LogInfo("Ready " + Version + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
-                " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
+                " verticalMelee=" + VerticalMelee + " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
                 " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap + " chestBuilding=" + ChestBuilding + " chestCrafting=" + ChestCrafting);
         }
 

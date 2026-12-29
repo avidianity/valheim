@@ -1,0 +1,86 @@
+using System;
+using HarmonyLib;
+using UnityEngine;
+
+namespace ValheimQoL
+{
+    [HarmonyPatch]
+    internal static class MeleeAim
+    {
+        private static readonly RaycastHit[] hits = new RaycastHit[24];
+
+        internal static bool Supported(Attack.AttackType type, Skills.SkillType skill, bool mining, bool harvest)
+        {
+            if (mining || harvest || (type != Attack.AttackType.Horizontal && type != Attack.AttackType.Vertical))
+                return false;
+            switch (skill)
+            {
+                case Skills.SkillType.Swords:
+                case Skills.SkillType.Knives:
+                case Skills.SkillType.Clubs:
+                case Skills.SkillType.Polearms:
+                case Skills.SkillType.Spears:
+                case Skills.SkillType.Axes:
+                case Skills.SkillType.Unarmed:
+                    return true;
+                default: return false;
+            }
+        }
+
+        // Preserve the swing's horizontal bearing and unit length. Bound pitch
+        // to 60 degrees so even a steep look retains a forward component.
+        internal static Vector3 Tilt(Vector3 original, float vertical)
+        {
+            float horizontal = original.x * original.x + original.z * original.z;
+            if (!(horizontal > 0.0001f) || float.IsNaN(vertical) || float.IsInfinity(vertical)) return original;
+            float y = Math.Max(-0.8660254f, Math.Min(0.8660254f, vertical));
+            float scale = (float)Math.Sqrt((1f - y * y) / horizontal);
+            return new Vector3(original.x * scale, y, original.z * scale);
+        }
+
+        internal static float TargetPitch(Vector3 delta, Vector3 forward, float reach, float fallback)
+        {
+            float distanceSquared = delta.sqrMagnitude;
+            if (distanceSquared <= 0.04f || distanceSquared > (reach + 1f) * (reach + 1f) ||
+                Vector3.Dot(delta, forward) <= 0f) return fallback;
+            return delta.y / (float)Math.Sqrt(distanceSquared);
+        }
+
+        // A third-person camera can look down at a target above the weapon.
+        // Measure the pitch from Valheim's actual swing origin in that case.
+        private static float Pitch(Player player, Vector3 start, float reach, int mask)
+        {
+            var camera = Utils.GetMainCamera();
+            if (!camera) return player.GetLookDir().y;
+            var view = camera.transform;
+            var facing = player.transform;
+            float limit = Vector3.Distance(view.position, start) + reach + 1f;
+            int count = Physics.RaycastNonAlloc(view.position, view.forward, hits, limit, mask, QueryTriggerInteraction.Ignore);
+            float fallback = player.GetLookDir().y;
+            float pitch = fallback;
+            if (count == hits.Length) return pitch;
+            for (int i = 0; i < count; ++i)
+            {
+                var hit = hits[i];
+                if (hit.distance >= limit || !hit.collider || hit.collider.transform.IsChildOf(facing)) continue;
+                limit = hit.distance;
+                pitch = TargetPitch(hit.point - start, facing.forward, reach, fallback);
+            }
+            return pitch;
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Attack), "GetMeleeAttackDir")]
+        private static void Aim(Attack __instance, Transform __0, ref Vector3 __1, Humanoid ___m_character,
+            ItemDrop.ItemData ___m_weapon, int ___m_attackMaskTerrain)
+        {
+            if (!Plugin.VerticalMelee || !__0 || ___m_weapon == null || ___m_character != Player.m_localPlayer) return;
+            var player = Player.m_localPlayer;
+            if (!Plugin.CanUseCamera(player) || BuildCamera.Active || !FeatureHandshake.CompatibleWorld) return;
+            if (__instance.m_attackAngle >= 360f || !Supported(__instance.m_attackType, ___m_weapon.m_shared.m_skillType,
+                __instance.m_pickaxeSpecial, __instance.m_harvest)) return;
+            var start = __0.position + Vector3.up * __instance.m_attackHeight +
+                player.transform.right * __instance.m_attackOffset;
+            __1 = Tilt(__1, Pitch(player, start, __instance.m_attackRange, ___m_attackMaskTerrain));
+        }
+    }
+}

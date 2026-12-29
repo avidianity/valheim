@@ -114,11 +114,13 @@ namespace ValheimQoL
 
         internal static List<Container> Nearby(Player player, bool forPlacement)
         {
+            long start = Diagnostics.StartTimer();
             Cached.Clear();
             Remote.Clear();
             var ranges = Ranges(player);
             if (ranges.Count > 0) Collect(player, ranges, forPlacement);
             Cached.AddRange(Remote);
+            Diagnostics.Elapsed(DiagEvent.ChestScanTiming, start);
             return Cached;
         }
 
@@ -128,7 +130,11 @@ namespace ValheimQoL
             {
                 if (!Eligible(entry.Value, entry.Key, player, ranges)) continue;
                 // A stale chest must not prevent a different, ready chest from paying.
-                if (forPlacement && !ChestState.Current(entry.Value, entry.Key.GetZDO().DataRevision)) continue;
+                if (forPlacement && !ChestState.Current(entry.Value, entry.Key.GetZDO().DataRevision))
+                {
+                    Diagnostics.Count(DiagEvent.ChestStale);
+                    continue;
+                }
                 (entry.Key.IsOwner() ? Cached : Remote).Add(entry.Value);
             }
         }
@@ -158,11 +164,14 @@ namespace ValheimQoL
             if (!view.IsOwner())
             {
                 view.InvokeRPC(Request);
+                Diagnostics.Count(DiagEvent.ChestRequest);
                 return false;
             }
             // Vanilla owns deserialization. Wait for its next CheckForChanges
             // instead of forcing a load of every chest on each hammer click.
-            return ChestState.Current(chest, view.GetZDO().DataRevision);
+            bool current = ChestState.Current(chest, view.GetZDO().DataRevision);
+            if (!current) Diagnostics.Count(DiagEvent.ChestStale);
+            return current;
         }
 
         private static Player Requester(long sender)
@@ -180,12 +189,21 @@ namespace ValheimQoL
         {
             if (!Allowed || !view || !view.IsValid() || !view.IsOwner() || sender == 0) return;
             Player player = Requester(sender);
-            if (!player || !Eligible(chest, view, player, Ranges(player))) return;
+            if (!player || !Eligible(chest, view, player, Ranges(player)))
+            {
+                Diagnostics.Count(DiagEvent.ChestDenied);
+                return;
+            }
             // Follow vanilla RPC_RequestOpen without opening the inventory UI.
             ZDO zdo = view.GetZDO();
-            if (Intent.Keep(chest.GetInventory(), zdo.GetOwner(), sender, Time.unscaledTime)) return;
+            if (Intent.Keep(chest.GetInventory(), zdo.GetOwner(), sender, Time.unscaledTime))
+            {
+                Diagnostics.Count(DiagEvent.ChestBusy);
+                return;
+            }
             ZDOMan.instance.ForceSendZDO(sender, zdo.m_uid);
             zdo.SetOwner(sender);
+            Diagnostics.Count(DiagEvent.ChestGranted);
         }
     }
 

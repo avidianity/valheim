@@ -17,6 +17,7 @@ namespace ValheimQoL
             internal SharedPin Pending;
             internal SharedPin Deferred;
             internal float RetryAt;
+            internal long SentAt;
             internal bool Bulk;
         }
 
@@ -335,6 +336,8 @@ namespace ValheimQoL
         {
             // A private rename keeps a personal copy. Only public states
             // already sent to the server can authorize a removal.
+            if (Private(entry.Local)) Diagnostics.Count(DiagEvent.PinPrivate);
+            entry.SentAt = 0;
             entry.Local.m_save = true;
             entry.Local = null;
             if (removals != null) removals.Remember(id, entry.Accepted, entry.Pending);
@@ -382,6 +385,8 @@ namespace ValheimQoL
                 entry.Pending = Proposal(id, prior, local);
                 if (entry.Pending == null) return;
             }
+            Diagnostics.Count(entry.SentAt != 0 ? DiagEvent.PinRetry : DiagEvent.PinAttempt);
+            if (entry.SentAt == 0) entry.SentAt = Diagnostics.StartTimer();
             sendsLeft--;
             entry.RetryAt = now + 5f;
             MapSync.SendPin(entry.Pending);
@@ -464,6 +469,7 @@ namespace ValheimQoL
             if (canonical != null && canonical.Id == proposal) return;
             Entry entry;
             if (!Entries.TryGetValue(proposal, out entry) || entry.Accepted != null) return;
+            Diagnostics.Elapsed(DiagEvent.PinAckTiming, entry.SentAt);
             Retire(proposal);
             Pin pin = entry.Local;
             if (pin == null) return;
@@ -528,6 +534,8 @@ namespace ValheimQoL
         private static SharedPin Accept(Entry entry, SharedPin pin)
         {
             if (entry.Local != null && Private(entry.Local)) Detach(pin.Id, entry);
+            Diagnostics.Elapsed(DiagEvent.PinAckTiming, entry.SentAt);
+            entry.SentAt = 0;
             SharedPin sent = entry.Pending;
             entry.Pending = null;
             entry.Accepted = pin;

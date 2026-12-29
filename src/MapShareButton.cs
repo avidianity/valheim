@@ -104,6 +104,7 @@ namespace ValheimQoL
                 else Entries.Add(Guid.NewGuid().ToString("N"), new Entry { Local = pin, Bulk = true });
             }
             shared.Clear();
+            Diagnostics.Event(DiagEvent.PinImport, personal.Count);
             Plugin.Log.LogInfo("Personal pins selected for sharing: " + personal.Count);
             HideButton();
         }

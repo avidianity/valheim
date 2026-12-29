@@ -8,7 +8,7 @@ is `artifacts\ValheimQoL.dll`.
 
 ## Shared map
 
-Install 0.3.8 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.3.9 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -112,7 +112,17 @@ and [visibility patches](https://github.com/AzumattDev/FirstPersonMode/blob/9d85
 informed our head tracking and local equipment handling.
 Both features are implemented independently in this project.
 
-### Local diagnostics
+### Dedicated server and local diagnostics
+
+By default a compatible multiplayer host receives numeric mod events from
+connected clients. Tell players before joining. Set `Centralized = false` under
+`[Diagnostics]` and restart for local-only logging. Set `Level = Off` to disable
+structured logs. See [diagnostics](docs/diagnostics.md) for controls, limits
+and event definitions.
+
+Open `BepInEx/logs/ValheimQoL/YYYY-MM-DD/summary.json` on the server,
+then inspect `server.jsonl` and `player-01.jsonl` etc. Each client also keeps
+`local.jsonl` on its own machine. Folders use UTC dates.
 
 Check `BepInEx/LogOutput.log` for Valheim QoL startup, camera transitions and
 first-person timing. With `[Diagnostics] CameraSamples = true`, a summary is

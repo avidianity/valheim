@@ -18,6 +18,7 @@ namespace ValheimQoL
         [HarmonyPrefix, HarmonyPatch(typeof(GameCamera), "OnDestroy")]
         private static void Release()
         {
+            if (!ReferenceEquals(owner, null)) Diagnostics.Event(DiagEvent.BuildCamera, 0, 1);
             owner = null;
         }
 
@@ -32,11 +33,11 @@ namespace ValheimQoL
             if (!Plugin.BuildToggleAllowed || !Plugin.CanUseCamera(player) ||
                 !player.InPlaceMode() || player.IsAttached())
             {
-                owner = null;
+                Release();
                 return;
             }
 
-            if (owner != player) owner = null;
+            if (owner != player) Release();
             if (!ShortcutPressed()) return;
 
             __state = !Active;
@@ -52,6 +53,7 @@ namespace ValheimQoL
 
         private static void SetActive(Player player, bool enable)
         {
+            Diagnostics.Event(DiagEvent.BuildCamera, enable ? 1 : 0);
             owner = enable ? player : null;
             if (enable)
             {

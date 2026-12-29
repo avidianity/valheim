@@ -78,6 +78,7 @@ namespace ValheimQoL
             Add("SwampTree1", "Ancient tree", 20, "ElderBark");
             Add("YggaShoot1", "Yggdrasil shoot", 20, "YggdrasilWood");
             Add("AshlandsTree1", "Scorched tree", 20, "Blackwood");
+            Diagnostics.Event(DiagEvent.PlantRecipes, Originals.Count);
             ZLog.Log("ValheimQoL registered " + Originals.Count + " cultivator recipes.");
         }
 
@@ -139,11 +140,26 @@ namespace ValheimQoL
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(Player), "TryPlacePiece")]
-        private static bool CheckServer(Player __instance, Piece __0)
+        private static bool CheckServer(Player __instance, Piece __0, out long __state)
         {
-            if (!Originals.ContainsKey(__0.gameObject) || FeatureHandshake.PlantingAllowed) return true;
+            __state = 0;
+            if (!Originals.ContainsKey(__0.gameObject)) return true;
+            if (FeatureHandshake.PlantingAllowed)
+            {
+                __state = Diagnostics.StartTimer();
+                return true;
+            }
+            Diagnostics.Count(DiagEvent.PlantBlocked);
             __instance.Message(MessageHud.MessageType.Center, "This server has not enabled ValheimQoL planting.");
             return false;
+        }
+
+        [HarmonyFinalizer, HarmonyPatch(typeof(Player), "TryPlacePiece")]
+        private static void EndPlanting(long __state, bool __result, System.Exception __exception)
+        {
+            if (__state == 0) return;
+            Diagnostics.Elapsed(DiagEvent.PlantTiming, __state);
+            Diagnostics.Count(__exception == null && __result ? DiagEvent.PlantPlaced : DiagEvent.PlantFailed);
         }
 
         // Swap just the prefab passed to Instantiate. Valheim still handles building

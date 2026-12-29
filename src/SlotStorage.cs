@@ -65,9 +65,23 @@ namespace ValheimQoL
         {
             if (!saving || saving.GetInventory() != __instance ||
                 !Active(__instance)) return true;
+            long started = Diagnostics.StartTimer();
+            try { SaveSplit(__instance, __0); }
+            catch
+            {
+                Diagnostics.Event(DiagEvent.InventoryFailure, 1);
+                throw;
+            }
+            finally { Diagnostics.Elapsed(DiagEvent.SlotTiming, started); }
+            return false;
+        }
+
+        private static void SaveSplit(Inventory inventory, ZPackage package)
+        {
+            var audit = InventoryDiagnostics.Begin(inventory);
             var bag = new Inventory("Bag", null, 8, 4);
             var slots = new Inventory("Slots", null, 8, 6);
-            foreach (var item in __instance.GetAllItems())
+            foreach (var item in inventory.GetAllItems())
                 (item.m_gridPos.y < 4 ? bag : slots).GetAllItems().Add(item);
             if (slots.NrOfItems() == 0) saving.m_customData.Remove(Key);
             else
@@ -76,8 +90,8 @@ namespace ValheimQoL
                 slots.Save(data);
                 saving.m_customData[Key] = SlotSnapshot.Encode(data.GetArray(), slots.NrOfItems());
             }
-            bag.Save(__0);
-            return false;
+            bag.Save(package);
+            if (audit != null) audit.Saved(bag, slots);
         }
 
         // Loading can bypass Valheim's position checks. Reject the entire snapshot
@@ -132,9 +146,11 @@ namespace ValheimQoL
             return data.GetPos() == data.Size();
         }
 
-        private static Inventory ReadSlots(Inventory inv, string value)
+        private static Inventory ReadSlots(Inventory inv, string value, ref int stage, ref int expected, ref int loaded)
         {
             var snapshot = SlotSnapshot.Decode(value);
+            expected = snapshot.Count;
+            stage = 2;
             var slots = new Inventory("Slots", null, 8, 6);
             var data = new ZPackage(snapshot.Bytes);
             // Inventory.AddItem toggles this flag around Instantiate without a finally.
@@ -144,10 +160,16 @@ namespace ValheimQoL
             {
                 if (ZNetView.m_forceDisableInit != previous) ZNetView.m_forceDisableInit = previous;
             }
+            loaded = slots.NrOfItems();
+            stage = 3;
             if (data.GetPos() != snapshot.Bytes.Length || !ValidSnapshot(inv, slots, snapshot.Count) ||
                 !MatchesRecords(slots, data))
                 throw new FormatException("Missing, changed or misplaced slot items");
-            if (snapshot.Recovered) ZLog.LogWarning("ValheimQoL restored slots from the matching backup.");
+            if (snapshot.Recovered)
+            {
+                Diagnostics.Event(DiagEvent.SlotBackup, loaded);
+                ZLog.LogWarning("ValheimQoL restored slots from the matching backup.");
+            }
             return slots;
         }
 
@@ -161,18 +183,26 @@ namespace ValheimQoL
             string value;
             if (__instance.m_customData.TryGetValue(Key, out value))
             {
+                int stage = 1, expected = 0, loaded = 0;
+                Inventory slots;
+                InventoryDiagnostics audit;
+                long started = Diagnostics.StartTimer();
                 try
                 {
-                    var slots = ReadSlots(inv, value);
+                    slots = ReadSlots(inv, value, ref stage, ref expected, ref loaded);
+                    audit = InventoryDiagnostics.Begin(inv, slots);
                     inv.GetAllItems().AddRange(slots.GetAllItems());
                 }
-                catch (Exception error)
+                catch (Exception)
                 {
-                    ZLog.LogWarning("ValheimQoL kept unreadable slot data for recovery: " + error);
+                    Diagnostics.Event(DiagEvent.SlotRejected, stage, expected, loaded);
+                    ZLog.LogWarning("ValheimQoL kept unreadable slot data for recovery.");
                     return;
                 }
+                finally { Diagnostics.Elapsed(DiagEvent.SlotTiming, started); }
                 __instance.m_customData.Remove(Key);
                 UpdateWeight.Invoke(inv, null);
+                if (audit != null) audit.Restored(inv, slots);
             }
             else if (!Plugin.EnabledSlots) return;
             Extend(inv);

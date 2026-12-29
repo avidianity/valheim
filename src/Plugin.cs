@@ -8,7 +8,7 @@ namespace ValheimQoL
     [BepInIncompatibility("shudnal.ExtraSlots")]
     public sealed class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.3.8";
+        internal const string Version = "0.3.9";
         private const string Id = "avidianity.ValheimQoL";
         internal static bool EnabledSlots, PlantingEnabled, SharedMap, ChestBuilding;
         internal static bool BuildToggleAllowed, FirstPersonEnabled;
@@ -39,7 +39,7 @@ namespace ValheimQoL
         {
             Log = Logger;
             CameraDiagnostics = Config.Bind("Diagnostics", "CameraSamples", true,
-                "Log a local first-person timing summary every 10 seconds. No network reporting.").Value;
+                "Log first-person timing summaries every 10 seconds.").Value;
             SharedMap = Config.Bind("Map", "SharedMap", true,
                 "Share exploration and new manual pins in compatible multiplayer worlds. Prefix private pins with !.").Value;
             ChestBuilding = Config.Bind("Building", "UseWorkbenchChests", true,
@@ -54,14 +54,18 @@ namespace ValheimQoL
             FirstPersonKey = Config.Bind("Camera", "FirstPersonKey", KeyCode.F6, "Toggle first person.").Value;
             BuildRadius = Mathf.Clamp(Config.Bind("Camera", "BuildRadius", 10f,
                 "Camera travel in meters (1 to 20). Does not extend build reach.").Value, 1f, 20f);
+            Diagnostics.Start(Config);
             var harmony = new Harmony(Id);
             try { harmony.PatchAll(typeof(Plugin).Assembly); }
             catch (System.Exception error)
             {
+                Diagnostics.Event(DiagEvent.PatchFailure);
+                Diagnostics.Stop();
                 Log.LogError(error);
                 harmony.UnpatchSelf();
                 throw;
             }
+            Diagnostics.Event(DiagEvent.Startup, Diagnostics.Features);
             Log.LogInfo("Ready " + Version + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
                 " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
                 " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap + " chestBuilding=" + ChestBuilding);
@@ -69,9 +73,18 @@ namespace ValheimQoL
 
         internal static void MarkDirty() { dirty = true; }
 
+        private void OnDestroy() { Diagnostics.Stop(); }
+        private void OnApplicationQuit() { Diagnostics.Stop(); }
+
         private void LateUpdate()
         {
-            if (SharedMap) MapSync.Tick();
+            Diagnostics.Tick(Time.unscaledTime);
+            if (SharedMap)
+            {
+                long start = Diagnostics.StartTimer();
+                MapSync.Tick();
+                Diagnostics.Elapsed(DiagEvent.MapTiming, start);
+            }
             if (!dirty || !EnabledSlots || !Player.m_localPlayer) return;
             dirty = false;
             Slots.Refresh(Player.m_localPlayer);

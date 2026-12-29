@@ -1,0 +1,103 @@
+# Valheim QoL diagnostics
+
+The same DLL runs on the dedicated server and each client. The host receives
+numeric events from this plugin over the existing game connection. This also
+applies to compatible open player-hosted worlds. Tell players before they join.
+There is no external collector, FTP client or password in the mod.
+
+## Controls
+
+Edit `BepInEx/config/avidianity.ValheimQoL.cfg` and restart that process.
+These options are independent of the gameplay compatibility settings.
+
+| Diagnostics setting | Default | Effect |
+| --- | --- | --- |
+| Level | Info | Off, Error, Warning, Info or Debug. Both sender and receiver apply their own threshold. |
+| Centralized | true | Set false on either side to keep that client's events local. On the host this stops collection from everyone. |
+| UploadSeconds | 30 | Normal batch interval, 2 to 300 seconds. Errors and full batches request earlier delivery. |
+| SummarySeconds | 60 | Aggregate counters, timings and memory samples every 10 to 600 seconds. |
+| RetentionDays | 14 | Keep 1 to 365 UTC dates, including today. |
+| MaxStorageMB | 100 | Per installation budget in MiB, 1 to 2048. Oldest managed files go first. |
+| CameraSamples | true | First-person frame samples every ten seconds and on exit, including the separate BepInEx log. |
+
+Level Off disables structured logging. Normal BepInEx and game messages have
+separate controls. A successful matching feature handshake and server offer
+are required for uploads. With all four shared features disabled there is no
+handshake. The client never backfills local history. No chat, player names,
+Steam IDs, map coordinates, labels, raw packets, paths or exception text are
+fields in this diagnostic protocol. Regular game logs and save data can contain
+personal information. Treat client reports as untrusted and restrict log access.
+
+## Read the files
+
+On the server browse to `BepInEx/logs/ValheimQoL/YYYY-MM-DD/` using your
+host's file manager or file transfer access. Use the UTC date.
+
+* `summary.json` covers the latest process on that date. Severity totals count
+  rows. Event totals sum the count field in its original units. Dropped counts
+  local writer losses since process start. Rotating a file does not reset totals.
+* `server.jsonl` contains dedicated host events. `player-01.jsonl` and subsequent
+  files contain client reports. Numbers identify connections within a process.
+  Reconnecting gets a new number. After restart filter by the random session
+  field because files append and numbers can repeat.
+* `local.jsonl` on each gaming PC contains its own events, including solo play.
+  A player-hosted game also uses this name for its host stream.
+
+Each row is one JSON object. UTC on the server is receipt time for uploads.
+Peer 0 is the dedicated server, -1 the local game. The event determines the
+meaning of a through d. Unused fields are zero. Count defaults to one.
+Timings report sample count, mean microseconds in a, maximum in b and
+samples over 5 ms in c. Pin turnaround includes batching and server saves.
+
+| Event | Values in order |
+| --- | --- |
+| Startup | Feature bits added together for slots 1, planting 2, map 4, chest building 8, first person 16 and build camera 32 |
+| SessionStart, SessionEnd | Role (solo 0, host 1, client 2), feature bits |
+| SessionHealth | Managed heap MiB, cumulative generation-zero collections |
+| PeerJoined, PeerLeft | Connection number |
+| UploadReceived | Connection number, records in batch |
+| UploadSent, UploadDropped, DiagnosticsDropped | Records sent, discarded on transport or suppressed locally, respectively |
+| PacketRejected | Connection number, reason (malformed 1, rate limit 2) |
+| SlotSave, SlotRestore | Backpack stacks, extra stacks, backpack units, extra units |
+| SlotRejected | Stage (decode 1, load 2, validate 3), expected stacks, loaded stacks |
+| SlotBackup, SlotLayoutFallback | Recovered stacks or fallback type (resize 1, navigation 2) |
+| InventoryTake | Source units before and after, backpack units before and after |
+| InventoryDeath | Player stacks before and after, units before and after |
+| InventoryIntegrity | Phase (save 1, restore 2, transfer 3, death 4), flags (invalid stack 1, bounds 2, overlap 4, quantities 8), units before and after |
+| InventoryFailure | Phase as above |
+| GraveFit | Result (no space 0, fits 1, overweight 2), bag stacks, grave stacks, slots enabled |
+| FirstPerson, BuildCamera | Enabled 1 or disabled 0, automatic build camera exit 1 |
+| CameraFrames | Frames, mean and peak frame microseconds, frames over 50 ms |
+| CameraClip | Near plane in millimetres, changes, hidden renderer count (Debug) |
+| PlantRecipes | Registered recipes |
+| BuildFailure, ChestMismatch | Failure stage (planning 1, placement 2) or requested and observed debit |
+| MapOpened, MapBackup | Pixels |
+| MapConnected | Subscriber count on host, zero on client |
+| MapStopped, MapJournalFailed | Open/load 1 or tick/save 2 respectively |
+| MapSaved, MapSaveFailed | Queued pin receipts |
+| PinImport | Selected personal pins |
+| MapBytesSent, MapBytesReceived | Count in bytes for area and pin payloads, excluding RPC framing and control messages |
+
+Other events count occurrences. MapBacklog counts proposals deferred at the
+receipt limit. PinApplied counts accepted edits before disk confirmation.
+PinConflict includes stale retries. PinPrivate counts detachments from sharing.
+PinRestored counts matching removal retries. ChestDebit counts removal operations.
+Inventory checks compare units by category and upgrade level. They can miss
+substitutions within a category and level. Frame timings cannot detect visual flashes.
+
+## Check a session
+
+1. Confirm matching versions and look for Handshake, PeerJoined and UploadReceived.
+2. With Info enabled, toggle first person twice and save the character. Look for
+   FirstPerson and SlotSave in the player file. Add and remove a shared test pin.
+   Allow one summary interval plus an upload interval for PinAckTiming and PinApplied.
+3. Check warnings, errors and dropped records. Compare the local file if the last
+   batch is missing. A disconnect or crash can prevent delivery. Check ordinary
+   BepInEx logs for details of a failed patch or an unwritable log directory.
+
+Direct events are limited to eight per code per second. Client queues hold 128
+records, send up to 32 at a time and allow a final best-effort batch. The server
+accepts at most two packets per second per peer. The background writer holds
+4096 records and waits up to two seconds on shutdown. Use one writer per folder.
+Files rotate at roughly a quarter of the budget. The budget excludes other
+software's files. Diagnostics do not replace character and world backups.

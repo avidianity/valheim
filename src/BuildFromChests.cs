@@ -93,6 +93,11 @@ namespace ValheimQoL
         // spawning the piece. Keep the game's own bypass and tagging rules.
         [ThreadStatic] private static BuildPayment active;
 
+        private struct PlacementState
+        {
+            internal BuildPayment Previous;
+            internal long Start;
+        }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Inventory), "ItemCheated", typeof(Piece.Requirement[]), typeof(int), typeof(bool))]
         private static void IncludeChestMaterials(Inventory __instance, Piece.Requirement[] __0, ref bool __result)
@@ -103,17 +108,21 @@ namespace ValheimQoL
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(Player), "TryPlacePiece")]
-        private static void BeginPlacement(out BuildPayment __state)
+        private static void BeginPlacement(out PlacementState __state)
         {
-            __state = active;
+            __state = new PlacementState { Previous = active, Start = Diagnostics.StartTimer() };
             active = null;
         }
 
         [HarmonyFinalizer, HarmonyPatch(typeof(Player), "TryPlacePiece")]
-        private static void EndPlacement(BuildPayment __state)
+        private static void EndPlacement(PlacementState __state, Exception __exception)
         {
-            if (active != null) BuildChests.EndIntent();
-            active = __state;
+            bool planned = active != null;
+            if (planned) BuildChests.EndIntent();
+            active = __state.Previous;
+            if (!planned) return;
+            Diagnostics.Elapsed(DiagEvent.BuildTiming, __state.Start);
+            if (__exception != null) Diagnostics.Event(DiagEvent.BuildFailure, 2);
         }
 
         // Only the valid arm jumps past all vanilla placement errors. Gate
@@ -141,7 +150,12 @@ namespace ValheimQoL
         {
             if (!Building(player) || player.PlacementCostDisabled ||
                 ZoneSystem.instance.GetGlobalKey(piece.FreeBuildKey())) return true;
-            return PlanPayment(player, piece, out active);
+            try { return PlanPayment(player, piece, out active); }
+            catch (Exception)
+            {
+                Diagnostics.Event(DiagEvent.BuildFailure, 1);
+                throw;
+            }
         }
 
         private static bool PlanPayment(Player player, Piece piece, out BuildPayment plan)
@@ -157,10 +171,10 @@ namespace ValheimQoL
             if (payment.Plan(bag, sources)) return true;
             var chests = BuildChests.Nearby(player, true);
             foreach (var chest in chests) sources.Add(chest.GetInventory());
-            if (!payment.Plan(bag, sources)) return Reject(player, "$msg_missingrequirement");
+            if (!payment.Plan(bag, sources)) return Reject(player, "$msg_missingrequirement", DiagEvent.BuildMissing);
             if (!PrepareSources(chests, player, payment, sources))
-                return Reject(player, "Waiting for chest access. Try building again.");
-            if (!payment.Plan(bag, sources)) return Reject(player, "$msg_missingrequirement");
+                return Reject(player, "Waiting for chest access. Try building again.", DiagEvent.ChestWaiting);
+            if (!payment.Plan(bag, sources)) return Reject(player, "$msg_missingrequirement", DiagEvent.BuildMissing);
             payment.Requirements = piece.m_resources;
             plan = payment;
             return true;
@@ -180,8 +194,9 @@ namespace ValheimQoL
             return ready;
         }
 
-        private static bool Reject(Player player, string reason)
+        private static bool Reject(Player player, string reason, DiagEvent code)
         {
+            Diagnostics.Count(code);
             nextCount = 0;
             player.Message(MessageHud.MessageType.TopLeft, reason);
             return false;
@@ -192,10 +207,39 @@ namespace ValheimQoL
         {
             if (active == null) return;
             var charges = active.Finish(__result);
-            if (charges == null) return;
+            if (charges == null)
+            {
+                if (!__result) Diagnostics.Count(DiagEvent.BuildBlocked);
+                return;
+            }
             foreach (var draw in charges)
+            {
+                int before = Measure(draw);
                 draw.Source.RemoveItem(draw.Name, draw.Amount, -1, true);
+                Diagnostics.Count(DiagEvent.ChestDebit);
+                if (before < 0) continue;
+                int after = Measure(draw);
+                if (after >= 0 && before - after != draw.Amount)
+                    Diagnostics.Event(DiagEvent.ChestMismatch, draw.Amount, before - after);
+            }
             nextCount = 0;
+            Diagnostics.Count(DiagEvent.BuildPlaced);
+        }
+
+        // RemoveItem returns void. Mirror its stack filter without invoking
+        // patched CountItems or changing payment if inspection is unavailable.
+        private static int Measure(BuildPayment.Draw draw)
+        {
+            if (!Diagnostics.Allows(DiagEvent.ChestMismatch)) return -1;
+            try
+            {
+                int total = 0;
+                foreach (var item in draw.Source.GetAllItems())
+                    if (item.m_shared.m_name == draw.Name && item.m_worldLevel >= Game.m_worldLevel)
+                        total = checked(total + item.m_stack);
+                return total;
+            }
+            catch (Exception) { return -1; }
         }
     }
 }

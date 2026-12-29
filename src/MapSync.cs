@@ -70,8 +70,7 @@ namespace ValheimQoL
             try
             {
                 store = new MapStore(file, pixels);
-                Plugin.Log.LogInfo("Opened shared map with " + pixels + " pixels.");
-                if (store.Dirty) Plugin.Log.LogWarning("Recovered shared map from backup.");
+                ReportOpened(pixels);
                 return true;
             }
             catch (ArgumentException error)
@@ -81,10 +80,18 @@ namespace ValheimQoL
             }
             catch (Exception error)
             {
+                Diagnostics.Event(DiagEvent.MapStopped, 1);
                 stopped = true;
                 Plugin.Log.LogError("Map sharing suspended to protect existing data: " + error);
                 return false;
             }
+        }
+
+        private static void ReportOpened(int pixels)
+        {
+            Diagnostics.Event(store.Dirty ? DiagEvent.MapBackup : DiagEvent.MapOpened, pixels);
+            Plugin.Log.LogInfo("Opened shared map with " + pixels + " pixels.");
+            if (store.Dirty) Plugin.Log.LogWarning("Recovered shared map from backup.");
         }
 
         private static readonly Dictionary<ZNetPeer, int> waiting = new Dictionary<ZNetPeer, int>();
@@ -100,6 +107,7 @@ namespace ValheimQoL
             }
             if (!Open(pixels)) { rpc.Invoke(Begin, 0); return; }
             clients.Add(rpc, new Subscriber(store));
+            Diagnostics.Event(DiagEvent.MapConnected, clients.Count);
             Plugin.Log.LogInfo("Shared map participants connected: " + clients.Count);
             rpc.Invoke(Begin, pixels);
         }
@@ -108,6 +116,7 @@ namespace ValheimQoL
         {
             if (rpc != upstream || !local || Ready || joiningPlayer == 0) return;
             Ready = pixels > 0 && MapExploration.PixelCount(local) == pixels;
+            Diagnostics.Event(Ready ? DiagEvent.MapConnected : DiagEvent.MapUnavailable);
             if (Ready)
             {
                 MapPins.BeginSession(local, ZNet.instance.GetWorldUID(), joiningPlayer);
@@ -149,6 +158,7 @@ namespace ValheimQoL
             catch (Exception error)
             {
                 stopped = true;
+                Diagnostics.Event(DiagEvent.MapStopped, 2);
                 Ready = false;
                 Plugin.Log.LogError("Map sync stopped for this session: " + error);
             }
@@ -188,9 +198,15 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "HidePinTextInput")]
         private static void NamedPin() { nextPins = 0; }
 
+        private static void SendPayload(ZRpc rpc, string method, ZPackage data)
+        {
+            rpc.Invoke(method, data);
+            Diagnostics.Count(DiagEvent.MapBytesSent, data.Size());
+        }
+
         internal static void SendArea(int offset, byte[] bits)
         {
-            if (upstream != null) upstream.Invoke(Area, MapWire.Area(offset, bits));
+            if (upstream != null) SendPayload(upstream, Area, MapWire.Area(offset, bits));
             else Merge(null, offset, bits);
         }
 
@@ -201,7 +217,7 @@ namespace ValheimQoL
             if (clients.Count == 0) return;
             var packet = MapWire.Area(offset, bits);
             foreach (var rpc in clients.Keys)
-                if (rpc != sender) rpc.Invoke(Area, packet);
+                if (rpc != sender) SendPayload(rpc, Area, packet);
         }
 
         private static bool Allowed(ZRpc rpc, bool area = false)
@@ -219,6 +235,7 @@ namespace ValheimQoL
             {
                 int capacity = rpc == upstream ? MapExploration.PixelCount(local) / 8 : store.Area.Length;
                 int offset;
+                Diagnostics.Count(DiagEvent.MapBytesReceived, data.Size());
                 byte[] bits = MapWire.ReadArea(data, capacity, out offset);
                 if (rpc == upstream) MapExploration.Apply(local, offset, bits);
                 else Merge(rpc, offset, bits);
@@ -228,7 +245,7 @@ namespace ValheimQoL
 
         internal static void SendPin(SharedPin pin)
         {
-            if (upstream != null) upstream.Invoke(Pin, MapWire.Pin(pin));
+            if (upstream != null) SendPayload(upstream, Pin, MapWire.Pin(pin));
             else Edit(null, pin);
         }
 
@@ -237,6 +254,7 @@ namespace ValheimQoL
             if (!Allowed(rpc)) return;
             try
             {
+                Diagnostics.Count(DiagEvent.MapBytesReceived, data.Size());
                 var pin = MapWire.ReadPin(data);
                 if (rpc == upstream) QueuePin(pin);
                 else Edit(rpc, pin);
@@ -292,11 +310,19 @@ namespace ValheimQoL
 
         private static void Edit(ZRpc sender, SharedPin request)
         {
-            if (receipts.Count >= 2048) return; // Clients retain and retry pending edits.
+            if (receipts.Count >= 2048) { Diagnostics.Count(DiagEvent.MapBacklog); return; } // Clients retain and retry pending edits.
             bool applied;
             var proposals = sender == null ? hostProposals : clients[sender].Proposals;
             var result = proposals.Apply(store, request, out applied);
+            Diagnostics.Count(Outcome(request, result, applied));
             receipts.Enqueue(new Receipt { Sender = sender, Id = request.Id, Result = result, Applied = applied });
+        }
+
+        private static DiagEvent Outcome(SharedPin request, SharedPin result, bool applied)
+        {
+            if (applied) return DiagEvent.PinApplied;
+            if (result != null) return result.Id == request.Id ? DiagEvent.PinConflict : DiagEvent.PinDuplicate;
+            return request.Deleted ? DiagEvent.PinCancelled : DiagEvent.PinRejected;
         }
 
         private static void Publish(Receipt receipt)
@@ -316,12 +342,13 @@ namespace ValheimQoL
             foreach (var pair in clients)
             {
                 pair.Value.Supersede(result.Id);
-                pair.Key.Invoke(Pin, packet);
+                SendPayload(pair.Key, Pin, packet);
             }
         }
 
         private static void Warn(Exception e)
         {
+            Diagnostics.Count(DiagEvent.MapPacketRejected);
             if (Time.unscaledTime < nextWarning) return;
             nextWarning = Time.unscaledTime + 10f;
             Plugin.Log.LogWarning("Skipped shared map packet: " + e.Message);
@@ -352,8 +379,18 @@ namespace ValheimQoL
         private static void Flush()
         {
             if (store == null || !store.Dirty) return;
-            try { store.Save(); }
-            catch (Exception e) { Plugin.Log.LogError("Map save failed: " + e); }
+            long start = Diagnostics.StartTimer();
+            try
+            {
+                store.Save();
+                Diagnostics.Event(DiagEvent.MapSaved, receipts.Count);
+            }
+            catch (Exception e)
+            {
+                Diagnostics.Event(DiagEvent.MapSaveFailed, receipts.Count);
+                Plugin.Log.LogError("Map save failed: " + e);
+            }
+            finally { Diagnostics.Elapsed(DiagEvent.MapSaveTiming, start); }
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "Disconnect")]
@@ -411,6 +448,7 @@ namespace ValheimQoL
                 if (now >= window) { window = now + 1f; messages = 0; }
                 if (++messages <= 100) return true;
                 // Pin proposals retry independently. Exploration deltas need a new snapshot.
+                Diagnostics.Count(DiagEvent.MapRateLimited);
                 if (area) { resend = true; retryAfter = window; }
                 return false;
             }
@@ -418,6 +456,7 @@ namespace ValheimQoL
             internal bool TakeResend(float now)
             {
                 if (!resend || now < retryAfter || now < nextResend) return false;
+                Diagnostics.Count(DiagEvent.MapResend);
                 resend = false;
                 nextResend = now + 10f;
                 return true;
@@ -428,7 +467,7 @@ namespace ValheimQoL
                 for (int i = 0; i < 8 && pins.Count > 0; ++i)
                 {
                     var pin = pins.Dequeue();
-                    if (!changed.Contains(pin.Id)) rpc.Invoke(Pin, MapWire.Pin(pin));
+                    if (!changed.Contains(pin.Id)) SendPayload(rpc, Pin, MapWire.Pin(pin));
                 }
                 if (pins.Count != 0 || notified) return;
                 changed.Clear();
@@ -449,7 +488,7 @@ namespace ValheimQoL
                 if (start == cursor) return;
                 byte[] bytes = new byte[cursor - start];
                 Buffer.BlockCopy(map.Area, start, bytes, 0, bytes.Length);
-                rpc.Invoke(Area, MapWire.Area(start, bytes));
+                SendPayload(rpc, Area, MapWire.Area(start, bytes));
             }
         }
     }

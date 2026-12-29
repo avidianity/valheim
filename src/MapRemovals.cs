@@ -29,7 +29,7 @@ namespace ValheimQoL
                     expected[parts[0]] = new[] { parts[1], parts[2] };
                 }
             }
-            catch (Exception e) { Plugin.Log.LogWarning("Could not load pending map removals: " + e.Message); }
+            catch (Exception e) { Diagnostics.Event(DiagEvent.MapJournalFailed, 1); Plugin.Log.LogWarning("Could not load pending map removals: " + e.Message); }
         }
 
         private static string Digest(SharedPin pin)
@@ -56,7 +56,7 @@ namespace ValheimQoL
             string[] states;
             if (!expected.TryGetValue(pin.Id, out states)) return false;
             string digest = Digest(pin);
-            if (digest != "-" && Array.IndexOf(states, digest) >= 0) return true;
+            if (digest != "-" && Array.IndexOf(states, digest) >= 0) { Diagnostics.Count(DiagEvent.PinRestored); return true; }
             Forget(pin.Id);
             return false;
         }
@@ -102,6 +102,7 @@ namespace ValheimQoL
             {
                 // A full or read-only disk must not stall every map tick.
                 retryAfter = DateTime.UtcNow.AddSeconds(5);
+                Diagnostics.Event(DiagEvent.MapJournalFailed, 2);
                 Plugin.Log.LogWarning("Could not save pending map removals: " + e.Message);
             }
         }

@@ -54,9 +54,13 @@ namespace ValheimQoL
         {
             Inventory target = grid.GetInventory();
             if (target == null || item == null) return false;
-            if (!Allowed(target, pos, item)) return false;
-            Item other = target.GetItemAt(pos.x, pos.y);
-            return other == null || CanMerge(item, other) || Allowed(from, item.m_gridPos, other);
+            if (Allowed(target, pos, item))
+            {
+                Item other = target.GetItemAt(pos.x, pos.y);
+                if (other == null || CanMerge(item, other) || Allowed(from, item.m_gridPos, other)) return true;
+            }
+            Diagnostics.Count(DiagEvent.SlotDropBlocked);
+            return false;
         }
 
         // Merging even part of a stack never moves the destination back into
@@ -198,6 +202,7 @@ namespace ValheimQoL
                 old.m_gridPos = item.m_gridPos;
             }
             item.m_gridPos = dest;
+            Diagnostics.Count(DiagEvent.SlotGearMoved);
         }
 
         private static void SortStack(Inventory inv, Item item)
@@ -207,7 +212,9 @@ namespace ValheimQoL
             Vector2i dest;
             if (SpecialtySpace(inv, item, out dest) == 0 && pos.y >= 4)
                 dest = NormalSpace(inv, false);
-            if (dest.x >= 0) item.m_gridPos = dest;
+            if (dest.x < 0) return;
+            item.m_gridPos = dest;
+            Diagnostics.Count(DiagEvent.SlotStackMoved);
         }
 
         // In both vanilla AddItem paths, TopFirst(item) immediately supplies
@@ -238,6 +245,7 @@ namespace ValheimQoL
         {
             var inv = __0.GetInventory();
             if (!Local(inv) || !WouldLoseUpgrade(inv, ___m_craftUpgradeItem)) return true;
+            Diagnostics.Count(DiagEvent.SlotUpgradeBlocked);
             __0.Message(MessageHud.MessageType.Center, "$inventory_needspace");
             return false;
         }
@@ -308,8 +316,12 @@ namespace ValheimQoL
             Inventory bag = __0.GetInventory();
             if (!Local(bag)) return true;
             Inventory grave = ___m_container.GetInventory();
-            __result = bag.GetTotalWeight() + grave.GetTotalWeight() <= __0.GetMaxCarryWeight() &&
-                GraveRecovery.Fits(bag, grave, Plugin.EnabledSlots);
+            long start = Diagnostics.StartTimer();
+            bool weight = bag.GetTotalWeight() + grave.GetTotalWeight() <= __0.GetMaxCarryWeight();
+            __result = weight && GraveRecovery.Fits(bag, grave, Plugin.EnabledSlots);
+            Diagnostics.Event(DiagEvent.GraveFit, !weight ? 2 : __result ? 1 : 0,
+                bag.NrOfItems(), grave.NrOfItems(), Plugin.EnabledSlots ? 1 : 0);
+            Diagnostics.Elapsed(DiagEvent.GraveTiming, start);
             return false;
         }
 

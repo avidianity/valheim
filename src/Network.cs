@@ -49,6 +49,7 @@ namespace ValheimQoL
         private static void Register(ZNet __instance, ZNetPeer __0)
         {
             if (!Required) return;
+            DiagnosticWire.Register(__instance, __0);
             ZRpc rpc = __0.m_rpc;
             if (Plugin.SharedMap) MapSync.Register(__instance, __0);
             if (__instance.IsServer())
@@ -81,7 +82,8 @@ namespace ValheimQoL
         private static bool CheckVersion(ZNet __instance, ZRpc __0)
         {
             if (!Required || !__instance.IsServer()) return true;
-            if (Matches(__0)) return true;
+            if (Matches(__0)) { Diagnostics.Event(DiagEvent.Handshake); return true; }
+            Diagnostics.Event(DiagEvent.VersionMismatch);
             ZLog.LogWarning("ValheimQoL requires matching version:slots:planting:map:building " + Protocol);
             __0.Invoke("Error", (int)ZNet.ConnectionStatus.ErrorVersion);
             return false;

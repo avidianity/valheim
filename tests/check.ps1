@@ -73,6 +73,11 @@ foreach ($method in $plugin.Types.Methods) {
         }
         foreach ($p in $method.Parameters) {
             $key = $p.Name
+            if ($key -eq '__exception') {
+                if ($method.CustomAttributes.AttributeType.Name -notcontains 'HarmonyFinalizer' -or
+                    $p.ParameterType.FullName -ne 'System.Exception') { throw "Invalid exception parameter $method" }
+                continue
+            }
             if ($key -eq '__state') {
                 $id = "$($method.DeclaringType.FullName) $($target.FullName)"
                 if (!$states.ContainsKey($id)) { $states[$id] = @{} }

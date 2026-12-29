@@ -87,9 +87,12 @@ namespace ValheimQoL
             var player = Player.m_localPlayer;
             var visual = player.GetVisual();
             if (!visual) { Leave(); return; }
+            if (!active) Diagnostics.Event(DiagEvent.FirstPerson, 1);
             if (!active) Plugin.Log.LogInfo("First person entered");
             active = true;
+            long start = Diagnostics.StartTimer();
             RefreshOutfit(player, visual);
+            Diagnostics.Elapsed(DiagEvent.CameraTiming, start);
             CameraStats.Sample(view, hidden.Count);
         }
 
@@ -104,6 +107,7 @@ namespace ValheimQoL
         {
             RestoreClip();
             Restore();
+            if (active) Diagnostics.Event(DiagEvent.FirstPerson, 0);
             if (active) Plugin.Log.LogInfo("First person exited");
             CameraStats.Reset();
             active = false;

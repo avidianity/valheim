@@ -36,6 +36,7 @@ namespace ValheimQoL
             resizeReady = at >= 0 && at == code.FindLastIndex(c => c.Calls(resize));
             if (!resizeReady)
             {
+                Diagnostics.Event(DiagEvent.SlotLayoutFallback, 1);
                 Plugin.Log.LogWarning("Unknown inventory resize code. Keeping the original grid layout.");
                 return code;
             }
@@ -132,6 +133,7 @@ namespace ValheimQoL
                 end + 3 == code.FindLastIndex(c => c.Calls(changed));
             if (!navigationReady)
             {
+                Diagnostics.Event(DiagEvent.SlotLayoutFallback, 2);
                 Plugin.Log.LogWarning("Unknown controller navigation code. Keeping the original grid layout.");
                 return code;
             }
@@ -167,7 +169,9 @@ namespace ValheimQoL
             int dx = Pressed("JoyDPadRight", "JoyLStickRight") - Pressed("JoyDPadLeft", "JoyLStickLeft");
             int dy = Pressed("JoyDPadDown", "JoyLStickDown") - Pressed("JoyDPadUp", "JoyLStickUp");
             UpdateContainerJump(grid, pos, dx, dy, ref jump);
-            pos = Move(grid.GetInventory(), pos, dx, dy);
+            var next = Move(grid.GetInventory(), pos, dx, dy);
+            if ((dx != 0 || dy != 0) && pos != next) Diagnostics.Count(DiagEvent.SlotControllerMove);
+            pos = next;
             return true;
         }
 
@@ -188,7 +192,10 @@ namespace ValheimQoL
         private static void UpdateContainerJump(InventoryGrid grid, Vector2i pos, int dx, int dy, ref bool jump)
         {
             if (pos.y == 3 && dx == 0 && dy == 1 && jump && grid.OnMoveToLowerInventoryGrid != null)
+            {
+                Diagnostics.Count(DiagEvent.SlotControllerJump);
                 grid.OnMoveToLowerInventoryGrid(pos);
+            }
             if (dy != 0) jump = false;
             else if (pos.y == 3 && !ZInput.GetButton("JoyDPadDown") && !ZInput.GetButton("JoyLStickDown"))
                 jump = true;

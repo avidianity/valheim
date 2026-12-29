@@ -55,13 +55,13 @@ namespace ValheimQoL
         private static float Pitch(Player player, Vector3 start, float reach, int mask)
         {
             var camera = Utils.GetMainCamera();
-            if (!camera) return player.GetLookDir().y;
+            if (!camera) return Fallback(player);
             var view = camera.transform;
             var facing = player.transform;
             float limit = Vector3.Distance(view.position, start) + reach;
             int count = Physics.RaycastNonAlloc(view.position, view.forward, hits, limit, mask, QueryTriggerInteraction.Ignore);
+            if (count == hits.Length) return Fallback(player);
             float pitch = player.GetLookDir().y;
-            if (count == hits.Length) return pitch;
             var forward = facing.forward;
             float nearest = float.PositiveInfinity;
             for (int i = 0; i < count; ++i)
@@ -75,6 +75,12 @@ namespace ValheimQoL
             return pitch;
         }
 
+        private static float Fallback(Player player)
+        {
+            Diagnostics.Count(DiagEvent.MeleeFallback);
+            return player.GetLookDir().y;
+        }
+
         [HarmonyPostfix, HarmonyPatch(typeof(Attack), "GetMeleeAttackDir")]
         private static void Aim(Attack __instance, Transform __0, ref Vector3 __1, Humanoid ___m_character,
             ItemDrop.ItemData ___m_weapon, int ___m_attackMaskTerrain)
@@ -84,9 +90,19 @@ namespace ValheimQoL
             if (!Plugin.CanUseCamera(player) || BuildCamera.Active || !FeatureHandshake.CompatibleWorld) return;
             if (__instance.m_attackAngle >= 360f || !Supported(__instance.m_attackType, ___m_weapon.m_shared.m_skillType,
                 __instance.m_pickaxeSpecial, __instance.m_harvest)) return;
+            long timer = Diagnostics.StartTimer();
             var start = __0.position + Vector3.up * __instance.m_attackHeight +
                 player.transform.right * __instance.m_attackOffset;
+            float before = __1.y;
             __1 = Tilt(__1, Pitch(player, start, __instance.m_attackRange, ___m_attackMaskTerrain));
+            RecordTilt(__1.y - before);
+            Diagnostics.Elapsed(DiagEvent.MeleeTiming, timer);
+        }
+
+        private static void RecordTilt(float delta)
+        {
+            if (delta > 0.001f) Diagnostics.Count(DiagEvent.MeleeRaised);
+            if (delta < -0.001f) Diagnostics.Count(DiagEvent.MeleeLowered);
         }
     }
 }

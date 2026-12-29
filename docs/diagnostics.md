@@ -51,13 +51,14 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 
 | Event | Values in order |
 | --- | --- |
-| Startup | Feature bits added together for slots 1, planting 2, map 4, chest building 8, first person 16, build camera 32 and chest crafting 64 |
+| Startup | Configured feature bits added together for slots 1, planting 2, map 4, chest building 8, first person 16, build camera 32, chest crafting 64, vertical melee 128 and quick deposit 256 |
 | SessionStart, SessionEnd | Role (solo 0, host 1, client 2), feature bits |
 | SessionHealth | Managed heap MiB, cumulative generation-zero collections |
 | PeerJoined, PeerLeft | Connection number |
 | UploadReceived | Connection number, records in batch |
 | UploadSent, UploadDropped, DiagnosticsDropped | Records sent, discarded on transport or suppressed locally, respectively |
 | PacketRejected | Connection number, reason (malformed 1, rate limit 2) |
+| DiagnosticConnectionFailure | Local failure during registration 1, server offer 2 or client acceptance 3 |
 | SlotSave, SlotRestore | Backpack stacks, extra stacks, backpack units, extra units |
 | SlotRejected | Stage (decode 1, load 2, validate 3), expected stacks, loaded stacks |
 | SlotBackup, SlotLayoutFallback | Recovered stacks or fallback type (resize 1, navigation 2) |
@@ -76,14 +77,23 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 | RepairAll | Items repaired, worn items considered |
 | RepairFailure | Button setup or display 1, repair action 2 |
 | QuickDeposit | Target (chest 0, machine 1), number of items moved |
+| ChestStored, FuelLoaded, InputLoaded | Total units deposited into chests, machine fuel and machine inputs respectively |
+| DepositBlocked, DepositWaiting, DepositCancelled | Access unavailable, ownership or inventory refresh pending, pending target changed or lost |
+| DepositTiming, DepositTimeout | Transfer execution timing excluding waits, count of access timeouts |
 | DepositFailure | Requested and accepted counts on refund, zeros on exception |
+| MeleeTiming | Eligible melee direction calculations, including pitch selection |
+| MeleeRaised, MeleeLowered, MeleeFallback | Upward and downward corrections, fallback to look direction when camera is missing or raycast buffer fills. These counts do not establish hits. |
+| CartPopulation | Previous and new tracked counts when the number changes, including initial discovery |
+| CartScanTiming | Time per incremental server discovery step |
+| CartSent, CartReceived, CartRendered | Snapshots submitted per recipient, valid snapshots received, client marker list updates |
+| CartExpired, CartInvalid, CartSendFailed | Expired nonempty marker sets, invalid positions or snapshots, failed sends per peer |
 | CartFailure | Cart tracking stopped for the session |
 | MapOpened, MapBackup | Pixels |
 | MapConnected | Subscriber count on host, zero on client |
 | MapStopped, MapJournalFailed | Open/load 1 or tick/save 2 respectively |
 | MapSaved, MapSaveFailed | Queued pin receipts |
 | PinImport | Selected personal pins |
-| MapBytesSent, MapBytesReceived | Count in bytes for area and pin payloads, excluding RPC framing and control messages |
+| MapBytesSent, MapBytesReceived | Count in bytes for area, pin and cart payloads, excluding RPC framing and control messages |
 
 Other events count occurrences. MapBacklog counts proposals deferred at the
 receipt limit. PinApplied counts accepted edits before disk confirmation.
@@ -101,6 +111,12 @@ substitutions within a category and level. Frame timings cannot detect visual fl
 3. Check warnings, errors and dropped records. Compare the local file if the last
    batch is missing. A disconnect or crash can prevent delivery. Check ordinary
    BepInEx logs for details of a failed patch or an unwritable log directory.
+   If a summary update fails, the BepInEx warning is separate from lost rows.
+   Check the JSONL streams directly for the latest session.
+4. After a deposit, compare QuickDeposit with the unit counters in that player's
+   stream after a summary interval. A zero transfer can indicate full storage or
+   no matching items. CartSent includes heartbeats, and CartRendered changes
+   only when the client updates markers. Host and player totals can overlap.
 
 Direct events are limited to eight per code per second. Client queues hold 128
 records, send up to 32 at a time and allow a final best-effort batch. The server

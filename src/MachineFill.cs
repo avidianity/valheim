@@ -35,18 +35,24 @@ namespace ValheimQoL
             if (fuel && machine.m_fuelItem)
                 moved = Transfer(machine, bag, items, machine.m_fuelItem, true, view);
             else if (input == machine.m_addOreSwitch)
-            {
-                foreach (var conversion in machine.m_conversion)
-                {
-                    if (!Owned(view) || Queued(machine) >= machine.m_maxOre) break;
-                    if (!conversion.m_from) continue;
-                    moved += Transfer(machine, bag, items, conversion.m_from, false, view);
-                }
-            }
+                moved = LoadInputs(machine, bag, items, view);
             if (moved > 0)
             {
+                Diagnostics.Count(fuel ? DiagEvent.FuelLoaded : DiagEvent.InputLoaded, moved);
                 var effects = fuel ? machine.m_fuelAddedEffects : machine.m_oreAddedEffects;
                 effects.Create(machine.transform.position, machine.transform.rotation);
+            }
+            return moved;
+        }
+
+        private static int LoadInputs(Smelter machine, Inventory bag, Item[] items, ZNetView view)
+        {
+            int moved = 0;
+            foreach (var conversion in machine.m_conversion)
+            {
+                if (!Owned(view) || Queued(machine) >= machine.m_maxOre) break;
+                if (!conversion.m_from) continue;
+                moved += Transfer(machine, bag, items, conversion.m_from, false, view);
             }
             return moved;
         }

@@ -18,6 +18,8 @@ namespace ValheimQoL
         private bool stopping;
         private long dropped;
         internal long Dropped { get { return Interlocked.Read(ref dropped); } }
+        private long summaryFailures;
+        internal long SummaryFailures { get { return Interlocked.Read(ref summaryFailures); } }
 
         private readonly string root;
         private readonly int days;
@@ -137,7 +139,12 @@ namespace ValheimQoL
             }
             // A summary failure does not lose the already appended records.
             batch.Clear();
-            SaveSummary(dir.FullName);
+            try { SaveSummary(dir.FullName); }
+            catch (Exception)
+            {
+                Interlocked.Increment(ref summaryFailures);
+                used = budget + 1;
+            }
         }
 
         private void SaveStream(string dir, IGrouping<int, Entry> group)

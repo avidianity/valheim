@@ -6,6 +6,14 @@ Add-Type ($source + $records.Replace('using System;', '') + @"
 namespace ValheimQoL {
     static class Plugin { internal const string Version = "test"; }
     public static class StoreProbe {
+        public static void LockedSummary(string root) {
+            var store = new DiagnosticStore(root, 14, 1);
+            using (store) {
+                store.Write(0, new DiagRecord(DiagEvent.CartSent, 0, 0, 0, 0, 1));
+            }
+            if (store.SummaryFailures != 1 || store.Dropped != 0)
+                throw new Exception("Summary failure and JSONL loss must be tracked separately");
+        }
         public static void Overflow(string root) {
             using (var store = new DiagnosticStore(root, 14, 1)) {
                 // Hold the queue lock to simulate a stalled consumer deterministically.
@@ -72,6 +80,12 @@ try {
     finally { $handle.Dispose() }
     $summary = Get-Content "$today\summary.json" -Raw | ConvertFrom-Json
     if ($summary.records -ne 2 -or $summary.dropped -ne 1) { throw 'Locked stream affected peer writes' }
+    $handle = [IO.File]::Open("$today\summary.json",'Open','Read','None')
+    try { [ValheimQoL.StoreProbe]::LockedSummary($root) }
+    finally { $handle.Dispose() }
+    if ((Get-Content "$today\server.jsonl" -Tail 1 | ConvertFrom-Json).event -ne 'CartSent') {
+        throw 'Locked summary prevented JSONL write'
+    }
     [ValheimQoL.StoreProbe]::Emit("$old\player-note.jsonl", 10)
     if ([IO.File]::ReadAllText("$old\player-note.jsonl") -ne 'foreign') { throw 'Invalid path overwritten' }
     'Diagnostic storage tests passed.'

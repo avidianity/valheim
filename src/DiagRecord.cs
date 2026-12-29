@@ -21,7 +21,11 @@ namespace ValheimQoL
         PinCancelled, PinPrivate, PinRestored, PinAckTiming, MapBacklog, MapTiming, MapSaveTiming,
         SlotTiming, GraveTiming, ChestScanTiming, BuildTiming, PlantTiming, CameraTiming,
         SessionHealth, CraftPaid, CraftMissing, CraftWaiting, CraftFailure, CraftTiming,
-        RepairAll, RepairFailure, QuickDeposit, DepositFailure, CartFailure, DiagnosticsDropped
+        RepairAll, RepairFailure, QuickDeposit, DepositFailure, CartFailure, DiagnosticsDropped,
+        DepositBlocked, DepositWaiting, DepositTimeout, DepositCancelled, DepositTiming,
+        ChestStored, FuelLoaded, InputLoaded, CartScanTiming, CartPopulation, CartSent, CartReceived,
+        CartRendered, CartExpired, CartInvalid, CartSendFailed, MeleeTiming, MeleeRaised, MeleeLowered,
+        MeleeFallback, DiagnosticConnectionFailure
     }
 
     internal struct DiagRecord
@@ -69,6 +73,11 @@ namespace ValheimQoL
                 case DiagEvent.MapPacketRejected:
                 case DiagEvent.MapRateLimited:
                 case DiagEvent.PinRejected:
+                case DiagEvent.DepositTimeout:
+                case DiagEvent.CartExpired:
+                case DiagEvent.CartInvalid:
+                case DiagEvent.CartSendFailed:
+                case DiagEvent.DiagnosticConnectionFailure:
                 case DiagEvent.DiagnosticsDropped: return 2;
                 case DiagEvent.SlotControllerMove:
                 case DiagEvent.SlotControllerJump:

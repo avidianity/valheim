@@ -24,12 +24,12 @@ namespace ValheimQoL
             internal int Count, Peak, Slow;
             internal long Total;
         }
-        private const int Size = (int)DiagEvent.DiagnosticsDropped + 1;
+        private static readonly int Size = Enum.GetValues(typeof(DiagEvent)).Length;
         private static readonly Metric[] metrics = new Metric[Size];
         private static readonly int[] bursts = new int[Size];
         private static long window;
         private static int skipped;
-        private static long reportedLoss;
+        private static long reportedLoss, reportedSummaryFailures;
 
         private static int Setting(ConfigFile config, string name, int value, int min, int max)
         {
@@ -52,6 +52,7 @@ namespace ValheimQoL
                 Features = FeatureFlags();
                 local = UnityEngine.Application.isBatchMode ? 0 : -1;
                 store = new DiagnosticStore(Path.Combine(Paths.BepInExRootPath, "logs", "ValheimQoL"), days, mb);
+                reportedLoss = reportedSummaryFailures = 0;
             }
             catch (Exception)
             {
@@ -65,7 +66,8 @@ namespace ValheimQoL
             return (Plugin.EnabledSlots ? 1 : 0) | (Plugin.PlantingEnabled ? 2 : 0) |
                 (Plugin.SharedMap ? 4 : 0) | (Plugin.ChestBuilding ? 8 : 0) |
                 (Plugin.FirstPersonEnabled ? 16 : 0) | (Plugin.BuildToggleAllowed ? 32 : 0) |
-                (Plugin.ChestCrafting ? 64 : 0);
+                (Plugin.ChestCrafting ? 64 : 0) | (Plugin.VerticalMelee ? 128 : 0) |
+                (Plugin.DepositKey != UnityEngine.KeyCode.None ? 256 : 0);
         }
 
         internal static bool Allows(DiagEvent code)
@@ -157,16 +159,23 @@ namespace ValheimQoL
             {
                 next = now + interval;
                 FlushMetrics();
-                long losses = store.Dropped;
-                if (losses > reportedLoss)
-                {
-                    reportedLoss = losses;
-                    Plugin.Log.LogWarning("Structured diagnostics lost records. Check log folder access and disk space. Total " + losses);
-                }
+                ReportWriterIssues();
                 if (Allows(DiagEvent.SessionHealth))
                     Event(DiagEvent.SessionHealth, (int)(GC.GetTotalMemory(false) / 1048576), GC.CollectionCount(0));
             }
             DiagnosticWire.Tick(now);
+        }
+
+        private static void ReportWriterIssues()
+        {
+            long losses = store.Dropped;
+            long failures = store.SummaryFailures;
+            if (losses > reportedLoss)
+                Plugin.Log.LogWarning("Structured diagnostics lost records. Check log folder access and disk space. Total " + losses);
+            if (failures > reportedSummaryFailures)
+                Plugin.Log.LogWarning("Diagnostic summary updates failed. Check JSONL files for current records. Total " + failures);
+            reportedLoss = losses;
+            reportedSummaryFailures = failures;
         }
 
         internal static void Stop()
@@ -177,6 +186,7 @@ namespace ValheimQoL
             Event(DiagEvent.Shutdown);
             level = Detail.Off;
             store.Dispose();
+            ReportWriterIssues();
             store = null;
         }
     }

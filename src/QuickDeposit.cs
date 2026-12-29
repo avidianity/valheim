@@ -130,8 +130,8 @@ namespace ValheimQoL
         {
             var previous = pending;
             pending = null;
-            if (!CanDeposit()) return;
-            var input = Target(player.GetHoverObject());
+            var input = CanDeposit() ? Target(player.GetHoverObject()) : null;
+            if (previous && input != previous) Diagnostics.Count(DiagEvent.DepositCancelled);
             if (!input || (!pressed && input != previous)) return;
             if (pressed) consumedFrame = Time.frameCount;
             if (player.InAttack() || player.InDodge()) return;
@@ -150,14 +150,17 @@ namespace ValheimQoL
             var view = (ZNetView)(root is Container ? ChestView : MachineView).GetValue(root);
             if (!view || !view.HasOwner() || !Allowed(root, view, player))
             {
+                Diagnostics.Count(DiagEvent.DepositBlocked);
                 player.Message(MessageHud.MessageType.TopLeft, "Storage unavailable");
                 return;
             }
             if (!Ready(player, input, view, pressed)) return;
+            long timer = Diagnostics.StartTimer();
             var chest = root as Container;
             int moved = chest ? DepositChest(player, chest, view) :
                 MachineFill.Load(player.GetInventory(), (Smelter)root, (Switch)input, view);
             Diagnostics.Event(DiagEvent.QuickDeposit, chest ? 0 : 1, moved);
+            Diagnostics.Elapsed(DiagEvent.DepositTiming, timer);
             player.Message(MessageHud.MessageType.TopLeft, moved > 0 ? "Deposited " + moved : "No matching items or space");
         }
 
@@ -167,6 +170,7 @@ namespace ValheimQoL
             if (pressed) until = now + 2f;
             if (now >= until)
             {
+                Diagnostics.Count(DiagEvent.DepositTimeout);
                 player.Message(MessageHud.MessageType.TopLeft, "Access timed out");
                 return false;
             }
@@ -176,6 +180,7 @@ namespace ValheimQoL
                 if (!chest || ChestState.Current(chest, view.GetZDO().DataRevision)) return true;
             }
             else if (pressed) view.InvokeRPC(Request);
+            if (pressed) Diagnostics.Count(DiagEvent.DepositWaiting);
             pending = input;
             return false;
         }
@@ -202,7 +207,9 @@ namespace ValheimQoL
             foreach (var item in bag.GetAllItems().ToArray())
                 if (Material(item) && chest.ContainsItemByName(item.m_shared.m_name))
                     MoveStack(bag, chest, item, writable);
-            return chest.CountItems(null, -1, true) - before;
+            int moved = chest.CountItems(null, -1, true) - before;
+            Diagnostics.Count(DiagEvent.ChestStored, moved);
+            return moved;
         }
 
         // Inventory callbacks can move another stack or close access between

@@ -55,8 +55,8 @@ namespace ValheimQoL
             foreach (var id in carts)
             {
                 var zdo = ZDOMan.instance.GetZDO(id);
-                if (zdo != null && zdo.IsValid() && zdo.GetPrefab() == prefab)
-                    Collect(zdo.GetPosition());
+                if (zdo != null && zdo.IsValid() && zdo.GetPrefab() == prefab && !Collect(zdo.GetPosition()))
+                    Diagnostics.Count(DiagEvent.CartInvalid);
             }
             bool changed = Commit();
             if (!MapSync.HasSubscribers || (!changed && now < heartbeat)) return;
@@ -77,6 +77,8 @@ namespace ValheimQoL
             for (int i = 0; !changed && i < pending.Count; ++i)
                 changed = positions[i] != pending[i];
             if (!changed) return false;
+            if (positions.Count != pending.Count)
+                Diagnostics.Event(DiagEvent.CartPopulation, positions.Count, pending.Count);
             positions.Clear();
             positions.AddRange(pending);
             refresh = true;
@@ -84,6 +86,13 @@ namespace ValheimQoL
         }
 
         private static void Discover(float now)
+        {
+            long start = Diagnostics.StartTimer();
+            try { Scan(now); }
+            finally { Diagnostics.Elapsed(DiagEvent.CartScanTiming, start); }
+        }
+
+        private static void Scan(float now)
         {
             // Valheim limits each step to a slice of the loaded world data.
             if (!ZDOMan.instance.GetAllZDOsWithPrefabIterative("Cart", scan, ref cursor)) return;
@@ -116,12 +125,15 @@ namespace ValheimQoL
             for (int i = 0; i < count; ++i)
                 if (!Collect(packet.ReadVector3())) throw new InvalidDataException("Invalid cart position");
             Commit();
+            Diagnostics.Count(DiagEvent.CartReceived);
             expires = now + 30f;
         }
 
         private static void Expire(float now)
         {
-            if (expires > 0 && now >= expires) ClearPositions();
+            if (expires <= 0 || now < expires) return;
+            if (positions.Count > 0) Diagnostics.Count(DiagEvent.CartExpired);
+            ClearPositions();
         }
 
         internal static void ClearPositions() { expires = 0; positions.Clear(); refresh = true; }
@@ -132,13 +144,18 @@ namespace ValheimQoL
         [HarmonyPrefix, HarmonyPatch(typeof(Minimap), "Update")]
         private static void Render(Minimap __instance, List<Pin> ___m_pins, ref bool ___m_pinUpdateRequired)
         {
+            if (Application.isBatchMode) return;
             if (failed || (!refresh && owner == __instance)) return;
             try
             {
                 if (owner != __instance) markers.Clear();
                 owner = __instance;
                 refresh = false;
-                if (UpdateMarkers(___m_pins)) ___m_pinUpdateRequired = true;
+                if (UpdateMarkers(___m_pins))
+                {
+                    ___m_pinUpdateRequired = true;
+                    Diagnostics.Count(DiagEvent.CartRendered);
+                }
             }
             catch (Exception e) { Disable(e); }
         }

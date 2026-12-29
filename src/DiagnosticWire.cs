@@ -60,7 +60,7 @@ namespace ValheimQoL
                 }
                 else peer.m_rpc.Register<int>(Offer, Accept);
             }
-            catch (Exception) { } // Optional diagnostics cannot block the feature handshake.
+            catch (Exception) { Diagnostics.Event(DiagEvent.DiagnosticConnectionFailure, 1); }
         }
 
         private static bool Active(ZNetPeer peer)
@@ -82,7 +82,7 @@ namespace ValheimQoL
                 // Ordered behind vanilla PeerInfo, so the receiver can check its server RPC.
                 if (Diagnostics.Central) __0.Invoke(Offer, Version);
             }
-            catch (Exception) { } // The connection may already be closing.
+            catch (Exception) { Diagnostics.Event(DiagEvent.DiagnosticConnectionFailure, 2); }
         }
 
         private static bool AwaitingOffer(int version)
@@ -103,7 +103,12 @@ namespace ValheimQoL
                 if (Diagnostics.Allows(DiagEvent.SessionStart))
                     Enqueue(new DiagRecord(DiagEvent.SessionStart, role, Diagnostics.Features, 0, 0, 1));
             }
-            catch (Exception) { server = null; pending.Clear(); }
+            catch (Exception)
+            {
+                server = null;
+                pending.Clear();
+                Diagnostics.Event(DiagEvent.DiagnosticConnectionFailure, 3);
+            }
         }
 
         private static bool Shareable(DiagEvent code)
@@ -116,6 +121,7 @@ namespace ValheimQoL
                 case DiagEvent.PacketRejected:
                 case DiagEvent.PeerJoined:
                 case DiagEvent.PeerLeft:
+                case DiagEvent.DiagnosticConnectionFailure:
                     return false;
                 default:
                     return (int)code > 0 && Enum.IsDefined(typeof(DiagEvent), code);

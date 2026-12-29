@@ -206,8 +206,12 @@ namespace ValheimQoL
         {
             foreach (var rpc in clients.Keys)
             {
-                try { SendPayload(rpc, CartMap.Channel, data); }
-                catch (Exception e) { Warn(e); }
+                try
+                {
+                    SendPayload(rpc, CartMap.Channel, data);
+                    Diagnostics.Count(DiagEvent.CartSent);
+                }
+                catch (Exception) { Diagnostics.Count(DiagEvent.CartSendFailed); }
             }
         }
 
@@ -219,7 +223,7 @@ namespace ValheimQoL
                 CartMap.Receive(data, Time.unscaledTime);
                 Diagnostics.Count(DiagEvent.MapBytesReceived, data.Size());
             }
-            catch (Exception e) { Warn(e); }
+            catch (Exception e) { Diagnostics.Count(DiagEvent.CartInvalid); Warn(e); }
         }
 
         private static void SendPayload(ZRpc rpc, string method, ZPackage data)

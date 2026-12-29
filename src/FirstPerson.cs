@@ -11,6 +11,10 @@ namespace ValheimQoL
         private static bool selected;
         private static Camera view;
         private static float originalNear;
+        private static GameObject cachedVisual;
+        private static VisEquipment cachedGear;
+        private static float nextRefresh;
+        private static readonly List<Renderer> candidates = new List<Renderer>();
         private static readonly List<Renderer> renderers = new List<Renderer>();
         private static readonly List<KeyValuePair<Renderer, ShadowCastingMode>> hidden =
             new List<KeyValuePair<Renderer, ShadowCastingMode>>();
@@ -43,6 +47,9 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(GameCamera), "Awake")]
         private static void Attach()
         {
+            if (!Plugin.FirstPersonEnabled) return;
+            Camera.onPreCull -= BeforeRender;
+            Camera.onPostRender -= AfterRender;
             Camera.onPreCull += BeforeRender;
             Camera.onPostRender += AfterRender;
         }
@@ -55,6 +62,30 @@ namespace ValheimQoL
             Restore();
             view = null;
             selected = false;
+            cachedVisual = null;
+            cachedGear = null;
+            candidates.Clear();
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(VisEquipment), "UpdateLodgroup")]
+        private static void OutfitChanged(VisEquipment __instance)
+        {
+            if (__instance == cachedGear) cachedVisual = null;
+        }
+
+        private static void RefreshOutfit(Player player, GameObject visual)
+        {
+            // Include inactive LOD meshes. A slow refresh also picks up accessories
+            // attached by other plugins without a vanilla equipment change.
+            if (cachedVisual == visual && Time.unscaledTime < nextRefresh) return;
+            cachedGear = player.GetComponent<VisEquipment>();
+            visual.GetComponentsInChildren<Renderer>(true, renderers);
+            candidates.Clear();
+            foreach (var renderer in renderers)
+                if (renderer && !Held(cachedGear, renderer.transform)) candidates.Add(renderer);
+            renderers.Clear();
+            cachedVisual = visual;
+            nextRefresh = Time.unscaledTime + 1f;
         }
 
         private static bool Held(VisEquipment gear, Transform item)
@@ -69,22 +100,19 @@ namespace ValheimQoL
             Player player = Player.m_localPlayer;
             if (camera != view || !player || BuildCamera.Active) return;
             Restore();
-            originalNear = camera.nearClipPlane;
-            camera.nearClipPlane = Mathf.Min(originalNear, 0.06f);
-
-            // Sample the current outfit each render so swaps and LOD changes need no hooks.
-            VisEquipment gear = player.GetComponent<VisEquipment>();
             var visual = player.GetVisual();
             if (!visual) return;
-            visual.GetComponentsInChildren<Renderer>(false, renderers);
-            foreach (Renderer renderer in renderers)
+            RefreshOutfit(player, visual);
+            originalNear = camera.nearClipPlane;
+            camera.nearClipPlane = Mathf.Min(originalNear, 0.06f);
+            foreach (Renderer renderer in candidates)
             {
-                if (!renderer || !renderer.enabled) continue;
-                if (Held(gear, renderer.transform)) continue;
-                hidden.Add(new KeyValuePair<Renderer, ShadowCastingMode>(renderer, renderer.shadowCastingMode));
+                if (!renderer || !renderer.enabled || !renderer.gameObject.activeInHierarchy) continue;
+                var mode = renderer.shadowCastingMode;
+                if (mode == ShadowCastingMode.ShadowsOnly) continue;
+                hidden.Add(new KeyValuePair<Renderer, ShadowCastingMode>(renderer, mode));
                 renderer.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
             }
-            renderers.Clear();
         }
 
         private static void AfterRender(Camera camera)

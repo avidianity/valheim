@@ -103,7 +103,18 @@ can remove the original before discovering that the replacement won't fit.
 
 On servers without a matching handshake the extra inventory remains closed.
 Return to a matching server or a local world to access saved slot items.
-Slot items are serialized separately in character custom data. They will be
+Slot items are serialized separately in character custom data. The plugin verifies
+a SHA-256 checksum before loading new records and keeps a second copy of the
+same payload. This approximately doubles the slot portion of the save. If the
+primary payload is damaged, the matching copy can restore it. If both copies
+fail, the plugin keeps the original record and leaves slots disabled. Older
+single-copy records still load. Both copies are inside the character file, so
+this cannot recover a lost file or replace external backups.
+
+First person caches outfit renderers and refreshes them when equipment changes
+or once a second to account for third-party attachments.
+
+Slot items are stored outside the ordinary backpack. They will be
 inaccessible without the plugin until recovered. Keep backups. In-game save
 recovery, network timing, UI placement and multiplayer behavior still need
 validation. Do not use on a valued character yet.

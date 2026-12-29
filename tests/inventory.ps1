@@ -66,4 +66,62 @@ $newGear=$bag.GetAllItems()[1]
 $newGear.m_shared.m_itemType='Helmet'
 $swap.Invoke($null,@($bag,$newGear))
 Assert-Result ($bag.GetItemAt(0,4) -eq $newGear -and $bag.GetItemAt(0,0) -eq $gear -and $bag.NrOfItems() -eq 33) 'full bag swap'
+$space=$slots.GetMethod('NormalSpace',$flags)
+foreach ($top in $true,$false) {
+    $full=$space.Invoke($null,@($bag,$top))
+    Assert-Result ($full.x -eq -1 -and $full.y -eq -1) 'full backpack'
+    for ($cell=0;$cell -lt 32;$cell++) {
+        $savedItem=$bag.GetItemAt(($cell%8),($cell -shr 3))
+        $null=$bag.GetAllItems().Remove($savedItem)
+        $found=$space.Invoke($null,@($bag,$top))
+        Assert-Result ($found.x -eq ($cell%8) -and $found.y -eq ($cell -shr 3)) "find cell $cell"
+        $bag.GetAllItems().Add($savedItem)
+    }
+    $empty=[Inventory]::new('Empty',$null,8,6)
+    $first=$space.Invoke($null,@($empty,$top))
+    Assert-Result ($first.x -eq 0 -and $first.y -eq $(if ($top) {0} else {3})) 'placement order'
+}
+$codec=$mod.GetType('ValheimQoL.SlotSnapshot',$true)
+$encode=$codec.GetMethod('Encode',$flags)
+$decode=$codec.GetMethod('Decode',$flags)
+$recovered=$codec.GetField('Recovered',[Reflection.BindingFlags]'NonPublic,Instance')
+$bytes=$codec.GetField('Bytes',[Reflection.BindingFlags]'NonPublic,Instance')
+function Assert-Rejected([string]$record) {
+    try { $null=$decode.Invoke($null,@($record)) }
+    catch {
+        if ($_.Exception.GetBaseException() -isnot [FormatException]) { throw }
+        Assert-Result $true 'reject malformed snapshot'
+        return
+    }
+    throw 'Damaged slot snapshot was accepted'
+}
+# Synthetic serialized bytes for the envelope only. Unity reads the item records in game.
+$header=[ZPackage]::new()
+$empty.Save($header)
+Assert-Result ($header.GetPos() -eq 6) 'installed game inventory header size'
+$random=[Random]::new(42)
+foreach ($n in 1..16) {
+    $raw=[byte[]]::new(6 + 256*$n)
+    $random.NextBytes($raw)
+    $header.GetArray().CopyTo($raw,0)
+    [BitConverter]::GetBytes([uint16]$n).CopyTo($raw,4)
+    $legacy="$n" + ':' + [Convert]::ToBase64String($raw)
+    $record=$encode.Invoke($null,@($raw,$n))
+    $parts=$record.Split(':')
+    foreach ($text in $legacy,$record) {
+        $sample=$decode.Invoke($null,@($text))
+        Assert-Result (!$recovered.GetValue($sample)) 'intact snapshot'
+        Assert-Result ([Convert]::ToBase64String($bytes.GetValue($sample)) -eq $parts[1]) 'preserve exact payload'
+    }
+    $parts[1]='!bad!'
+    $sample=$decode.Invoke($null,@(($parts -join ':')))
+    Assert-Result ($recovered.GetValue($sample)) 'recover damaged primary'
+    Assert-Result ([Convert]::ToBase64String($bytes.GetValue($sample)) -eq $parts[3]) 'verified mirror'
+    $parts[3]=[Convert]::ToBase64String([byte[]](1,2,3))
+    Assert-Rejected ($parts -join ':')
+    Assert-Rejected ('17:' + $legacy.Split(':')[1])
+}
+foreach ($bad in '','0:','-1:AAAA','1:AA==','1:bad:checksum','1:AAAA:bogus:AAAA') {
+    Assert-Rejected $bad
+}
 "Passed $script:checks inventory assertions."

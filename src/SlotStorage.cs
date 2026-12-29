@@ -60,7 +60,7 @@ namespace ValheimQoL
             {
                 var data = new ZPackage();
                 slots.Save(data);
-                saving.m_customData[Key] = slots.NrOfItems() + ":" + data.GetBase64();
+                saving.m_customData[Key] = SlotSnapshot.Encode(data.GetArray(), slots.NrOfItems());
             }
             bag.Save(__0);
             return false;
@@ -100,11 +100,13 @@ namespace ValheimQoL
             {
                 try
                 {
-                    var parts = value.Split(':');
+                    var snapshot = SlotSnapshot.Decode(value);
                     var slots = new Inventory("Slots", null, 8, 6);
-                    slots.Load(new ZPackage(Convert.FromBase64String(parts[1])));
-                    if (!ValidSnapshot(inv, slots, int.Parse(parts[0])))
+                    var data = new ZPackage(snapshot.Bytes);
+                    slots.Load(data);
+                    if (data.GetPos() != snapshot.Bytes.Length || !ValidSnapshot(inv, slots, snapshot.Count))
                         throw new FormatException("Missing or misplaced slot items");
+                    if (snapshot.Recovered) ZLog.LogWarning("ValheimQoL restored slots from the matching backup.");
                     inv.GetAllItems().AddRange(slots.GetAllItems());
                 }
                 catch (Exception error)

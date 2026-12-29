@@ -3,9 +3,10 @@ $game=$env:VALHEIM_DIR
 if (!$game) { $game = "${env:ProgramFiles(x86)}\Steam\steamapps\common\Valheim" }
 $m="$game\valheim_Data\Managed"
 function Import-GameAssembly($path){[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($path))}
-foreach($dll in 'netstandard','UnityEngine.SharedInternalsModule','UnityEngine.CoreModule','UnityEngine','UnityEngine.UI','assembly_utils','assembly_guiutils','SoftReferenceableAssets','Splatform','assembly_valheim'){
+foreach($dll in 'netstandard','UnityEngine.SharedInternalsModule','UnityEngine.CoreModule','UnityEngine','UnityEngine.UI','UnityEngine.UIModule','Unity.TextMeshPro','gui_framework','assembly_utils','assembly_guiutils','SoftReferenceableAssets','Splatform','assembly_valheim'){
     $null=Import-GameAssembly "$m\$dll.dll"
 }
+$null=Import-GameAssembly "$game\BepInEx\core\0Harmony.dll"
 $mod=Import-GameAssembly "$PSScriptRoot\..\artifacts\ValheimQoL.dll"
 $flags=[Reflection.BindingFlags]'NonPublic,Static'
 $wire=$mod.GetType('ValheimQoL.MapWire',$true)
@@ -74,3 +75,21 @@ Assert-Map (Test-Path "$file.corrupt") 'missing recovery evidence'
 foreach ($entry in $file,"$file.bak","$file.corrupt") { [IO.File]::Delete($entry) }
 [IO.Directory]::Delete($dir)
 'Passed two-peer map merge, pin transport, edits, conflicts, reconnect and backup checks.'
+$eligible=$mod.GetType('ValheimQoL.MapPins',$true).GetMethod('Eligible',$flags)
+$local=[Runtime.Serialization.FormatterServices]::GetUninitializedObject([Minimap+PinData])
+$local.m_name='Camp'
+$local.m_save=$true
+$local.m_type=0
+Assert-Map ($eligible.Invoke($null,@($local))) 'local marker missing'
+$local.m_save=$false
+Assert-Map (!$eligible.Invoke($null,@($local))) 'shared marker included'
+$local.m_save=$true
+$local.m_ownerID=12
+Assert-Map (!$eligible.Invoke($null,@($local))) 'other player marker included'
+$local.m_ownerID=0
+$local.m_name='  !hide'
+Assert-Map (!$eligible.Invoke($null,@($local))) 'private marker included'
+$local.m_name='Camp'
+$local.m_type=4
+Assert-Map (!$eligible.Invoke($null,@($local))) 'automatic marker included'
+'Passed personal pin eligibility checks.'

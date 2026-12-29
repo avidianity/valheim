@@ -8,7 +8,7 @@ using Pin = Minimap.PinData;
 namespace ValheimQoL
 {
     [HarmonyPatch]
-    internal static class MapPins
+    internal static partial class MapPins
     {
         private sealed class Entry
         {
@@ -35,6 +35,7 @@ namespace ValheimQoL
                 foreach (var entry in Entries.Values)
                     if (entry.Local != null && !entry.Local.m_save)
                         owner.RemovePin(entry.Local);
+            ResetShareButton();
             Entries.Clear();
             Drafts.Clear();
             Present.Clear();
@@ -128,12 +129,18 @@ namespace ValheimQoL
 
         internal static void Tick(Minimap map)
         {
-            if (!MapSync.Ready || map != owner || (Drafts.Count == 0 && Entries.Count == 0)) return;
+            if (!MapSync.Ready) return;
+            if (map != owner) { Reset(); owner = map; }
+            UpdateShareButton(map);
+            if (Drafts.Count == 0 && Entries.Count == 0) return;
+            sendsLeft = 4;
+            cancelled.Clear();
             Present.Clear();
             Present.UnionWith((List<Pin>)Pins.GetValue(map));
             Pin editing = (Pin)Editing.GetValue(map);
             CollectDrafts(editing);
             foreach (var pair in Entries) Push(pair.Key, pair.Value, editing);
+            foreach (string id in cancelled) Entries.Remove(id);
         }
 
         private static void CollectDrafts(Pin editing)
@@ -156,13 +163,22 @@ namespace ValheimQoL
             if (local != null && local == editing) return;
             if (local != null && (!Present.Contains(local) || Private(local)))
             {
+                if (entry.Accepted == null && entry.Pending == null)
+                {
+                    cancelled.Add(id);
+                    return;
+                }
                 // A private rename keeps a personal copy. The deletion
                 // below references only data already known to the server.
                 local.m_save = true;
                 entry.Local = local = null;
             }
-            Dispatch(id, entry, local);
+            if (sendsLeft > 0) Dispatch(id, entry, local);
         }
+
+        // Keep a large import below the per-peer RPC budget alongside exploration.
+        private static readonly List<string> cancelled = new List<string>();
+        private static int sendsLeft;
 
         private static void Dispatch(string id, Entry entry, Pin local)
         {
@@ -177,6 +193,7 @@ namespace ValheimQoL
                 entry.Pending = Proposal(id, prior, local);
                 if (entry.Pending == null) return;
             }
+            sendsLeft--;
             entry.RetryAt = Time.unscaledTime + 5f;
             MapSync.SendPin(entry.Pending);
         }

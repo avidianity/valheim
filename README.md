@@ -8,7 +8,7 @@ is `artifacts\ValheimQoL.dll`.
 
 ## Shared map
 
-Install 0.3.0 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.3.1 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -16,7 +16,11 @@ Everyone in a shared world can edit its markers.
 * Personal exploration in this world uploads on join. Enable shared map data
   in the map screen to see teammates' discoveries. Rejoin to catch up.
 * New manual pins are shared. Start the label with `!` to keep it private.
-  Existing personal pins, automatic markers and table pins stay local.
+  On the full map click **Share personal pins** and click again within eight
+  seconds to share existing manual markers. The button disappears when no
+  eligible pins remain. Automatic markers, other players' pins and names
+  beginning with `!` are excluded. Exact matches already received from the
+  server are merged. A queued marker stays locally saved until acknowledged.
 * Click to check, right-click to remove, or Shift + left-click to rename
   and press Enter. A rename starting with `!` removes the public marker and
   keeps a personal copy. Others may already have seen its previous name.

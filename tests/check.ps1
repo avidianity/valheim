@@ -90,6 +90,12 @@ foreach ($id in $states.Keys) {
 }
 # The plugin binds the private input filter once and processes the toggle in GetCameraPosition.
 $player = $gameTypes.GetType('Player')
+$containerFields = $gameTypes.GetType('Container').Fields
+foreach ($field in @{m_loading='System.Boolean';m_lastRevision='System.UInt32'}.GetEnumerator()) {
+    $found = @($containerFields | Where-Object { $_.Name -eq $field.Key -and $_.IsPrivate -and
+        !$_.IsStatic -and $_.FieldType.FullName -eq $field.Value })
+    if ($found.Count -ne 1) { throw "Review chest synchronization field $($field.Key)" }
+}
 # The chest payment must be based on the same costs and run before the
 # backpack debit. Valheim also checks material provenance before spawning.
 $placement = ($player.Methods | Where-Object Name -eq 'TryPlacePiece').Body.Instructions

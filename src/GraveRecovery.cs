@@ -41,6 +41,7 @@ namespace ValheimQoL
                 if (cell >= cells.Length) continue;
                 if (cells[cell] != null) return false;
                 Reserve(cell, item, item.m_stack);
+                if (cell >= 32 && !Slots.Accepts(cell - 32, item)) room[cell] = 0;
             }
             return true;
         }

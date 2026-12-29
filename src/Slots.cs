@@ -275,23 +275,29 @@ namespace ValheimQoL
             int slots = Free(__instance) + SpecialtySpace(__instance, __0, out first);
             int existing = 0;
             foreach (Item stack in __instance.GetAllItems())
-                if ((Plugin.EnabledSlots || stack.m_gridPos.y < 4) && CanMerge(__0, stack))
+                if (WritableStack(stack, Plugin.EnabledSlots) && CanMerge(__0, stack))
                     existing += stack.m_shared.m_maxStackSize - stack.m_stack;
             __result = existing + slots * __0.m_shared.m_maxStackSize >= (__1 > 0 ? __1 : __0.m_stack);
         }
 
-        // Automatic pickups must not refill the rows being emptied for removal.
+        // Legacy items in recovery cells or incompatible slots can only be moved out.
+        private static bool WritableStack(Item stack, bool enabled)
+        {
+            var pos = stack.m_gridPos;
+            return pos.y < 4 || (enabled && (uint)pos.x < 8 && Accepts(Index(pos), stack));
+        }
+
         [HarmonyPostfix, HarmonyPatch(typeof(Inventory), "FindFreeStackItem")]
         private static void RecoveryStack(Inventory __instance, string __0, int __1, float __2, ref Item __result)
         {
-            if (Plugin.EnabledSlots || __result == null || __result.m_gridPos.y < 4 || !Local(__instance)) return;
-            __result = BackpackStack(__instance, __0, __1, __2);
+            if (__result == null || WritableStack(__result, Plugin.EnabledSlots) || !Local(__instance)) return;
+            __result = FindWritableStack(__instance, __0, __1, __2, Plugin.EnabledSlots);
         }
 
-        private static Item BackpackStack(Inventory inv, string name, int quality, float level)
+        private static Item FindWritableStack(Inventory inv, string name, int quality, float level, bool enabled)
         {
             foreach (Item stack in inv.GetAllItems())
-                if (stack.m_gridPos.y < 4 && stack.m_shared.m_name == name && stack.m_quality == quality &&
+                if (WritableStack(stack, enabled) && stack.m_shared.m_name == name && stack.m_quality == quality &&
                     stack.m_worldLevel == level && stack.m_stack < stack.m_shared.m_maxStackSize) return stack;
             return null;
         }

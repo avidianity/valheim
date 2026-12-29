@@ -57,6 +57,17 @@ try { $null=$read.Invoke($null,$bad); throw 'Accepted overflow' } catch {
 }
 $storeType=$mod.GetType('ValheimQoL.MapStore',$true)
 $instance=[Reflection.BindingFlags]'NonPublic,Instance'
+$pendingType=$mod.GetType('ValheimQoL.MapExploration+Pending',$true)
+$queue=$pendingType.GetConstructors($instance)[0].Invoke(@(524288,1024))
+$bits=$pendingType.GetField('Bits',$instance).GetValue($queue)
+$bits[524287]=128
+$markSnapshot=$pendingType.GetMethod('MarkSnapshot',$instance)
+$markSnapshot.Invoke($queue,$null)
+$markSnapshot.Invoke($queue,$null)
+$takeBlock=$pendingType.GetMethod('Take',$instance)
+$range=[object[]]@(0,0)
+Assert-Map ($takeBlock.Invoke($queue,$range) -and $range[0] -eq 524287 -and $range[1] -eq 524288) 'empty blocks delayed exploration'
+Assert-Map (!$takeBlock.Invoke($queue,$range)) 'snapshot scheduled the same block twice'
 $ctor=$storeType.GetConstructors($instance)[0]
 $edit=$storeType.GetMethod('Edit',$instance)
 $merge=$storeType.GetMethod('Merge',$instance)
@@ -248,6 +259,32 @@ $restored.Add($local)
 $capture=$pins.GetMethod('CapturePresent',$flags)
 $capture.Invoke($null,@(,$restored))
 Assert-Map (!$entries.ContainsKey('deleted') -and $entries.Count -eq 1001) 'reload resurrected deleted queued pin'
+$entries.Clear()
+
+# A pending local change must not retire an identical saved personal marker.
+$already=$pins.GetMethod('AlreadyShared',$flags)
+$local.m_name=$accepted.Name
+$entryType.GetField('Pending',$instance).SetValue($deletion,$null)
+$entries.Add($accepted.Id,$deletion)
+Assert-Map (!$already.Invoke($null,@($local))) 'merged into detached shared pin'
+$public=[Runtime.Serialization.FormatterServices]::GetUninitializedObject([Minimap+PinData])
+$public.m_type=$accepted.Type
+$public.m_name=$accepted.Name
+$public.m_pos=$accepted.Position
+$entryType.GetField('Local',$instance).SetValue($deletion,$public)
+Assert-Map ($already.Invoke($null,@($local))) 'missed stable shared duplicate'
+$public.m_checked=$true
+Assert-Map (!$already.Invoke($null,@($local))) 'merged into edited shared pin'
+$public.m_checked=$false
+$tombstone=$pinType.GetMethod('Copy',$instance).Invoke($accepted,$null)
+$tombstone.Deleted=$true
+$tombstone.Revision++
+$entryType.GetField('Deferred',$instance).SetValue($deletion,$tombstone)
+Assert-Map (!$already.Invoke($null,@($local))) 'merged into deferred deletion'
+$entryType.GetField('Local',$instance).SetValue($deletion,$null)
+$pins.GetMethod('CollectResumed',$flags).Invoke($null,@($null))
+Assert-Map ($pins.GetField('resumed',$flags).GetValue($null).Contains($tombstone)) 'private rename stalled a deferred deletion'
+$entryType.GetField('Deferred',$instance).SetValue($deletion,$null)
 $entries.Clear()
 
 # Exercise both branches of a disconnect after a check but before its echo.

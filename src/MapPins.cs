@@ -266,10 +266,17 @@ namespace ValheimQoL
 
         private static void ResumeEdits(Minimap map, Pin editing)
         {
-            resumed.Clear();
-            foreach (var entry in Entries.Values)
-                if (entry.Deferred != null && entry.Local != editing) resumed.Add(entry.Deferred);
+            CollectResumed(editing);
             foreach (var pin in resumed) Apply(map, pin);
+        }
+
+        private static void CollectResumed(Pin editing)
+        {
+            resumed.Clear();
+            // A private rename detaches Local before the editor closes.
+            foreach (var entry in Entries.Values)
+                if (entry.Deferred != null && (entry.Local == null || entry.Local != editing))
+                    resumed.Add(entry.Deferred);
         }
 
         private static void CollectDrafts(Pin editing)

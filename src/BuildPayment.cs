@@ -12,6 +12,22 @@ namespace ValheimQoL
             internal Inventory Source;
             internal string Name;
             internal int Amount;
+
+            // Inventory.RemoveItem(name, amount, -1, true) walks the backing
+            // list in order and stops as soon as the requested amount is met.
+            internal bool UsesCheatedStack()
+            {
+                int remaining = Amount;
+                foreach (var item in Source.GetAllItems())
+                {
+                    if (item.m_shared.m_name != Name || item.m_worldLevel < Game.m_worldLevel ||
+                        item.m_stack <= 0) continue;
+                    if (item.m_cheated) return true;
+                    remaining -= item.m_stack;
+                    if (remaining <= 0) break;
+                }
+                return false;
+            }
         }
 
         private readonly Dictionary<string, int> costs = new Dictionary<string, int>();
@@ -58,7 +74,7 @@ namespace ValheimQoL
         {
             if (!ready) return false;
             foreach (var draw in draws)
-                if (draw.Source.ItemCheated(draw.Name, -1, true)) return true;
+                if (draw.UsesCheatedStack()) return true;
             return false;
         }
 

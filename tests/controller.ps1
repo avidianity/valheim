@@ -54,6 +54,9 @@ foreach ($mask in 0..15) {
                 $actual=$move.Invoke($null,@($bag,$origin,0,0))
                 if ($actual.x+8*$actual.y -ne $rows[$y][10]) { throw 'Focus stayed on empty recovery cell' }
                 $checks++
+                $actual=$move.Invoke($null,@($bag,$origin,-1,0))
+                if ($actual.x+8*$actual.y -ne $rows[$y][10]) { throw 'Left skipped a column after recovery' }
+                $checks++
                 continue
             }
             foreach ($delta in @(@(1,0),@(-1,0),@(0,1),@(0,-1))) {

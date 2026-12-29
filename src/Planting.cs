@@ -12,12 +12,16 @@ namespace ValheimQoL
         // Never register a new network prefab or add components to wild plants.
         private static readonly Dictionary<GameObject, GameObject> Originals =
             new Dictionary<GameObject, GameObject>();
+        private static ZNetScene owner;
         private static PieceTable table;
         private static GameObject templates;
 
         [HarmonyPostfix, HarmonyPatch(typeof(ZNetScene), "Awake")]
         private static void Register(ZNetScene __instance)
         {
+            // Awake can replace the singleton before the old scene's OnDestroy.
+            // Remove our old recipes while we still have their original table.
+            ClearRecipes();
             // Dedicated servers spawn the original network prefabs and never
             // display a cultivator menu or placement preview.
             if (!Plugin.PlantingEnabled || (ZNet.instance && ZNet.instance.IsDedicated())) return;
@@ -25,6 +29,7 @@ namespace ValheimQoL
             if (!tool || !tool.GetComponent<ItemDrop>()) return;
             table = tool.GetComponent<ItemDrop>().m_itemData.m_shared.m_buildPieces;
             if (!table) return;
+            owner = __instance;
 
             // Children keep activeSelf so the game's ghost becomes active when cloned.
             templates = new GameObject("ValheimQoL planting recipes");
@@ -105,10 +110,17 @@ namespace ValheimQoL
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "OnDestroy")]
-        private static void ClearScene()
+        private static void ClearScene(ZNetScene __instance)
         {
-            if (table) table.m_pieces.RemoveAll(Originals.ContainsKey);
+            if (ReferenceEquals(owner, __instance)) ClearRecipes();
+        }
+
+        private static void ClearRecipes()
+        {
+            if (!ReferenceEquals(table, null) && table.m_pieces != null)
+                table.m_pieces.RemoveAll(Originals.ContainsKey);
             Originals.Clear();
+            owner = null;
             table = null;
             templates = null;
         }

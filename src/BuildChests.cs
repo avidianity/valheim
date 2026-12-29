@@ -20,11 +20,6 @@ namespace ValheimQoL
         private static readonly List<Container> Cached = new List<Container>();
         private static readonly List<Container> Remote = new List<Container>();
         private static readonly BuildIntent Intent = new BuildIntent();
-        private static Player cachedPlayer;
-        private static float expires;
-        private static readonly Func<Container, bool> Load =
-            (Func<Container, bool>)Delegate.CreateDelegate(typeof(Func<Container, bool>),
-                AccessTools.Method(typeof(Container), "Load"));
         private static readonly Func<PrivateArea, bool> Enabled =
             (Func<PrivateArea, bool>)Delegate.CreateDelegate(typeof(Func<PrivateArea, bool>),
                 AccessTools.Method(typeof(PrivateArea), "IsEnabled"));
@@ -48,7 +43,7 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(ZNetView), "OnDestroy")]
         private static void Forget(ZNetView __instance)
         {
-            if (Storage.Remove(__instance)) expires = 0f;
+            Storage.Remove(__instance);
         }
 
         private struct WorkbenchRange
@@ -117,25 +112,23 @@ namespace ValheimQoL
             return piece && piece.IsPlacedByPlayer() && WardAccess(player, chest.transform.position);
         }
 
-        internal static List<Container> Nearby(Player player, bool refresh)
+        internal static List<Container> Nearby(Player player, bool forPlacement)
         {
-            if (!refresh && player && player == cachedPlayer && Time.time < expires && Allowed) return Cached;
             Cached.Clear();
             Remote.Clear();
-            cachedPlayer = player;
-            expires = Time.time + 0.3f;
             var ranges = Ranges(player);
-            if (ranges.Count > 0) Collect(player, ranges, refresh);
+            if (ranges.Count > 0) Collect(player, ranges, forPlacement);
             Cached.AddRange(Remote);
             return Cached;
         }
 
-        private static void Collect(Player player, List<WorkbenchRange> ranges, bool refresh)
+        private static void Collect(Player player, List<WorkbenchRange> ranges, bool forPlacement)
         {
             foreach (var entry in Storage)
             {
                 if (!Eligible(entry.Value, entry.Key, player, ranges)) continue;
-                if (refresh) Load(entry.Value);
+                // A stale chest must not prevent a different, ready chest from paying.
+                if (forPlacement && !ChestState.Current(entry.Value, entry.Key.GetZDO().DataRevision)) continue;
                 (entry.Key.IsOwner() ? Cached : Remote).Add(entry.Value);
             }
         }
@@ -165,11 +158,11 @@ namespace ValheimQoL
             if (!view.IsOwner())
             {
                 view.InvokeRPC(Request);
-                expires = 0f;
                 return false;
             }
-            Load(chest); // False also means the inventory already matches the ZDO.
-            return view.IsOwner() && !chest.IsInUse();
+            // Vanilla owns deserialization. Wait for its next CheckForChanges
+            // instead of forcing a load of every chest on each hammer click.
+            return ChestState.Current(chest, view.GetZDO().DataRevision);
         }
 
         private static Player Requester(long sender)
@@ -193,7 +186,22 @@ namespace ValheimQoL
             if (Intent.Keep(chest.GetInventory(), zdo.GetOwner(), sender, Time.unscaledTime)) return;
             ZDOMan.instance.ForceSendZDO(sender, zdo.m_uid);
             zdo.SetOwner(sender);
-            expires = 0f;
+        }
+    }
+
+    internal static class ChestState
+    {
+        private const System.Reflection.BindingFlags Fields =
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        private static readonly System.Reflection.FieldInfo Loading = typeof(Container).GetField("m_loading", Fields);
+        private static readonly System.Reflection.FieldInfo Revision = typeof(Container).GetField("m_lastRevision", Fields);
+
+        internal static bool Current(Container chest, uint revision)
+        {
+            // Container.Load updates m_lastRevision before decoding, and
+            // OnContainerChanged suppresses saves while m_loading is true.
+            return Loading != null && Revision != null && !(bool)Loading.GetValue(chest) &&
+                (uint)Revision.GetValue(chest) == revision;
         }
     }
 

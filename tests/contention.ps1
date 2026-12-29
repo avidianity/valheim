@@ -16,7 +16,7 @@ function Assert-CallOrder($type, $method, $first, $second) {
 }
 Assert-CallOrder BuildFromChests PrepareSources RegisterIntent PrepareChest
 Assert-CallOrder BuildChests Grant Keep SetOwner
-foreach ($dll in 'netstandard','UnityEngine.CoreModule','UnityEngine','assembly_utils','assembly_valheim') {
+foreach ($dll in 'netstandard','UnityEngine.CoreModule','UnityEngine','UnityEngine.UI','UnityEngine.PhysicsModule','SoftReferenceableAssets','Splatform','assembly_guiutils','assembly_utils','assembly_valheim') {
     [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$game\valheim_Data\Managed\$dll.dll"))
 }
 $mod = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($PluginPath))
@@ -67,3 +67,41 @@ foreach ($a in -17L, 42L) {
     if ((Get-NextOwner $builder $stone $winner $loser 12.2) -ne $loser) { throw 'Completed plan retained' }
 }
 'Passed simultaneous build ownership tests.'
+# A later tagged stack must count only if the payment reaches it.
+$payType=$mod.GetType('ValheimQoL.BuildPayment',$true)
+$bag=[Inventory]::new('Backpack',$null,8,4)
+$inputs=[Collections.Generic.List[Inventory]]::new()
+$inputs.Add($wood)
+function Add-WoodStack([int]$amount,[bool]$tagged,[int]$level) {
+    $stack=[Runtime.Serialization.FormatterServices]::GetUninitializedObject([ItemDrop+ItemData])
+    $stack.m_shared=[Runtime.Serialization.FormatterServices]::GetUninitializedObject([ItemDrop+ItemData+SharedData])
+    $stack.m_shared.m_name='Wood'
+    $stack.m_stack=$amount
+    $stack.m_cheated=$tagged
+    $stack.m_worldLevel=$level
+    $wood.GetAllItems().Add($stack)
+}
+Add-WoodStack 1 $true -1
+Add-WoodStack 3 $false 0
+Add-WoodStack 4 $true 0
+foreach ($cost in 1,3,4,7) {
+    $pay=[Activator]::CreateInstance($payType,$true)
+    $payType.GetMethod('Require',$flags).Invoke($pay,@('Wood',$cost))
+    if (!$payType.GetMethod('Plan',$flags).Invoke($pay,@($bag,$inputs))) {throw 'Expected enough wood'}
+    $tagged=$payType.GetMethod('HasCheatedMaterials',$flags).Invoke($pay,$null)
+    if ($tagged -ne ($cost -gt 3)) {throw "Wrong provenance for $cost wood"}
+}
+'Passed mixed-stack building provenance tests.'
+# A failed load may already have stamped the newest revision. Its inventory
+# cannot be charged until the game has finished deserializing and saving works.
+$container=[Runtime.Serialization.FormatterServices]::GetUninitializedObject([Container])
+$loaded=$mod.GetType('ValheimQoL.ChestState',$true).GetMethod('Current',[Reflection.BindingFlags]'NonPublic,Static')
+[Container].GetField('m_lastRevision',$flags).SetValue($container,[uint32]9)
+foreach ($loading in $true,$false) {
+    [Container].GetField('m_loading',$flags).SetValue($container,$loading)
+    foreach ($revision in 8,9,10) {
+        $ok=$loaded.Invoke($null,@($container,[uint32]$revision))
+        if ($ok -ne (!$loading -and $revision -eq 9)) {throw "Incorrect chest readiness at $revision loading $loading"}
+    }
+}
+'Passed stale and partially loaded chest checks.'

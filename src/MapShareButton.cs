@@ -111,7 +111,10 @@ namespace ValheimQoL
         private static bool AlreadyShared(Pin pin)
         {
             foreach (var entry in Entries.Values)
-                if (entry.Accepted != null && entry.Pending == null && Matches(pin, entry.Accepted))
+                // The local marker may already be detached or edited before
+                // the next dispatch. Keep the personal copy in that case.
+                if (entry.Accepted != null && entry.Pending == null && entry.Deferred == null &&
+                    Matches(pin, entry.Accepted) && Matches(entry.Local, entry.Accepted))
                     return true;
             return false;
         }

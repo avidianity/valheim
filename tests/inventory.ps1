@@ -132,7 +132,7 @@ Assert-Result (!$same.Invoke($null,@($bag,$newGear,$bag,$gear.m_gridPos,$true)))
 Assert-Result (!$same.Invoke($null,@($bag,$gear,$bag,$gear.m_gridPos,$false))) 'ordinary backpack stays vanilla'
 
 $merge=$slots.GetMethod('CanMerge',$flags)
-$findStack=$slots.GetMethod('BackpackStack',$flags)
+$findStack=$slots.GetMethod('FindWritableStack',$flags)
 $arrows=New-TestItem Ammo 1 5
 $arrows.m_shared.m_maxStackSize=100
 $arrows.m_stack=30
@@ -151,9 +151,15 @@ foreach ($x in 4..7) {
     $extra=New-TestItem Ammo $x 5
     Assert-Result ($same.Invoke($null,@($bag,$extra,$bag,$extra.m_gridPos,$true))) 'cancel recovery cell'
 }
-Assert-Result (!$findStack.Invoke($null,@($recovery,'Ammo',0,[single]0))) 'ignore extra row during pickup'
+Assert-Result (!$findStack.Invoke($null,@($recovery,'Ammo',0,[single]0,$false))) 'ignore extra row during removal'
+foreach ($pos in @(@(4,5),@(6,4))) {
+    $legacy=New-TestItem Ammo $pos[0] $pos[1]
+    $legacy.m_shared.m_maxStackSize=100
+    $recovery.GetAllItems().Insert(0,$legacy)
+    Assert-Result ($findStack.Invoke($null,@($recovery,'Ammo',0,[single]0,$true)) -eq $arrows) 'skip read-only stack and fill valid ammo slot'
+}
 $recovery.GetAllItems().Add($loose)
-Assert-Result ($findStack.Invoke($null,@($recovery,'Ammo',0,[single]0)) -eq $loose) 'find ordinary partial stack'
+Assert-Result ($findStack.Invoke($null,@($recovery,'Ammo',0,[single]0,$false)) -eq $loose) 'find ordinary partial stack'
 Assert-Result ($merge.Invoke($null,@($arrows,$loose))) 'allow partial merge out of recovery row'
 $loose.m_quality=2
 Assert-Result (!$merge.Invoke($null,@($arrows,$loose))) 'prevent reverse quality swap'
@@ -193,6 +199,9 @@ $grave.GetAllItems().Add($more)
 Assert-Result (!$fits.Invoke($null,@($bag,$grave,$false))) 'do not reuse exact-cell merge space'
 Assert-Result ($fits.Invoke($null,@($bag,$grave,$true))) 'extra ammo slot absorbs overflow'
 Assert-Result ($loose.m_stack -eq 85 -and $arrows.m_stack -eq 10 -and $more.m_stack -eq 6) 'fit preserves all stack counts'
+$bag.GetAllItems().Add($recovery.GetItemAt(6,4))
+foreach ($x in 1..3) { $bag.GetAllItems().Add((New-TestItem Ammo $x 5)) }
+Assert-Result (!$fits.Invoke($null,@($bag,$grave,$true))) 'grave cannot refill ammo in an incompatible food slot'
 $codec=$mod.GetType('ValheimQoL.SlotSnapshot',$true)
 $encode=$codec.GetMethod('Encode',$flags)
 $decode=$codec.GetMethod('Decode',$flags)

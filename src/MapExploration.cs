@@ -41,6 +41,22 @@ namespace ValheimQoL
                 blocks.Enqueue(block);
             }
 
+            // Empty snapshot blocks would each cost a frame before a real
+            // discovery could be sent or displayed, even on a fresh world.
+            internal void MarkSnapshot()
+            {
+                for (int start = 0; start < Bits.Length; start += blockSize)
+                {
+                    int end = Math.Min(start + blockSize, Bits.Length);
+                    for (int i = start; i < end; ++i)
+                    {
+                        if (Bits[i] == 0) continue;
+                        Mark(i);
+                        break;
+                    }
+                }
+            }
+
             internal bool Take(out int start, out int end)
             {
                 start = end = 0;
@@ -97,7 +113,7 @@ namespace ValheimQoL
             if (!current || outgoing == null) return;
             // BitArray packs pixel y * width + x into the least significant bit first.
             ((BitArray)Personal.GetValue(current)).CopyTo(outgoing.Bits, 0);
-            for (int i = 0; i < outgoing.Bits.Length; i += MapWire.Block) outgoing.Mark(i);
+            outgoing.MarkSnapshot();
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "Explore", new Type[] { typeof(int), typeof(int) })]
@@ -113,7 +129,7 @@ namespace ValheimQoL
         {
             if (!Initialize(map) || incoming.Bits.Length != area.Length) return;
             Buffer.BlockCopy(area, 0, incoming.Bits, 0, area.Length);
-            for (int i = 0; i < area.Length; i += 1024) incoming.Mark(i);
+            incoming.MarkSnapshot();
         }
 
         internal static void Apply(Minimap map, int byteOffset, byte[] bits)

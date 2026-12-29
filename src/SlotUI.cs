@@ -202,7 +202,6 @@ namespace ValheimQoL
                 pos.x += 8;
             }
             // The fourth panel column only exists on rows with a recovery item.
-            if (pos.x == 11 && inventory.GetItemAt(4 + pos.y, 5) == null) pos.x = 10;
             pos.x = System.Math.Max(0, System.Math.Min(11, pos.x + dx));
             if (pos.x == 11 && inventory.GetItemAt(4 + pos.y, 5) == null) pos.x = 10;
             int row = System.Math.Max(0, System.Math.Min(3, pos.y + dy));

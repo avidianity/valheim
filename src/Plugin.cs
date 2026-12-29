@@ -11,7 +11,7 @@ namespace ValheimQoL
         internal const string Version = "0.2.0";
         private const string Id = "avidianity.ValheimQoL";
         internal static bool EnabledSlots, PlantingEnabled;
-        internal static bool BuildEnabled, FirstPersonEnabled;
+        internal static bool BuildToggleAllowed, FirstPersonEnabled;
         internal static KeyCode BuildKey, FirstPersonKey;
         internal static float BuildRadius;
         private static bool dirty;
@@ -39,7 +39,7 @@ namespace ValheimQoL
                 "Enable dedicated slots on startup. Disable to empty them before removal.").Value;
             PlantingEnabled = Config.Bind("Cultivator", "Planting", true,
                 "Add planting recipes. Set the same value on server and clients.").Value;
-            BuildEnabled = Config.Bind("Camera", "BuildCamera", true, "Allow building camera.").Value;
+            BuildToggleAllowed = Config.Bind("Camera", "BuildCamera", true, "Allow the BuildKey shortcut. The camera starts off and resets when you leave build mode.").Value;
             FirstPersonEnabled = Config.Bind("Camera", "FirstPerson", true, "Allow first person.").Value;
             BuildKey = Config.Bind("Camera", "BuildKey", KeyCode.B, "Toggle while building.").Value;
             FirstPersonKey = Config.Bind("Camera", "FirstPersonKey", KeyCode.F6, "Toggle first person.").Value;

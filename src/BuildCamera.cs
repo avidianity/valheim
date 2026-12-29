@@ -29,7 +29,7 @@ namespace ValheimQoL
         {
             __state = false;
             Player player = Player.m_localPlayer;
-            if (!Plugin.BuildEnabled || !Plugin.CanUseCamera(player) ||
+            if (!Plugin.BuildToggleAllowed || !Plugin.CanUseCamera(player) ||
                 !player.InPlaceMode() || player.IsAttached())
             {
                 owner = null;

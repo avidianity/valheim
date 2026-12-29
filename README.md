@@ -8,6 +8,10 @@ is `artifacts\ValheimQoL.dll`.
 
 ## Camera controls
 
+Building starts with the stock camera. Press **B** while building to enter
+build camera mode. Press **B** again or leave build mode to return. The mode
+is never saved. Keep `BuildCamera = true` to allow the shortcut.
+
 | Action | Default |
 | --- | --- |
 | Toggle build camera with a placement tool equipped | B |

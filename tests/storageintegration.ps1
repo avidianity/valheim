@@ -1,0 +1,435 @@
+# Compile the original storage subsystems together. Doubles model a manual
+# clock, two network owners, a workbench, and isolated bags of finite stock.
+$ErrorActionPreference='Stop'
+$source=@'
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
+using HarmonyLib;
+using UnityEngine;
+
+namespace HarmonyLib {
+    class HarmonyPatch:Attribute { public HarmonyPatch(params object[] args){} }
+    class HarmonyPrefix:Attribute {}
+    class HarmonyPostfix:Attribute {}
+    class HarmonyFinalizer:Attribute {}
+    class HarmonyTranspiler:Attribute {}
+    class CodeInstruction {
+        public object operand;
+        public OpCode opcode;
+        public List<Label> labels=new List<Label>();
+        public CodeInstruction(OpCode op,object value=null){opcode=op;operand=value;}
+        public bool Calls(MethodInfo method){return method.Equals(operand);}
+        public CodeInstruction MoveLabelsFrom(CodeInstruction ins){
+            labels.AddRange(ins.labels);ins.labels.Clear();return this;
+        }
+    }
+    static class AccessTools {
+        const BindingFlags flags=BindingFlags.Static|BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+        public static FieldInfo Field(Type t,string name){return t.GetField(name,flags);}
+        public static MethodInfo Method(Type t,string name,Type[] args=null){
+            return args==null?t.GetMethod(name,flags):t.GetMethod(name,flags,null,args,null);
+        }
+    }
+}
+namespace UnityEngine {
+    struct Vector3 { public float x; }
+    class Transform {
+        public Vector3 position;
+        public object component;
+        public T GetComponent<T>() where T:class { return component as T; }
+    }
+    class Component {
+        public Transform transform=new Transform();
+        public string gameObject="piece_chest_wood";
+        public Dictionary<Type,object> components=new Dictionary<Type,object>();
+        public T GetComponent<T>() where T:class {
+            object component;
+            return components.TryGetValue(typeof(T),out component)?(T)component:null;
+        }
+        public static implicit operator bool(Component value){return value!=null;}
+    }
+    static class Mathf { public static float Max(float a,float b){return Math.Max(a,b);} }
+    static class Time { public static float unscaledTime=1; }
+}
+namespace ValheimQoL {
+    static class Utils {
+        public static string GetPrefabName(string s){return s;}
+        public static float DistanceXZ(Vector3 a,Vector3 b){return Math.Abs(a.x-b.x);}
+    }
+    static class Plugin { public static bool ChestBuilding=true,ChestCrafting=true; }
+    static class FeatureHandshake { public static bool CompatibleWorld=true; }
+    static class Game { public static int m_worldLevel=0; }
+    static class Diagnostics {
+        public static List<DiagEvent> seen=new List<DiagEvent>();
+        public static void Count(DiagEvent code){seen.Add(code);}
+        public static void Event(DiagEvent code,params int[] args){seen.Add(code);}
+        public static bool Allows(DiagEvent code){return true;}
+        public static long StartTimer(){return 1;}
+        public static void Elapsed(DiagEvent code,long start){if(start!=0)seen.Add(code);}
+    }
+    class Hud {}
+    class InventoryGui {}
+    class UITooltip:Component { public string m_text="Bronze"; }
+    class MessageHud { public enum MessageType { TopLeft } }
+    class PieceTable:Component {}
+    class ZNetScene {
+        public ItemDrop hammer=new ItemDrop("Hammer",1);
+        public Component GetPrefab(string name){return hammer;}
+    }
+    enum GlobalKeys { NoCraftCost,NoBuildCost }
+    class ZoneSystem {
+        public static ZoneSystem instance=new ZoneSystem();
+        public bool free=false;
+        public bool GetGlobalKey(GlobalKeys key){return free;}
+    }
+    class ItemDrop:Component {
+        public class Data { public string m_name; public PieceTable m_buildPieces=new PieceTable(); }
+        public class ItemData {
+            public Data m_shared=new Data();
+            public int m_stack,m_quality=1,m_worldLevel=0;
+            public bool m_cheated=false;
+        }
+        public ItemData m_itemData=new ItemData();
+        public ItemDrop(string name,int n){
+            m_itemData.m_shared.m_name=name;m_itemData.m_stack=n;
+            components[typeof(ItemDrop)]=this;
+        }
+    }
+    class Inventory {
+        readonly List<ItemDrop.ItemData> items=new List<ItemDrop.ItemData>();
+        public ItemDrop.ItemData Put(string name,int n){
+            var data=new ItemDrop(name,n).m_itemData;items.Add(data);return data;
+        }
+        public List<ItemDrop.ItemData> GetAllItems(){return items;}
+        IEnumerable<ItemDrop.ItemData> Matches(string name,int quality,bool world){
+            foreach(var i in items)
+                if(i.m_shared.m_name==name && (quality<0||i.m_quality==quality) &&
+                    (!world||i.m_worldLevel>=Game.m_worldLevel) && i.m_stack>0)yield return i;
+        }
+        public int CountItems(string name,int quality=-1,bool world=true){
+            int sum=0;foreach(var i in Matches(name,quality,world))sum+=i.m_stack;return sum;
+        }
+        public void RemoveItem(string name,int n,int quality,bool world){
+            foreach(var i in Matches(name,quality,world)){
+                int used=Math.Min(n,i.m_stack);i.m_stack-=used;n-=used;if(n==0)return;
+            }
+        }
+        public ItemDrop.ItemData GetItem(string name,int quality,bool prefab){
+            foreach(var i in Matches(name,quality,true))return i;return null;
+        }
+    }
+    class Piece:Component {
+        public class Requirement {
+            public ItemDrop m_resItem;
+            public bool m_upgraderResource=false;
+            public int cost;
+            public int GetAmount(int level){return cost;}
+            public Requirement(string name,int amount){cost=amount;m_resItem=new ItemDrop(name,1);}
+        }
+        public Requirement[] m_resources=new Requirement[0];
+        public long creator=1;
+        public long GetCreator(){return creator;}
+        public bool IsPlacedByPlayer(){return creator!=0;}
+        public GlobalKeys FreeBuildKey(){return GlobalKeys.NoBuildCost;}
+    }
+    class Recipe:Component {
+        public Piece.Requirement[] m_resources=new Piece.Requirement[0];
+        public bool m_requireOnlyOneIngredient=false;
+    }
+    class Player:Component {
+        public enum RequirementMode { IsKnown,CanBuild }
+        public static Player m_localPlayer;
+        public static List<Player> all=new List<Player>();
+        public static List<Player> GetAllPlayers(){return all;}
+        public CraftingStation station;
+        public PieceTable tool;
+        public bool PlacementCostDisabled=false,dead=false;
+        public string message="";
+        public long id;
+        public Inventory bag=new Inventory();
+        public ItemDrop.ItemData selection=null;
+        public Player(long owner){
+            id=owner;all.Add(this);var view=new ZNetView();view.data.owner=owner;
+            components[typeof(ZNetView)]=view;
+        }
+        public void Message(MessageHud.MessageType type,string text){message=text;}
+        public bool IsDead(){return dead;}
+        public bool IsTeleporting(){return false;}
+        public bool NoCostCheat(){return false;}
+        public long GetPlayerID(){return id;}
+        public Inventory GetInventory(){return bag;}
+        public PieceTable GetBuildTool(){return tool;}
+        public CraftingStation GetCurrentCraftingStation(){return station;}
+        public ItemDrop.ItemData GetFirstRequiredItem(Inventory source,Recipe r,int level,out int amount,out int extra,int batches){
+            amount=r.m_resources[0].cost*batches;extra=0;return selection;
+        }
+        public void ConsumeResources(Piece.Requirement[] costs,int level,int quality,int batches){
+            foreach(var cost in costs)bag.RemoveItem(cost.m_resItem.m_itemData.m_shared.m_name,cost.cost*batches,quality,true);
+        }
+    }
+    class CraftingStation:Component {
+        public static List<CraftingStation> m_allStations=new List<CraftingStation>();
+        public string m_name="$piece_workbench";
+        public bool m_upgrader=false,usable=true;
+        public float GetStationBuildRange(){return 20;}
+        public bool InUseDistance(Player player){return Utils.DistanceXZ(player.transform.position,transform.position)<3;}
+        public bool CheckUsable(Player player,bool message){return usable;}
+    }
+    class PrivateArea:Component {
+        public static List<PrivateArea> m_allAreas=new List<PrivateArea>();
+        public float m_radius=10;
+        public long permit=0;
+        public static bool access=true;
+        public static bool CheckAccess(Vector3 p,float radius,bool flash,bool ward){return access;}
+        public bool IsEnabled(){return true;}
+        public bool IsPermitted(long id){return id==permit;}
+    }
+    class ZDO {
+        public long m_uid=10,owner=1;
+        public uint DataRevision=1;
+        public int busy=0;
+        public int GetInt(int key,int fallback){return busy;}
+        public long GetOwner(){return owner;}
+        public void SetOwner(long value){owner=value;}
+    }
+    class ZDOVars { public const int s_inUse=1; }
+    class ZDOMan {
+        public static ZDOMan instance=new ZDOMan();
+        public long last;
+        public void ForceSendZDO(long sender,long uid){last=sender;}
+    }
+    class ZNetView:Component {
+        public ZDO data=new ZDO();
+        public string request;
+        public Dictionary<string,Action<long>> handlers=new Dictionary<string,Action<long>>();
+        public bool HasOwner(){return data.owner!=0;}
+        public bool IsOwner(){return data.owner==1;}
+        public bool IsValid(){return true;}
+        public ZDO GetZDO(){return data;}
+        public void Register(string name,Action<long> callback){handlers.Add(name,callback);}
+        public void InvokeRPC(string name){request=name;}
+    }
+    class Container:Component {
+        public enum PrivacySetting { Public,Private }
+        public PrivacySetting m_privacy=PrivacySetting.Public;
+        // ChestState reads these native private fields by reflection.
+#pragma warning disable 0414
+        bool m_loading;
+        uint m_lastRevision;
+#pragma warning restore 0414
+        public void Sync(uint revision,bool loading=false){m_lastRevision=revision;m_loading=loading;}
+        public Inventory bag=new Inventory();
+        public Piece piece=new Piece();
+        public ZNetView view=new ZNetView();
+        public Inventory GetInventory(){return bag;}
+        public bool IsInUse(){return false;}
+        public Container(){components[typeof(Piece)]=piece;components[typeof(ZNetView)]=view;Sync(1);}
+    }
+}
+'@
+foreach($file in 'DiagRecord','BuildPayment','BuildChests','BuildFromChests','CraftFromChests') {
+    $path=(Resolve-Path "$PSScriptRoot\..\src\$file.cs").Path
+    $code=(Get-Content $path -Raw) -replace '(?m)^using [^;]+;', ''
+    $source+=[Environment]::NewLine+'#line 1 "'+$path+'"'+[Environment]::NewLine+$code
+}
+$source+=[Environment]::NewLine+@'
+#line default
+namespace ValheimQoL {
+    public static class StorageTests {
+        static readonly Type access=typeof(BuildChests),build=typeof(BuildFromChests),craft=typeof(CraftFromChests);
+        static object Call(Type type,string name,params object[] args){
+            return AccessTools.Method(type,name).Invoke(null,args);
+        }
+        static void Check(bool ok,string reason){if(!ok)throw new Exception(reason);}
+        static Player p=new Player(1),friend=new Player(2);
+        static CraftingStation bench=new CraftingStation();
+        static Container chest=new Container();
+        static void Register(Container c){Call(access,"Register",c,c.view,c.piece);}
+        static int Count(){return (int)Call(craft,"Count",p.bag,"Bronze",1,true);}
+        static void AccessRules(){
+            Register(chest);Register(chest);
+            Check(chest.view.handlers.Count==2&&BuildChests.IsChest(chest),"RPC registration");
+            var excluded=new Container{m_privacy=Container.PrivacySetting.Private};
+            Register(excluded);
+            Check(excluded.view.handlers.Count==0,"private chest registration");
+            Check(BuildChests.Nearby(p,false).Count==1,"nearby chest");
+            chest.view.data.busy=1;Call(access,"UseChanged",chest.view);
+            Check(BuildChests.Nearby(p,false).Count==0,"open chest");
+            chest.view.data.busy=0;Call(access,"UseChanged",chest.view);
+            chest.transform.position.x=20;
+            Check(BuildChests.Nearby(p,false).Count==0,"border");
+            chest.transform.position.x=0;
+            PrivateArea.access=false;
+            Check(BuildChests.Nearby(p,true,bench).Count==0,"local ward");
+            PrivateArea.access=true;
+            chest.Sync(1,true);
+            Check(BuildChests.Nearby(p,true).Count==0&&BuildChests.SkippedStale,"during deserialization");
+            chest.Sync(1);chest.view.data.DataRevision=2;
+            Check(!BuildChests.PrepareChest(chest,p,null),"stale local copy");
+            chest.Sync(2);
+            var ward=new PrivateArea();PrivateArea.m_allAreas.Add(ward);
+            var grant=chest.view.handlers["ValheimQoL.RequestCraftChest"];
+            grant(2);grant(999);
+            Check(chest.view.data.owner==1,"remote ward or unknown sender");
+            ward.permit=2;
+            BuildIntent.Current.Begin(Time.unscaledTime);BuildIntent.Current.Include(chest.bag);
+            grant(2);Check(chest.view.data.owner==1,"active intent not honored");
+            BuildChests.EndIntent();grant(2);
+            Check(chest.view.data.owner==2&&ZDOMan.instance.last==2,"handoff");
+            chest.view.data.owner=1;PrivateArea.m_allAreas.Clear();
+            friend.transform.position.x=10;grant(2);
+            Check(chest.view.data.owner==1,"distant station access");
+            friend.transform.position.x=0;
+            chest.view.handlers["ValheimQoL.RequestBuildChest"](2);
+            Check(chest.view.data.owner==2,"build handoff");
+            chest.view.data.owner=1;
+        }
+
+        static void Building(){
+            var scene=new ZNetScene();Call(build,"Initialize",scene);
+            p.tool=scene.hammer.m_itemData.m_shared.m_buildPieces;
+            var piece=new Piece{m_resources=new[]{new Piece.Requirement("Wood",10)}};
+            p.bag.Put("Wood",4);var wood=chest.bag.Put("Wood",6);wood.m_cheated=true;
+            object[] state={p,Player.RequirementMode.CanBuild,null};Call(build,"Requirements",state);
+            object[] count={p.bag,"Wood",-1,true,4};Call(build,"Count",count);
+            Check((int)count[4]==10,"hammer requirements");
+            Call(build,"EndRequirements",state[2]);Call(build,"Count",count);
+            Check((int)count[4]==10,"leaked hammer override");
+            object[] preview={null};Call(build,"Preview",preview);
+            object[] have={p.bag,"Wood",true,false};Call(build,"Have",have);
+            Check((bool)have[3],"hammer preview");Call(build,"EndPreview",preview[0]);
+            chest.view.data.owner=2;
+            Check(!(bool)Call(build,"AuthorizeBuild",p,piece)&&chest.view.request=="ValheimQoL.RequestBuildChest","remote build");
+            chest.view.data.owner=1;
+            object[] scope={null};Call(build,"BeginPlacement",scope);
+            Check((bool)Call(build,"AuthorizeBuild",p,piece),"approved build");
+            object[] tagged={p.bag,piece.m_resources,false};Call(build,"IncludeChestMaterials",tagged);
+            Check((bool)tagged[2],"placement provenance");
+            Call(build,"AfterPlace",false);
+            Call(build,"EndPlacement",scope[0],new Exception("cancel"));
+            Check(wood.m_stack==6,"cancelled placement charged");
+            Call(build,"BeginPlacement",scope);
+            Check((bool)Call(build,"AuthorizeBuild",p,piece),"retry failed");
+            Call(build,"AfterPlace",true);Call(build,"AfterPlace",true);
+            Call(build,"EndPlacement",scope[0],null);
+            Check(wood.m_stack==0&&p.bag.CountItems("Wood")==4,"wrong chest shortfall");
+            Check(!(bool)Call(build,"AuthorizeBuild",p,piece),"missing requirement ignored");
+            ZoneSystem.instance.free=true;
+            Check((bool)Call(build,"AuthorizeBuild",p,piece),"free-build world gated");
+            ZoneSystem.instance.free=false;
+            piece.m_resources[0].cost=4;
+            Check((bool)Call(build,"AuthorizeBuild",p,piece),"backpack-only payment");
+            piece.m_resources=new[]{new Piece.Requirement("Wood",int.MaxValue),new Piece.Requirement("Wood",1)};
+            try {Call(build,"AuthorizeBuild",p,piece);throw new Exception("overflow accepted");}
+            catch(TargetInvocationException e){Check(e.InnerException is OverflowException,"wrong planning exception");}
+            // A concurrent removal after planning must surface a mismatch.
+            BuildFromChests.Debit(new List<BuildPayment.Draw>{
+                new BuildPayment.Draw{Source=chest.bag,Name="Wood",Amount=1,Quality=-1}
+            });
+            Check(Diagnostics.seen.Contains(DiagEvent.ChestMismatch),"silent short payment");
+            // A failed diagnostic measurement must never turn into a fake count.
+            var oversized=new Inventory();
+            oversized.Put("Wood",int.MaxValue);oversized.Put("Wood",1);
+            var draw=new BuildPayment.Draw{Source=oversized,Name="Wood",Quality=-1};
+            Check((int)Call(build,"Measure",draw)==-1,"overflow reported as a valid stock count");
+        }
+        static bool TryCraft(Recipe recipe,int batches,bool commit){
+            object[] args={p,recipe,null,true,batches,2f,null};
+            bool ok=(bool)Call(craft,"Begin",args);
+            if(ok&&commit){
+                object[] tagged={p.bag,recipe.m_resources,false};Call(craft,"Provenance",tagged);
+                Check((bool)tagged[2],"craft provenance");
+                if(recipe.m_requireOnlyOneIngredient)
+                    Call(craft,"ConsumeOne",p.bag,"Fish",4,2,true);
+                else Call(craft,"Consume",p,recipe.m_resources,1,-1,batches);
+                Call(craft,"Commit");
+            }
+            Call(craft,"End",args[6],null);
+            return ok;
+        }
+        static void Crafting(){
+            Call(craft,"NewCraft");
+            p.bag.Put("Bronze",4);var bronze=chest.bag.Put("Bronze",6);bronze.m_cheated=true;
+            var recipe=new Recipe{m_resources=new[]{new Piece.Requirement("Bronze",5)}};
+            p.station=null;
+            Check(Count()==4&&TryCraft(recipe,1,false),"hand crafting was changed");
+            p.station=bench;
+            Check(Count()==10,"split resources");
+            var tip=new UITooltip();var row=new Transform{component=tip};
+            Check((int)Call(craft,"DisplayCount",p.bag,"Bronze",1,true,row)==10&&
+                tip.m_text.Contains("Carried 4 + nearby chests 6 = 10"),"tooltip");
+            bronze.m_stack=5;Call(access,"ContentsChanged",chest.view);
+            Check(Count()==9&&!TryCraft(recipe,2,false),"stale menu accepted");
+            bronze.m_stack=6;
+            Check(!TryCraft(recipe,0,false),"zero batch");
+            chest.view.data.owner=2;
+            object[] expired={p,recipe,null,true,2,-1f,null};
+            Check(!(bool)Call(craft,"Begin",expired)&&p.message.Contains("timed out"),"negative timer revived");
+            Call(craft,"End",expired[6],null);
+            Check(!TryCraft(recipe,2,false)&&chest.view.request=="ValheimQoL.RequestCraftChest","craft ownership");
+            object[] timer={-1f};Call(craft,"Resume",timer);
+            Check((float)timer[0]==2f&&!TryCraft(recipe,2,false),"retry throttle");
+            Time.unscaledTime+=.3f;
+            Check(!TryCraft(recipe,1,false)&&p.message.Contains("changed"),"recipe changed during wait");
+            Check(!TryCraft(recipe,2,false),"missing second ownership request");
+            Time.unscaledTime+=2;
+            Check(!TryCraft(recipe,2,false)&&p.message.Contains("timed out"),"timeout");
+            Check(!TryCraft(recipe,2,false),"remote ownership missing");
+            bench.usable=false;Time.unscaledTime+=.3f;
+            Check(!TryCraft(recipe,2,false),"unusable station");bench.usable=true;
+            Check(!TryCraft(recipe,2,false),"missing ownership retry");
+            chest.view.data.owner=1;Time.unscaledTime+=.3f;
+            Check(TryCraft(recipe,2,true)&&Count()==0,"multi-batch debit");
+            var fish=chest.bag.Put("Fish",7);fish.m_quality=2;fish.m_cheated=true;
+            var lower=chest.bag.Put("Fish",3);Call(access,"ContentsChanged",chest.view);
+            var alternate=new Recipe{m_requireOnlyOneIngredient=true,m_resources=new[]{new Piece.Requirement("Fish",4)}};
+            Check(!TryCraft(alternate,1,false),"missing selection");
+            p.selection=(ItemDrop.ItemData)Call(craft,"Ingredient",p.bag,"Fish",2,false);
+            Check(p.selection==fish&&TryCraft(alternate,1,true)&&fish.m_stack==3&&lower.m_stack==3,"graded ingredient");
+            p.bag.Put("Bronze",5);
+            Check(TryCraft(recipe,1,false),"carried material ignored");
+            Call(craft,"CancelCraft");Call(craft,"HideMenu");Call(craft,"ClearTips");Call(craft,"Close");
+        }
+        static void PaymentHooks(){
+            var code=new List<CodeInstruction>{
+                new CodeInstruction(OpCodes.Callvirt,AccessTools.Method(typeof(Player),"ConsumeResources")),
+                new CodeInstruction(OpCodes.Callvirt,AccessTools.Method(typeof(Inventory),"RemoveItem"))
+            };
+            var rewritten=(List<CodeInstruction>)Call(craft,"Payment",code);
+            Check(((MethodInfo)rewritten[0].operand).Name=="Consume" &&
+                ((MethodInfo)rewritten[1].operand).Name=="ConsumeOne","alternate recipe payment hook");
+            try {Call(craft,"Payment",rewritten);throw new Exception("duplicate payment rewrite");}
+            catch(TargetInvocationException e){Check(e.InnerException is InvalidOperationException,"wrong rewrite error");}
+            try {Call(build,"GatePlacement",code);throw new Exception("invalid placement layout accepted");}
+            catch(TargetInvocationException e){Check(e.InnerException is InvalidOperationException,"wrong placement error");}
+        }
+        public static void Run(){
+            Player.m_localPlayer=p;p.station=bench;
+            CraftingStation.m_allStations.Add(bench);
+            AccessRules();
+            var unrelated=new Container();
+            unrelated.view.data.owner=2;
+            unrelated.bag.Put("Stone",5);
+            Register(unrelated);
+            Building();Crafting();PaymentHooks();
+            Check(unrelated.view.request==null,"unrelated chest claimed");
+            Call(access,"Forget",unrelated.view);
+            Call(access,"Forget",chest.view);
+            Check(BuildChests.Nearby(p,false).Count==0,"stale registered container");
+            foreach(var code in new[]{DiagEvent.ChestGranted,DiagEvent.ChestDenied,DiagEvent.BuildFailure,
+                DiagEvent.ChestStale,DiagEvent.BuildBlocked,DiagEvent.BuildPlaced,DiagEvent.CraftMissing,
+                DiagEvent.CraftPaid,DiagEvent.CraftWaiting,DiagEvent.CraftTiming})
+                Check(Diagnostics.seen.Contains(code),"missing "+code);
+        }
+    }
+}
+'@
+if (Get-Command Import-CoveredFixture -ErrorAction SilentlyContinue) {
+    Import-CoveredFixture -Source $source
+} else {
+    Add-Type -TypeDefinition $source
+}
+[ValheimQoL.StorageTests]::Run()
+'Verified integration of scanning, wards, ownership, hammer preview, split payments, grade selection, multi-craft and retries.'

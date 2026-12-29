@@ -1,0 +1,207 @@
+using System;
+using System.Linq;
+using System.IO;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Collections.Generic;
+using HarmonyLib;
+using UnityEngine;
+using Item=ItemDrop.ItemData;
+using Kind=ItemDrop.ItemData.ItemType;
+
+namespace ValheimQoL
+{
+    public static partial class WorldTests
+    {
+        static Player player;
+        static int assertions;
+        static void Check(bool ok,string label){
+            if(!ok)throw new Exception(label);
+            assertions++;
+        }
+        static object Call(Type type,string name,params object[] args){
+            try{return AccessTools.Method(type,name).Invoke(null,args);}
+            catch(TargetInvocationException e){throw e.InnerException;}
+        }
+        static object Hook(string name,params object[] args){
+            return Call(typeof(QuickDeposit),name,args);
+        }
+        static Item Add(Inventory bag,string id,int x,int y,int n=1,Kind kind=Kind.Material){
+            var db=ObjectDB.instance.items;
+            if(!db.ContainsKey(id)){
+                var prefab=db[id]=new GameObject(id);
+                var proto=prefab.AddComponent<ItemDrop>().m_itemData;
+                proto.m_dropPrefab=prefab;proto.m_shared.m_name=id;proto.m_shared.m_itemType=kind;
+            }
+            var i=db[id].GetComponent<ItemDrop>().m_itemData.Clone();
+            i.m_stack=n;i.m_gridPos=new Vector2i(x,y);
+            bag.AddItem(i);
+            return i;
+        }
+        public static void Run(){
+            var plugin=new Plugin();
+            player=Player.m_localPlayer=new GameObject("Player").AddComponent<Player>();
+            Harmony.fail=true;
+            try{AccessTools.Method(typeof(Plugin),"Awake").Invoke(plugin,null);}
+            catch(TargetInvocationException e){Check(e.InnerException is InvalidOperationException,"patch fault");}
+            Check(Harmony.removed&&!Diagnostics.Enabled,"cleanup after patch failure");
+            Harmony.fail=false;
+            AccessTools.Method(typeof(Plugin),"Awake").Invoke(plugin,null);
+            Check(Plugin.EnabledSlots && Plugin.CanUseCamera(player) && Plugin.BuildRadius==10,"defaults");
+            Handshake(); Plants(); Deposits(); Machines(); Carts();
+            InventoryTests(plugin);
+            foreach(var key in new[]{"OnApplicationQuit","OnDestroy"}) AccessTools.Method(typeof(Plugin),key).Invoke(plugin,null);
+            Check(!Diagnostics.Enabled,"diagnostics shutdown");
+            Console.WriteLine("Passed "+assertions+" simulated world assertions.");
+        }
+        static void Handshake(){
+            var t=typeof(FeatureHandshake);
+            var client=new ZNet {host=false};
+            var server=ZNet.instance;
+            var a=new ZNetPeer();var b=new ZNetPeer();
+            Call(t,"Register",server,a);
+            Call(t,"Register",client,b);
+            var protocol=(string)a.m_rpc.payload;
+            Check(protocol.StartsWith(Plugin.Version+":"),"handshake version");
+            ZNet.instance=client;
+            client.upstream=b.m_rpc;
+            Check(!FeatureHandshake.CompatibleWorld,"premature negotiation");
+            b.m_rpc.callbacks[a.m_rpc.last](b.m_rpc,protocol);
+            Check(FeatureHandshake.CompatibleWorld,"accepted protocol");
+            ZNet.instance=server;
+            a.m_rpc.callbacks[b.m_rpc.last](a.m_rpc,(string)b.m_rpc.payload);
+            Check((bool)Call(t,"CheckVersion",server,a.m_rpc),"matched client");
+            var vanilla=new ZRpc();
+            Check(!(bool)Call(t,"CheckVersion",server,vanilla)&&vanilla.last=="Error","version rejection");
+        }
+        static void Plants(){
+            var t=typeof(Planting);
+            var scene=ZNetScene.instance=new GameObject().AddComponent<ZNetScene>();
+            var cultivator=scene.prefabs["Cultivator"]=new GameObject();
+            var table=cultivator.AddComponent<ItemDrop>().m_itemData.m_shared.m_buildPieces=new PieceTable();
+            var wood=scene.prefabs["Wood"]=new GameObject();
+            wood.AddComponent<ItemDrop>();
+            foreach(string id in new[]{"RaspberryBush","Bush01","vines","Bush02_en"}){
+                var prefab=scene.prefabs[id]=new GameObject(id);
+                prefab.AddComponent<ZNetView>().m_persistent=id!="Bush02_en";
+                if(id=="RaspberryBush"){
+                    var crop=prefab.AddComponent<Pickable>();
+                    crop.m_itemPrefab=wood;crop.m_respawnTimeMinutes=120;
+                }
+            }
+            Call(t,"BeginScene");Call(t,"BeforeSpawn");Call(t,"BeforeSpawn");
+            Check(table.m_pieces.Count==3,"unique persistent recipes");
+            Check(table.m_pieces[2].GetComponent<Piece>().m_notOnFloor,"wall vines");
+            var template=table.m_pieces[0];
+            Check(Call(t,"Resolve",template)==scene.prefabs["RaspberryBush"],"original spawn prefab");
+            var piece=template.GetComponent<Piece>();
+            Check(piece.m_resources[0].m_amount==5&&!piece.m_resources[0].m_recover,"seed cost");
+            var args=new object[]{player,piece,0L};
+            Check((bool)Call(t,"CheckServer",args)&&(long)args[2]>0,"enabled planting");
+            Call(t,"EndPlanting",args[2],true,null);
+            Call(t,"EndPlanting",args[2],false,new Exception());
+            var code=new[]{new CodeInstruction(OpCodes.Call,AccessTools.PropertyGetter(typeof(Component),"gameObject"))};
+            Check(((IEnumerable<CodeInstruction>)Call(t,"PlaceOriginal",(object)code)).Count()==2,"plant replacement IL");
+            Plugin.PlantingEnabled=false;
+            Check(!(bool)Call(t,"CheckServer",args),"disabled planting");
+            Plugin.PlantingEnabled=true;
+            Call(t,"ClearScene",scene);
+            Check(table.m_pieces.Count==0 && !scene.prefabs["RaspberryBush"].GetComponent<Piece>(),"scene cleanup");
+        }
+        static void Press(GameObject target,bool key=true){
+            player.hover=target;ZInput.key=key;Time.frameCount++;
+            Hook("Hover",player);
+        }
+        static void Deposits(){
+            var go=new GameObject("Chest");go.AddComponent<Piece>();
+            var c=go.AddComponent<Container>();
+            var view=c.m_nview=go.AddComponent<ZNetView>();
+            Hook("Chest",c,view);
+            var hint=new object[]{c,"Open"};Hook("ChestHint",hint);
+            Check(((string)hint[1]).Contains("Stack materials"),"chest hint");
+            var bag=player.inventory;
+            Add(bag,"Wood",0,1,9);Add(c.inventory,"Wood",0,0,1);
+            Add(bag,"Axe",1,1,1,Kind.Utility);
+            c.accessError=true;Press(go);c.accessError=false;
+            Check(Diagnostics.events.Contains(DiagEvent.DepositFailure)&&bag.NrOfItems()==2,"fail closed on access error");
+            go.transform.position=new Vector3(10,0,0);view.grant(2);
+            Check(view.IsOwner(),"remote requester out of reach");
+            go.transform.position=new Vector3();
+            BuildIntent.Current.reserved=true;view.grant(2);BuildIntent.Current.reserved=false;
+            Check(view.IsOwner(),"build reservation prevents handoff");
+            c.allowed=false;Press(go);
+            Check(bag.NrOfItems()==2 && player.message=="Storage unavailable","private chest");
+            c.allowed=true;c.busy=true;Press(go);c.busy=false;
+            Check(c.inventory.NrOfItems()==1,"open chest exclusion");
+            view.data.owner=2;Press(go);
+            Check(view.requests==1 && !(bool)Hook("Power",player),"request consumes power key");
+            Press(null,false);
+            Check((bool)Hook("Power",player)&&Diagnostics.events.Contains(DiagEvent.DepositCancelled),"cancel on lost target");
+            Press(go);Time.unscaledTime=3;Press(go,false);
+            Check(player.message=="Access timed out" && bag.NrOfItems()==2,"timeout");
+            view.data.owner=1;view.grant(2);
+            Check(view.data.owner==2,"valid ownership handoff");
+            Press(go);view.data.owner=1;Press(go,false);
+            Check(c.inventory.CountItems("Wood",-1,true)==10 && bag.NrOfItems()==1,"deferred deposit exactly once");
+            Press(go);Check(player.message.Contains("No matching"),"repeat deposit");
+            Hook("Reset");
+        }
+        static void Machines(){
+            var go=new GameObject("Furnace");
+            var machine=go.AddComponent<Smelter>();
+            var view=machine.m_nview=go.AddComponent<ZNetView>();
+            var fuel=new GameObject("Fuel");fuel.transform.parent=go.transform;
+            var input=new GameObject("Input");input.transform.parent=go.transform;
+            machine.m_addOreSwitch=input.AddComponent<Switch>();
+            machine.m_addWoodSwitch=fuel.AddComponent<Switch>();
+            var bag=player.inventory=new Inventory();
+            machine.m_fuelItem=Add(bag,"Coal",0,1,25).m_dropPrefab.GetComponent<ItemDrop>();
+            var copper=Add(bag,"Copper",1,1,4);
+            var tin=Add(bag,"Tin",2,1,10);
+            foreach(var mat in new[]{copper,tin})
+                machine.m_conversion.Add(new Smelter.Conversion{m_from=mat.m_dropPrefab.GetComponent<ItemDrop>()});
+            Hook("Machine",machine,view);
+            var hint=new object[]{machine.m_addOreSwitch,""};Hook("InputHint",hint);
+            Check(((string)hint[1]).Contains("Fill input"),"machine hint");
+            machine.fuel=1.25f;
+            Press(fuel);Press(fuel);
+            Check(machine.fuel==19.25f&&bag.CountItems("Coal",-1,true)==7,"fractional fuel cap");
+            machine.limit=6;
+            Press(input);
+            Check(machine.queue.Count==6 && bag.CountItems("Tin",-1,true)==8,"partial queue refund");
+            machine.limit=10;
+            bag.m_onChanged=()=>view.data.owner=2;
+            Press(input);
+            Check(machine.queue.Count==6 && bag.CountItems("Tin",-1,true)==8,"ownership loss refund");
+            bag.m_onChanged=null;view.data.owner=1;
+            Press(input);Press(input);
+            Check(machine.queue.Count==10&&bag.CountItems("Tin",-1,true)==4,"mixed ore no duplication");
+        }
+        static void Carts(){
+            var t=typeof(CartMap);
+            Call(t,"Reset");MapSync.packets.Clear();
+            var zdo=new ZDO{position=new Vector3(6,7,8)};
+            ZDOMan.instance.carts.Add(zdo);CartMap.SubscriberJoined();CartMap.Tick(10);
+            var map=new Minimap();var args=new object[]{map,map.pins,false};
+            Call(t,"Render",args);
+            Check(map.pins.Count==1 && !map.pins[0].m_save && (bool)args[2],"transient cart");
+            var pixels=map.pins[0].m_icon.texture.pixels;
+            Check(pixels.Length==576&&pixels.Any(p=>p.alpha==255)&&pixels.Any(p=>p.alpha==0),"sprite pixels");
+            CartMap.Tick(11);Check(MapSync.packets.Count==1,"stationary silence");
+            zdo.position.x=9;CartMap.Tick(12);Call(t,"Render",args);
+            Check(map.pins[0].m_pos.x==9 && MapSync.packets.Count==2,"moving marker");
+            ZDOMan.instance.carts.Clear();CartMap.Tick(13);Call(t,"Render",args);
+            Check(map.pins.Count==0,"despawn");
+            ZNet.instance.host=false;
+            CartMap.Receive(new ZPackage(MapSync.packets[0]),20);
+            Call(t,"Render",args);Check(map.pins.Count==1,"remote cart");
+            map.pins.Clear();Call(t,"Cleared");Call(t,"Render",args);
+            Check(map.pins.Count==1,"reload");
+            CartMap.Tick(51);Call(t,"Render",args);Check(map.pins.Count==0,"expired");
+            ZNet.instance.host=true;
+            ZDOMan.instance.fail=true;CartMap.Tick(52);
+            Check(Diagnostics.events.Contains(DiagEvent.CartFailure),"failed scan isolated");
+            ZDOMan.instance.fail=false;Call(t,"Reset");
+        }
+    }
+}

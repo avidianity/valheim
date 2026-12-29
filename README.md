@@ -239,6 +239,34 @@ equipment effects use the game rules. The supported base inventory is 8 by 4.
 Avoid other inventory layout plugins. [ExtraSlots](https://github.com/shudnal/ExtraSlots)
 was a design reference and is incompatible with this plugin.
 
+## Offline tests and coverage
+
+Use Windows PowerShell with the game and BepInEx references required by
+`build.cmd`. Install [Codeint 0.15.0](https://github.com/avidianity/codeint/releases/tag/v0.15.0)
+on PATH. The JSON configuration pins the matching schema.
+
+```powershell
+.\build.cmd
+codeint doctor
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\check.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\coverage.ps1
+```
+
+The coverage command fails below **95% production line coverage**. It compiles
+a separate optimized test build with symbols, runs the executable suites in
+isolated processes, and runs Codeint with the resulting LCOV report.
+`artifacts/coverage/lcov.info` records line hits and
+`artifacts/coverage/codeint.txt` contains the analysis. Codeint's weighted test
+gap is a separate metric. Normal `codeint check` works before coverage is generated.
+
+The denominator includes every distinct visible sequence point start line
+in the production PDB under `src`. A line counts once if any probe on it runs.
+Tests use the compiled plugin and production sources compiled with deterministic
+game and network doubles. The runner maps both to the production line numbers.
+Metadata checks and saved session log checks run separately. Line coverage
+does not verify every branch, real rendering or multiplayer timing.
+Keep instrumented files under `artifacts/coverage` out of game installations.
+
 ## Test before deployment
 
 Back up the world and characters. Use a disposable world and fresh characters

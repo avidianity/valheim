@@ -23,9 +23,11 @@ namespace ValheimQoL {
         internal bool matched = true, connected = true;
         internal List<object> sent = new List<object>();
         internal Delegate handler;
-        internal bool IsConnected() { return connected; }
-        internal void Invoke(string name, object value) { sent.Add(value); }
-        internal void Register<T>(string name, Action<ZRpc,T> callback) { handler = callback; }
+        internal string fault;
+        void CheckFault(string stage) { if (fault == stage) throw new InvalidOperationException(stage); }
+        internal bool IsConnected() { CheckFault("connection"); return connected; }
+        internal void Invoke(string name, object value) { CheckFault("send"); sent.Add(value); }
+        internal void Register<T>(string name, Action<ZRpc,T> callback) { CheckFault("register"); handler = callback; }
         internal void Deliver(object value) { handler.DynamicInvoke(this, value); }
     }
     class ZNetPeer {
@@ -51,9 +53,11 @@ namespace ValheimQoL {
         internal static int Features = 11, UploadSeconds = 5;
         internal static List<int> sources = new List<int>();
         internal static List<DiagRecord> received = new List<DiagRecord>();
+        internal static DiagRecord last;
         internal static void Remote(int peer, DiagRecord r) { sources.Add(peer); received.Add(r); }
         internal static void Event(DiagEvent code, int a=0, int b=0, int c=0, int d=0) {
-            DiagnosticWire.Enqueue(new DiagRecord(code,a,b,c,d,1));
+            last = new DiagRecord(code,a,b,c,d,1);
+            DiagnosticWire.Enqueue(last);
         }
         internal static void FlushMetrics() {}
         internal static void ResetMetrics() {}
@@ -79,6 +83,46 @@ namespace ValheimQoL {
             var p = new ZPackage();
             foreach(int word in words) p.Write(word);
             return p;
+        }
+        static void CheckFailures() {
+            var host = Connect(true);
+            var net = ZNet.instance;
+            var broken = new ZNetPeer();
+            broken.m_rpc.fault = "register";
+            DiagnosticWire.Register(net,broken);
+            Check(Diagnostics.last.Code == DiagEvent.DiagnosticConnectionFailure && Diagnostics.last.A == 1,
+                "registration failure hidden");
+            host.fault = "send";
+            Patch("Joined",net,host);
+            Check(Diagnostics.last.Code == DiagEvent.DiagnosticConnectionFailure && Diagnostics.last.A == 2 &&
+                host.sent.Count == 0, "offer failure hidden");
+            var peer = AddPeer();
+            Patch("Joined",net,peer);
+            peer.fault = "connection";
+            var count = Diagnostics.received.Count;
+            peer.Deliver(Packet(1,(int)DiagEvent.CartReceived,0,0,0,0,1));
+            Check(Diagnostics.last.Code == DiagEvent.PacketRejected && Diagnostics.last.B == 1 &&
+                Diagnostics.received.Count == count,"failed connection processed upload");
+            Patch("Destroyed",net);
+            var client = Connect(false);
+            client.fault = "connection";
+            client.Deliver(1);
+            Check(Diagnostics.last.Code == DiagEvent.DiagnosticConnectionFailure && Diagnostics.last.A == 3,
+                "failed acceptance hidden");
+            client.fault = null;
+            DiagnosticWire.Tick(0);
+            Check(client.sent.Count == 0,"acceptance failed but still uploaded");
+            client.Deliver(1);
+            Diagnostics.Event(DiagEvent.DepositFailure);
+            client.fault = "send";
+            DiagnosticWire.Tick(1);
+            Check(Diagnostics.last.Code == DiagEvent.UploadDropped && Diagnostics.last.A == 2,
+                "incorrect loss count after send failure");
+            client.fault = null;
+            DiagnosticWire.Tick(20);
+            Patch("Destroyed",ZNet.instance);
+            Check(client.sent.Count == 0 && Diagnostics.last.Code == DiagEvent.SessionEnd,
+                "destroy retried a failed batch");
         }
         public static void Run() {
             var rpc = Connect(false);
@@ -179,6 +223,7 @@ namespace ValheimQoL {
             Check(Diagnostics.received.Count==69 && Diagnostics.received[66].Count==int.MaxValue &&
                 Diagnostics.received[67].Count==int.MaxValue && Diagnostics.received[68].Count==1000000,
                 "map and non-map count limits");
+            CheckFailures();
             Diagnostics.Central=false;
             var local=Connect(true);
             Patch("Joined",ZNet.instance,local);
@@ -187,6 +232,9 @@ namespace ValheimQoL {
     }
 }
 "@
-Add-Type -TypeDefinition ($wire + "`n" + ($record -replace '^using System;', '') + "`n" + $runner)
+$source = "#line 1 `"$PSScriptRoot\..\src\DiagnosticWire.cs`"`n$wire`n#line 1 `"$PSScriptRoot\..\src\DiagRecord.cs`"`n" +
+    ($record -replace '^using System;', '') + "`n#line default`n" + $runner
+if (Test-Path Function:\Import-CoveredFixture) { Import-CoveredFixture $source }
+else { Add-Type $source }
 [ValheimQoL.WireTests]::Run()
 'Verified diagnostic session isolation, upload bounds, peer authentication and packet validation.'

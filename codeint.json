@@ -1,0 +1,26 @@
+{
+  "$schema": "https://raw.githubusercontent.com/avidianity/codeint/v0.15.0/schema/codeint.schema.json",
+  "source_sets": {
+    "production": [],
+    "test": [],
+    "generated": [],
+    "vendored": []
+  },
+  "budgets": {
+    "production": {},
+    "test": {},
+    "generated": {},
+    "vendored": {}
+  },
+  "regression_limits": {},
+  "languages": [
+    {
+      "plugin": "csharp",
+      "include": [
+        "src"
+      ],
+      "exclude": []
+    }
+  ],
+  "coverage_reports": []
+}

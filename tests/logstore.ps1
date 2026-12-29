@@ -2,7 +2,7 @@
 $ErrorActionPreference='Stop'
 $source = Get-Content "$PSScriptRoot\..\src\DiagnosticStore.cs" -Raw
 $records = Get-Content "$PSScriptRoot\..\src\DiagRecord.cs" -Raw
-Add-Type ($source + $records.Replace('using System;', '') + @"
+$runner = @"
 namespace ValheimQoL {
     static class Plugin { internal const string Version = "test"; }
     public static class StoreProbe {
@@ -38,13 +38,19 @@ namespace ValheimQoL {
         }
     }
 }
-"@)
+"@
+$source = "#line 1 `"$PSScriptRoot\..\src\DiagnosticStore.cs`"`n$source`n#line 1 `"$PSScriptRoot\..\src\DiagRecord.cs`"`n" +
+    $records.Replace('using System;', '') + "`n#line default`n" + $runner
+if (Test-Path Function:\Import-CoveredFixture) { Import-CoveredFixture $source }
+else { Add-Type $source }
 $root = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
 try {
     $now = [DateTime]::UtcNow
     $today = Join-Path $root $now.ToString('yyyy-MM-dd')
     $old = [IO.Directory]::CreateDirectory((Join-Path $root $now.AddDays(-14).ToString('yyyy-MM-dd'))).FullName
     $keep = [IO.Directory]::CreateDirectory((Join-Path $root $now.AddDays(-13).ToString('yyyy-MM-dd'))).FullName
+    $foreign = [IO.Directory]::CreateDirectory((Join-Path $root 'archive')).FullName
+    [IO.File]::WriteAllText("$foreign\server.jsonl",'untouched')
     [IO.File]::WriteAllText("$old\server.jsonl",'expired')
     [IO.File]::WriteAllText("$old\player-note.jsonl",'foreign')
     [IO.File]::WriteAllText("$keep\player-10.jsonl",'keep')
@@ -88,6 +94,7 @@ try {
     }
     [ValheimQoL.StoreProbe]::Emit("$old\player-note.jsonl", 10)
     if ([IO.File]::ReadAllText("$old\player-note.jsonl") -ne 'foreign') { throw 'Invalid path overwritten' }
+    if ([IO.File]::ReadAllText("$foreign\server.jsonl") -ne 'untouched') { throw 'Managed file outside UTC date folder changed' }
     'Diagnostic storage tests passed.'
 }
 finally {

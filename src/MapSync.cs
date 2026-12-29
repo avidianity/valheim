@@ -111,6 +111,7 @@ namespace ValheimQoL
             Diagnostics.Event(DiagEvent.MapConnected, clients.Count);
             Plugin.Log.LogInfo("Shared map participants connected: " + clients.Count);
             rpc.Invoke(Begin, pixels);
+            CartMap.SubscriberJoined();
         }
 
         private static void Accept(ZRpc rpc, int pixels)
@@ -203,7 +204,11 @@ namespace ValheimQoL
 
         internal static void SendCarts(ZPackage data)
         {
-            foreach (var rpc in clients.Keys) SendPayload(rpc, CartMap.Channel, data);
+            foreach (var rpc in clients.Keys)
+            {
+                try { SendPayload(rpc, CartMap.Channel, data); }
+                catch (Exception e) { Warn(e); }
+            }
         }
 
         private static void ReceiveCarts(ZRpc sender, ZPackage data)
@@ -211,7 +216,7 @@ namespace ValheimQoL
             if (!Ready || sender != upstream || !local) return;
             try
             {
-                CartMap.Receive(data);
+                CartMap.Receive(data, Time.unscaledTime);
                 Diagnostics.Count(DiagEvent.MapBytesReceived, data.Size());
             }
             catch (Exception e) { Warn(e); }

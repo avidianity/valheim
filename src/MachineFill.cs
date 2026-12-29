@@ -26,20 +26,20 @@ namespace ValheimQoL
             return maximum - (int)Math.Ceiling(used);
         }
 
-        internal static int Load(Player player, Smelter machine, Switch input)
+        internal static int Load(Player player, Smelter machine, Switch input, ZNetView view)
         {
             var bag = player.GetInventory();
             bool fuel = input == machine.m_addWoodSwitch;
             int moved = 0;
             if (fuel && machine.m_fuelItem)
-                moved = Transfer(machine, bag, machine.m_fuelItem, true);
+                moved = Transfer(machine, bag, machine.m_fuelItem, true, view);
             else if (input == machine.m_addOreSwitch)
             {
                 foreach (var conversion in machine.m_conversion)
                 {
-                    if (Queued(machine) >= machine.m_maxOre) break;
+                    if (!Owned(view) || Queued(machine) >= machine.m_maxOre) break;
                     if (!conversion.m_from) continue;
-                    moved += Transfer(machine, bag, conversion.m_from, false);
+                    moved += Transfer(machine, bag, conversion.m_from, false, view);
                 }
             }
             if (moved > 0)
@@ -50,25 +50,52 @@ namespace ValheimQoL
             return moved;
         }
 
-        private static int Transfer(Smelter machine, Inventory bag, ItemDrop source, bool fuel)
+        private static int Transfer(Smelter machine, Inventory bag, ItemDrop source, bool fuel, ZNetView view)
         {
             string prefab = source.gameObject.name;
             int moved = 0;
             foreach (var item in bag.GetAllItems().ToArray())
             {
                 if (!QuickDeposit.Material(item) || !item.m_dropPrefab || item.m_dropPrefab.name != prefab) continue;
-                float used = fuel ? Fuel(machine) : Queued(machine);
+                if (!Owned(view)) break;
+                float used = Used(machine, fuel);
+                if (!Compatible(view, item, fuel, used)) continue;
                 int count = Math.Min(item.m_stack, Capacity(fuel ? machine.m_maxFuel : machine.m_maxOre, used));
                 if (count == 0) break;
-                moved += Add(machine, bag, item, prefab, fuel, used, count);
+                int accepted = Add(machine, bag, item, prefab, fuel, used, count, view);
+                moved += accepted;
+                if (accepted < count) break;
             }
             return moved;
         }
 
-        private static int Add(Smelter machine, Inventory bag, Item item, string prefab, bool fuel, float used, int count)
+        private static bool Owned(ZNetView view)
         {
-            var view = machine.GetComponent<ZNetView>();
-            if (!view || !view.IsValid() || !view.IsOwner() || !bag.RemoveItem(item, count)) return 0;
+            return view && view.IsValid() && view.IsOwner();
+        }
+
+        private static float Used(Smelter machine, bool fuel)
+        {
+            return fuel ? Fuel(machine) : Queued(machine);
+        }
+
+        // Vanilla stores a single provenance flag for the entire queue.
+        private static bool Compatible(ZNetView view, Item item, bool fuel, float used)
+        {
+            return fuel || used == 0 || view.GetZDO().GetBool(ZDOVars.s_cheatedQueued, false) == item.m_cheated;
+        }
+
+        private static int Add(Smelter machine, Inventory bag, Item item, string prefab,
+            bool fuel, float used, int count, ZNetView view)
+        {
+            if (!Owned(view)) return 0;
+            if (!bag.RemoveItem(item, count)) return 0;
+            // Inventory callbacks run synchronously and can invalidate the handoff.
+            if (!Owned(view) || Used(machine, fuel) != used || !Compatible(view, item, fuel, used))
+            {
+                Refund(bag, item, count, 0);
+                return 0;
+            }
             int accepted = 0;
             try
             {
@@ -77,17 +104,19 @@ namespace ValheimQoL
             }
             finally
             {
-                float current = fuel ? Fuel(machine) : Queued(machine);
+                float current = Used(machine, fuel);
                 accepted = Math.Max(0, Math.Min(count, (int)Math.Round(current - used)));
-                if (accepted < count)
-                {
-                    var refund = item.Clone();
-                    refund.m_stack = count - accepted;
-                    if (!bag.AddItem(refund)) throw new InvalidOperationException("Unable to restore rejected input");
-                    Diagnostics.Event(DiagEvent.DepositFailure, count, accepted);
-                }
+                if (accepted < count) Refund(bag, item, count, accepted);
             }
             return accepted;
+        }
+
+        private static void Refund(Inventory bag, Item item, int count, int accepted)
+        {
+            var refund = item.Clone();
+            refund.m_stack = count - accepted;
+            if (!bag.AddItem(refund)) throw new InvalidOperationException("Unable to restore rejected input");
+            Diagnostics.Event(DiagEvent.DepositFailure, count, accepted);
         }
     }
 }

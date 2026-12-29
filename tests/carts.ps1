@@ -2,9 +2,9 @@
 $static=[Reflection.BindingFlags]'NonPublic,Static'
 $cart=$mod.GetType('ValheimQoL.CartMap',$true)
 $points=[Collections.Generic.List[UnityEngine.Vector3]]::new()
-function Send-CartSnapshot {
+function Send-CartSnapshot([single]$now=1) {
     $packet=$cart.GetMethod('Encode',$static).Invoke($null,(,$points))
-    $cart.GetMethod('Receive',$static).Invoke($null,@([ZPackage]::new($packet.GetArray())))
+    $cart.GetMethod('Receive',$static).Invoke($null,@([ZPackage]::new($packet.GetArray()),$now))
 }
 $points.Add([UnityEngine.Vector3]::new(4,5,6))
 Send-CartSnapshot
@@ -15,11 +15,21 @@ Send-CartSnapshot
 if ($received.Count -ne 1 -or $received[0].z -ne -20) {throw 'Cart did not move'}
 foreach ($bytes in @([byte[]](1,0,0,0),[byte[]](0,0,0,0,1),[byte[]](1,2,0,0),[byte[]](1,0,0,0,0,0,192,127,0,0,0,0,0,0,0,0))){
     try {
-        $cart.GetMethod('Receive',$static).Invoke($null,@([ZPackage]::new($bytes)))
+        $cart.GetMethod('Receive',$static).Invoke($null,@([ZPackage]::new($bytes),[single]20))
         throw 'Invalid cart data accepted'
     } catch [IO.InvalidDataException] {}
     if ($received.Count -ne 1 -or $received[0].z -ne -20) {throw 'Bad packet erased positions'}
 }
+$expire=$cart.GetMethod('Expire',$static)
+$expire.Invoke($null,@([single]31))
+if ($received.Count) {throw 'Malformed packets kept an expired marker alive'}
+Send-CartSnapshot 32
+$cart.GetField('refresh',$static).SetValue($null,$false)
+Send-CartSnapshot 42
+$expire.Invoke($null,@([single]63))
+if ($received.Count -ne 1 -or $cart.GetField('refresh',$static).GetValue($null)) {throw 'Stationary heartbeat failed'}
+$collect=$cart.GetMethod('Collect',$static)
+if ($collect.Invoke($null,@([UnityEngine.Vector3]::new([single]::NaN,2,3)))) {throw 'Server collected invalid position'}
 $points.Clear()
 Send-CartSnapshot
 if ($received.Count -ne 0) {throw 'Destroyed cart left a marker'}

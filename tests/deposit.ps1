@@ -12,9 +12,17 @@ Assert-CallOrder QuickDeposit Deposit Allowed Ready
 Assert-CallOrder QuickDeposit Deposit Ready Stack
 Assert-CallOrder QuickDeposit Deposit Ready Load
 Assert-CallOrder QuickDeposit Grant Allowed SetOwner
-Assert-CallOrder MachineFill Add IsOwner RemoveItem
+Assert-CallOrder MachineFill Add Owned RemoveItem
+Assert-CallOrder MachineFill Transfer Compatible Add
+Assert-CallOrder MachineFill Add RemoveItem Compatible
+Assert-CallOrder MachineFill Owned IsValid IsOwner
+Assert-CallOrder MachineFill Add RemoveItem Refund
+Assert-CallOrder QuickDeposit Deposit GetValue Allowed
 $add = ($module.GetType('ValheimQoL.MachineFill').Methods | Where-Object Name -eq Add).Body.Instructions
 $ops = @($add | ForEach-Object { $_.Operand.Name })
+if ([array]::LastIndexOf($ops,'Owned') -le $ops.IndexOf('RemoveItem') -or $ops -contains 'GetComponent') {
+    throw 'Machine handoff check missing'
+}
 foreach ($field in 'Queue','SetFuel') {
     if ($ops.IndexOf($field) -le $ops.IndexOf('RemoveItem')) {throw "Missing debit before $field"}
 }
@@ -54,4 +62,14 @@ if ($stack.Invoke($null,@($bag,$box)) -ne 0) {throw 'Empty chest took unmatched 
 $box.GetAllItems().Add((New-Stack Wood 47 0))
 if ($stack.Invoke($null,@($bag,$box)) -ne 7 -or $box.CountItems('Wood',-1,$true) -ne 54 -or
     $bag.CountItems('Coal',-1,$true) -ne 4) {throw 'Spill into free chest slot failed'}
-'Verified protected slots, access order, chest capacity and machine fill limits.'
+$refund=$machine.GetMethod('Refund',$static)
+foreach ($case in @(@(10,0),@(10,4),@(6,2))) {
+    $pack=[Inventory]::new('Pack',$null,1,1)
+    $wood=New-Stack Wood 10 0
+    $wood.m_customData=[Collections.Generic.Dictionary[string,string]]::new()
+    $pack.GetAllItems().Add($wood)
+    if (!$pack.RemoveItem($wood,$case[0])) {throw 'Debit failed'}
+    $refund.Invoke($null,@($pack,$wood,$case[0],$case[1]))
+    if ($pack.CountItems('Wood',-1,$true) -ne (10-$case[1])) {throw 'Machine refund mismatch'}
+}
+'Verified protected slots, access order, chest capacity, machine limits and refunds.'

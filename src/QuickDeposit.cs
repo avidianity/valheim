@@ -9,6 +9,10 @@ namespace ValheimQoL
     internal static class QuickDeposit
     {
         private const string Request = "ValheimQoL.DepositAccess";
+        // Use the exact view selected by vanilla Awake, including parent
+        // smelter views and containers with a root override.
+        private static readonly System.Reflection.FieldInfo ChestView = AccessTools.Field(typeof(Container), "m_nview");
+        private static readonly System.Reflection.FieldInfo MachineView = AccessTools.Field(typeof(Smelter), "m_nview");
         private static readonly Func<Container, long, bool> CheckAccess =
             (Func<Container, long, bool>)Delegate.CreateDelegate(typeof(Func<Container, long, bool>),
                 AccessTools.Method(typeof(Container), "CheckAccess"));
@@ -143,7 +147,7 @@ namespace ValheimQoL
         private static void Deposit(Player player, Component input, bool pressed)
         {
             Component root = input is Switch ? (Component)MachineAt((Switch)input) : input;
-            var view = root.GetComponent<ZNetView>();
+            var view = (ZNetView)(root is Container ? ChestView : MachineView).GetValue(root);
             if (!view || !view.HasOwner() || !Allowed(root, view, player))
             {
                 player.Message(MessageHud.MessageType.TopLeft, "Storage unavailable");
@@ -152,7 +156,7 @@ namespace ValheimQoL
             if (!Ready(player, input, view, pressed)) return;
             var chest = root as Container;
             int moved = chest ? Stack(player.GetInventory(), chest.GetInventory()) :
-                MachineFill.Load(player, (Smelter)root, (Switch)input);
+                MachineFill.Load(player, (Smelter)root, (Switch)input, view);
             Diagnostics.Event(DiagEvent.QuickDeposit, chest ? 0 : 1, moved);
             player.Message(MessageHud.MessageType.TopLeft, moved > 0 ? "Deposited " + moved : "No matching items or space");
         }

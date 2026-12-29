@@ -27,7 +27,9 @@ Away from these targets F still activates your Forsaken power. Change
 Cart markers follow carts without saving personal pins. In multiplayer,
 shared map subscribers see all tracked carts, including distant ones.
 The server checks for new carts in batches about every five seconds and
-updates positions and removals about once a second. The limit is 512 carts.
+checks for movement and removals about once a second. Stationary carts refresh
+every ten seconds. Clients hide markers after 30 seconds without a valid
+update. The limit is 512 carts.
 Tracking also works locally in solo worlds.
 
 ## Shared map

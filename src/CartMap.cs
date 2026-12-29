@@ -18,9 +18,10 @@ namespace ValheimQoL
         private static readonly List<ZDO> scan = new List<ZDO>();
         private static readonly HashSet<ZDOID> carts = new HashSet<ZDOID>();
         private static readonly List<Vector3> positions = new List<Vector3>();
+        private static readonly List<Vector3> pending = new List<Vector3>();
         private static readonly List<Pin> markers = new List<Pin>();
         private static int cursor;
-        private static float nextScan, nextSend;
+        private static float nextScan, nextSend, heartbeat, expires;
         private static bool refresh, failed;
         private static Sprite icon;
         private static Minimap owner;
@@ -28,31 +29,58 @@ namespace ValheimQoL
         internal static void Tick(float now)
         {
             var net = ZNet.instance;
-            if (failed || !net || !net.IsServer() || ZDOMan.instance == null ||
+            if (failed || !net) return;
+            if (!net.IsServer())
+            {
+                Expire(now);
+                return;
+            }
+            if (ZDOMan.instance == null ||
                 (!MapSync.HasSubscribers && !Player.m_localPlayer)) return;
             try
             {
                 if (now >= nextScan) Discover(now);
                 if (now < nextSend) return;
                 nextSend = now + 1f;
-                Publish();
+                Publish(now);
             }
             catch (Exception e) { Disable(e); }
         }
 
-        private static void Publish()
+        internal static void SubscriberJoined() { heartbeat = 0; }
+
+        private static void Publish(float now)
         {
-            bool wasEmpty = positions.Count == 0;
-            positions.Clear();
+            pending.Clear();
             foreach (var id in carts)
             {
                 var zdo = ZDOMan.instance.GetZDO(id);
                 if (zdo != null && zdo.IsValid() && zdo.GetPrefab() == prefab)
-                    positions.Add(zdo.GetPosition());
+                    Collect(zdo.GetPosition());
             }
-            if (wasEmpty && positions.Count == 0) return;
+            bool changed = Commit();
+            if (!MapSync.HasSubscribers || (!changed && now < heartbeat)) return;
+            MapSync.SendCarts(Encode(positions));
+            heartbeat = now + 10f;
+        }
+
+        private static bool Collect(Vector3 point)
+        {
+            if (!(point.sqrMagnitude < 1e10f)) return false;
+            pending.Add(point);
+            return true;
+        }
+
+        private static bool Commit()
+        {
+            bool changed = positions.Count != pending.Count;
+            for (int i = 0; !changed && i < pending.Count; ++i)
+                changed = positions[i] != pending[i];
+            if (!changed) return false;
+            positions.Clear();
+            positions.AddRange(pending);
             refresh = true;
-            if (MapSync.HasSubscribers) MapSync.SendCarts(Encode(positions));
+            return true;
         }
 
         private static void Discover(float now)
@@ -79,24 +107,24 @@ namespace ValheimQoL
             return packet;
         }
 
-        internal static void Receive(ZPackage packet)
+        internal static void Receive(ZPackage packet, float now)
         {
             int count = packet.ReadInt();
             if (count < 0 || count > Limit || packet.Size() != 4 + count * 12)
                 throw new InvalidDataException("Invalid cart count");
-            var incoming = new List<Vector3>(count);
+            pending.Clear();
             for (int i = 0; i < count; ++i)
-            {
-                var point = packet.ReadVector3();
-                if (!(point.sqrMagnitude < 1e10f)) throw new InvalidDataException("Invalid cart position");
-                incoming.Add(point);
-            }
-            positions.Clear();
-            positions.AddRange(incoming);
-            refresh = true;
+                if (!Collect(packet.ReadVector3())) throw new InvalidDataException("Invalid cart position");
+            Commit();
+            expires = now + 30f;
         }
 
-        internal static void ClearPositions() { positions.Clear(); refresh = true; }
+        private static void Expire(float now)
+        {
+            if (expires > 0 && now >= expires) ClearPositions();
+        }
+
+        internal static void ClearPositions() { expires = 0; positions.Clear(); refresh = true; }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "ClearPins")]
         private static void Cleared() { markers.Clear(); refresh = true; }
@@ -162,10 +190,11 @@ namespace ValheimQoL
             owner = null;
             markers.Clear();
             positions.Clear();
+            pending.Clear();
             carts.Clear();
             scan.Clear();
             cursor = 0;
-            nextScan = nextSend = 0;
+            nextScan = nextSend = heartbeat = expires = 0;
             refresh = failed = false;
         }
     }

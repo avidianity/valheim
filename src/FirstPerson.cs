@@ -13,7 +13,7 @@ namespace ValheimQoL
         private static bool active;
         private static Camera clipped;
         private static float previousClip;
-        private const float Near = 0.05f;
+        private const float Near = 0.17f;
         private static GameObject cachedVisual;
         private static VisEquipment cachedGear;
         private static float nextRefresh;
@@ -41,8 +41,10 @@ namespace ValheimQoL
             if (!selected) return;
 
             // Keep vanilla rotation, ship tilt, camera shake and third-person zoom settings.
-            // Give the animated grip room in front of the eye without moving the weapon.
-            pos = player.GetEyePoint() - player.transform.forward * 0.16f;
+            // Follow the animated head. The hands share the player's skinned body mesh.
+            Vector3 eyeOffset = player.IsDrawingBow() ? Vector3.up * 0.2f :
+                player.m_eye.up * 0.15f + player.m_eye.forward * 0.071f;
+            pos = player.GetHeadPoint() + eyeOffset;
             if (clipped != ___m_camera)
             {
                 RestoreClip();
@@ -115,10 +117,12 @@ namespace ValheimQoL
             if (cachedVisual == visual && Time.unscaledTime < nextRefresh) return;
             Restore();
             cachedGear = player.GetComponent<VisEquipment>();
-            visual.GetComponentsInChildren<Renderer>(true, renderers);
+            // Only hide accessories on the local head socket. Never edit shared prefabs.
+            if (cachedGear && cachedGear.m_helmet)
+                cachedGear.m_helmet.GetComponentsInChildren<Renderer>(true, renderers);
             foreach (var renderer in renderers)
             {
-                if (!renderer || Held(cachedGear, renderer.transform)) continue;
+                if (!renderer) continue;
                 var mode = renderer.shadowCastingMode;
                 if (mode == ShadowCastingMode.ShadowsOnly) continue;
                 hidden.Add(new KeyValuePair<Renderer, ShadowCastingMode>(renderer, mode));
@@ -130,18 +134,11 @@ namespace ValheimQoL
         }
 
         // Player.FixedUpdate hides the entire LOD group within two meters,
-        // including both held items. First person already hides the body separately.
+        // including both held items. Keep the animated body and hands in the same LOD.
         [HarmonyPrefix, HarmonyPatch(typeof(Character), "SetVisible")]
         private static bool KeepHandsVisible(Character __instance, bool __0)
         {
             return __0 || !active || __instance != Player.m_localPlayer;
-        }
-
-        private static bool Held(VisEquipment gear, Transform item)
-        {
-            if (!gear) return false;
-            return (gear.m_leftHand && item.IsChildOf(gear.m_leftHand)) ||
-                (gear.m_rightHand && item.IsChildOf(gear.m_rightHand));
         }
 
         private static void Restore()

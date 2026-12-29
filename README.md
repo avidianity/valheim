@@ -23,8 +23,10 @@ is never saved. Keep `BuildCamera = true` to allow the shortcut.
 The build camera pauses first person and leaves the character in place.
 Unequip the tool or toggle again to return. Camera travel defaults to 10 m
 from the player. Normal placement distance, resources and ward checks remain
-in effect. First person uses the player's eye position and hides the local
-character during rendering, except for items attached to the hands.
+in effect. First person sits 16 cm behind the player's eye point and uses a fixed
+5 cm near clipping plane. It hides the local body while preserving the actual
+held item models and their attack animations. Returning to third person
+restores the game's normal clipping behavior.
 
 Edit the generated `[Camera]` settings in `BepInEx/config/avidianity.ValheimQoL.cfg`
 and restart. Each player can choose their own `BuildKey`, `FirstPersonKey`,

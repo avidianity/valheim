@@ -68,5 +68,13 @@ if ($filter.Count -ne 1) { throw 'Player.TakeInput signature changed' }
 $camera = $gameTypes.GetType('GameCamera').Methods | Where-Object Name -eq 'UpdateCamera'
 $calls = @($camera.Body.Instructions | Where-Object { $_.Operand.Name -eq 'GetCameraPosition' })
 if ($calls.Count -ne 1) { throw 'Review first-person toggle timing for this game build' }
+# The close-camera visibility guard depends on Player.FixedUpdate hiding the
+# local LOD group. Flag upstream changes to this call for visual regression testing.
+$fixed = $player.Methods | Where-Object Name -eq 'FixedUpdate'
+$hide = @($fixed.Body.Instructions | Where-Object {
+    $_.Operand.FullName -eq 'System.Void Character::SetVisible(System.Boolean)' -and
+        $_.Previous.OpCode.Name -eq 'ldc.i4.0'
+})
+if ($hide.Count -ne 1) { throw 'Review close-camera equipment visibility for this game build' }
 if (!$count) { throw 'No patches discovered' }
 "Verified $count Harmony targets and injected parameters."

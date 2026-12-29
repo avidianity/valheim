@@ -11,6 +11,9 @@ namespace ValheimQoL
         private static bool selected;
         private static Camera view;
         private static bool active;
+        private static Camera clipped;
+        private static float previousClip;
+        private const float Near = 0.05f;
         private static GameObject cachedVisual;
         private static VisEquipment cachedGear;
         private static float nextRefresh;
@@ -38,18 +41,37 @@ namespace ValheimQoL
             if (!selected) return;
 
             // Keep vanilla rotation, ship tilt, camera shake and third-person zoom settings.
-            pos = player.GetEyePoint();
+            // Give the animated grip room in front of the eye without moving the weapon.
+            pos = player.GetEyePoint() - player.transform.forward * 0.16f;
+            if (clipped != ___m_camera)
+            {
+                RestoreClip();
+                clipped = ___m_camera;
+                previousClip = clipped.nearClipPlane;
+                clipped.nearClipPlane = Near;
+            }
             view = ___m_camera;
         }
 
-        // Apply visibility once per outfit, before rendering. Leave projection and
-        // clipping to Valheim so every render pass sees the same camera settings.
+        // Keep a single projection throughout first person, including reflection passes.
+        [HarmonyPrefix, HarmonyPatch(typeof(GameCamera), "UpdateNearClipping")]
+        private static bool AllowVanillaClip(Camera ___m_camera)
+        {
+            return !clipped || clipped != ___m_camera;
+        }
+
+        private static void RestoreClip()
+        {
+            if (clipped) clipped.nearClipPlane = previousClip;
+            clipped = null;
+        }
+
         [HarmonyPostfix, HarmonyPatch(typeof(GameCamera), "LateUpdate")]
         private static void FinishFrame()
         {
             if (!view || !Player.m_localPlayer || BuildCamera.Active)
             {
-                if (active) Leave();
+                if (active || clipped) Leave();
                 return;
             }
             var player = Player.m_localPlayer;
@@ -70,6 +92,7 @@ namespace ValheimQoL
 
         private static void Leave()
         {
+            RestoreClip();
             Restore();
             if (active) Plugin.Log.LogInfo("First person exited");
             CameraStats.Reset();
@@ -104,6 +127,14 @@ namespace ValheimQoL
             renderers.Clear();
             cachedVisual = visual;
             nextRefresh = Time.unscaledTime + 1f;
+        }
+
+        // Player.FixedUpdate hides the entire LOD group within two meters,
+        // including both held items. First person already hides the body separately.
+        [HarmonyPrefix, HarmonyPatch(typeof(Character), "SetVisible")]
+        private static bool KeepHandsVisible(Character __instance, bool __0)
+        {
+            return __0 || !active || __instance != Player.m_localPlayer;
         }
 
         private static bool Held(VisEquipment gear, Transform item)

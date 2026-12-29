@@ -8,9 +8,9 @@ namespace ValheimQoL
     [BepInIncompatibility("shudnal.ExtraSlots")]
     public sealed class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.3.9";
+        internal const string Version = "0.4.0";
         private const string Id = "avidianity.ValheimQoL";
-        internal static bool EnabledSlots, PlantingEnabled, SharedMap, ChestBuilding;
+        internal static bool EnabledSlots, PlantingEnabled, SharedMap, ChestBuilding, ChestCrafting;
         internal static bool BuildToggleAllowed, FirstPersonEnabled;
         internal static KeyCode BuildKey, FirstPersonKey;
         internal static float BuildRadius;
@@ -42,6 +42,8 @@ namespace ValheimQoL
                 "Log first-person timing summaries every 10 seconds.").Value;
             SharedMap = Config.Bind("Map", "SharedMap", true,
                 "Share exploration and new manual pins in compatible multiplayer worlds. Prefix private pins with !.").Value;
+            ChestCrafting = Config.Bind("Crafting", "UseStationChests", true,
+                "Craft and upgrade at stations using accessible nearby storage.").Value;
             ChestBuilding = Config.Bind("Building", "UseWorkbenchChests", true,
                 "Use accessible storage chests within the workbench radius for hammer construction.").Value;
             EnabledSlots = Config.Bind("Inventory", "DedicatedSlots", true,
@@ -68,7 +70,7 @@ namespace ValheimQoL
             Diagnostics.Event(DiagEvent.Startup, Diagnostics.Features);
             Log.LogInfo("Ready " + Version + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
                 " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
-                " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap + " chestBuilding=" + ChestBuilding);
+                " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap + " chestBuilding=" + ChestBuilding + " chestCrafting=" + ChestCrafting);
         }
 
         internal static void MarkDirty() { dirty = true; }

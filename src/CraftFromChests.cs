@@ -1,0 +1,277 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection.Emit;
+using HarmonyLib;
+using UnityEngine;
+
+namespace ValheimQoL
+{
+    // The menu reads a short-lived index. A craft always starts from a new
+    // scan, then rechecks only the chests it will actually charge.
+    internal sealed class CraftStock
+    {
+        // Avoid boxing composite keys on the game's Mono runtime.
+        private struct Key : IEquatable<Key>
+        {
+            private readonly string name;
+            private readonly int quality;
+            internal Key(string name, int quality) { this.name = name; this.quality = quality; }
+            public bool Equals(Key other) { return quality == other.quality && name == other.name; }
+            public override int GetHashCode() { return name.GetHashCode() ^ quality; }
+        }
+
+        private struct Amount
+        {
+            internal int Count;
+            internal ItemDrop.ItemData Example;
+        }
+
+        private readonly Dictionary<Key, Amount> amounts =
+            new Dictionary<Key, Amount>();
+
+        internal void Clear() { amounts.Clear(); }
+
+        internal void Add(Inventory inventory)
+        {
+            foreach (var item in inventory.GetAllItems())
+            {
+                if (item.m_quality < 0 || item.m_worldLevel < Game.m_worldLevel || item.m_stack <= 0) continue;
+                Include(item, item.m_quality);
+                Include(item, -1);
+            }
+        }
+
+        private void Include(ItemDrop.ItemData item, int quality)
+        {
+            var key = new Key(item.m_shared.m_name, quality);
+            Amount value;
+            amounts.TryGetValue(key, out value);
+            value.Count += item.m_stack;
+            if (value.Example == null) value.Example = item;
+            amounts[key] = value;
+        }
+
+        private Amount Find(string name, int quality)
+        {
+            Amount value;
+            amounts.TryGetValue(new Key(name, quality), out value);
+            return value;
+        }
+
+        internal int Count(string name, int quality) { return Find(name, quality).Count; }
+        internal ItemDrop.ItemData Example(string name, int quality) { return Find(name, quality).Example; }
+    }
+
+    [HarmonyPatch]
+    internal static class CraftFromChests
+    {
+        private static readonly CraftStock stock = new CraftStock();
+        private static CraftingStation cached;
+        private static float expires;
+        private static BuildPayment active;
+
+        [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "OnDestroy")]
+        private static void Close()
+        {
+            cached = null;
+            Invalidate();
+        }
+
+        internal static void Invalidate()
+        {
+            expires = 0;
+            stock.Clear();
+        }
+
+        private static CraftingStation Station(Player player)
+        {
+            if (!Plugin.ChestCrafting || !player || player != Player.m_localPlayer) return null;
+            var station = player.GetCurrentCraftingStation();
+            return station && station.InUseDistance(player) && FeatureHandshake.CompatibleWorld ? station : null;
+        }
+
+        private static List<Container> Scan(Player player, CraftingStation station, bool paying)
+        {
+            Invalidate();
+            var chests = BuildChests.Nearby(player, paying, station);
+            foreach (var chest in chests) stock.Add(chest.GetInventory());
+            cached = station;
+            expires = Time.unscaledTime + 0.25f;
+            return chests;
+        }
+
+        private static bool Preview(Inventory bag)
+        {
+            var player = Player.m_localPlayer;
+            var station = Station(player);
+            if (!station || player.GetInventory() != bag) return false;
+            if (cached != station || Time.unscaledTime >= expires) Scan(player, station, false);
+            return true;
+        }
+
+        private static int Count(Inventory bag, string name, int quality, bool world)
+        {
+            int carried = bag.CountItems(name, quality, world);
+            return world && name != null && Preview(bag) ? carried + stock.Count(name, quality) : carried;
+        }
+
+        // Vanilla uses this item's quality to calculate the output for
+        // alternative-ingredient recipes. Never add chest stacks to the bag.
+        private static ItemDrop.ItemData Ingredient(Inventory bag, string name, int quality, bool prefab)
+        {
+            var item = bag.GetItem(name, quality, prefab);
+            return item == null && name != null && !prefab && Preview(bag) ? stock.Example(name, quality) : item;
+        }
+
+        private static BuildPayment Costs(Player player, Recipe recipe, bool upgrader, int level, int batches)
+        {
+            var plan = new BuildPayment { Requirements = recipe.m_resources };
+            if (recipe.m_requireOnlyOneIngredient)
+            {
+                int amount, extra;
+                var item = player.GetFirstRequiredItem(player.GetInventory(), recipe, level, out amount, out extra, batches);
+                if (item == null || amount <= 0) return null;
+                plan.Quality = item.m_quality;
+                plan.Require(item.m_shared.m_name, amount);
+                return plan;
+            }
+            foreach (var resource in recipe.m_resources)
+            {
+                if (!resource.m_resItem || resource.m_upgraderResource != upgrader) continue;
+                plan.Require(resource.m_resItem.m_itemData.m_shared.m_name, checked(resource.GetAmount(level) * batches));
+            }
+            return plan;
+        }
+
+        private struct State
+        {
+            internal BuildPayment Previous;
+            internal long Start;
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(InventoryGui), "DoCrafting")]
+        private static bool Begin(Player __0, Recipe ___m_craftRecipe, ItemDrop.ItemData ___m_craftUpgradeItem,
+            bool ___m_multiCrafting, int ___m_multiCraftAmount, out State __state)
+        {
+            __state = new State { Previous = active };
+            active = null;
+            var station = Station(__0);
+            if (!station || !___m_craftRecipe || __0.NoCostCheat() || ZoneSystem.instance.GetGlobalKey(GlobalKeys.NoCraftCost))
+                return true;
+            __state.Start = Diagnostics.StartTimer();
+            int level = ___m_craftUpgradeItem == null ? 1 : ___m_craftUpgradeItem.m_quality + 1;
+            int batches = ___m_multiCrafting ? ___m_multiCraftAmount : 1;
+            if (batches < 1) return false;
+            var chests = Scan(__0, station, true);
+            var plan = Costs(__0, ___m_craftRecipe, station.m_upgrader, level, batches);
+            return PrepareCraft(__0, station, chests, plan);
+        }
+
+        private static bool PrepareCraft(Player player, CraftingStation station, List<Container> chests, BuildPayment plan)
+        {
+            if (plan == null) return Missing(player);
+            var bag = player.GetInventory();
+            var sources = new List<Inventory>();
+            if (plan.Plan(bag, sources)) return true;
+            foreach (var chest in chests) sources.Add(chest.GetInventory());
+            if (!plan.Plan(bag, sources)) return Missing(player);
+            if (!BuildFromChests.PrepareSources(chests, player, plan, sources, station))
+            {
+                Diagnostics.Count(DiagEvent.CraftWaiting);
+                player.Message(MessageHud.MessageType.TopLeft, "Waiting for chest access. Try crafting again.");
+                return false;
+            }
+            if (!plan.Plan(bag, sources)) return Missing(player);
+            active = plan;
+            return true;
+        }
+
+        private static bool Missing(Player player)
+        {
+            Diagnostics.Count(DiagEvent.CraftMissing);
+            player.Message(MessageHud.MessageType.TopLeft, "$msg_missingrequirement");
+            return false;
+        }
+
+        [HarmonyFinalizer, HarmonyPatch(typeof(InventoryGui), "DoCrafting")]
+        private static void End(State __state, Exception __exception)
+        {
+            if (active != null) BuildChests.EndIntent();
+            active = __state.Previous;
+            if (__exception != null) Diagnostics.Event(DiagEvent.CraftFailure);
+            Diagnostics.Elapsed(DiagEvent.CraftTiming, __state.Start);
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Inventory), "ItemCheated", typeof(Piece.Requirement[]), typeof(int), typeof(bool))]
+        private static void Provenance(Inventory __instance, Piece.Requirement[] __0, ref bool __result)
+        {
+            if (!__result && active != null && active.Requirements == __0 && __instance == Player.m_localPlayer.GetInventory())
+                __result = active.HasCheatedMaterials();
+        }
+
+        private static void Commit()
+        {
+            if (active == null) return;
+            var draws = active.Finish(true);
+            if (draws == null) return;
+            BuildFromChests.Debit(draws);
+            Diagnostics.Count(DiagEvent.CraftPaid);
+        }
+
+        // Replace exactly the two vanilla payment sites. An interrupted
+        // craft or a failed inventory insertion never reaches either one.
+        private static void Consume(Player player, Piece.Requirement[] costs, int level, int quality, int batches)
+        {
+            player.ConsumeResources(costs, level, quality, batches);
+            Commit();
+        }
+
+        private static void ConsumeOne(Inventory bag, string name, int count, int quality, bool world)
+        {
+            bag.RemoveItem(name, count, quality, world);
+            Commit();
+        }
+
+        private static void Replace(List<CodeInstruction> code, Type type, string method, Type[] args, string wrapper)
+        {
+            var original = AccessTools.Method(type, method, args);
+            var sites = code.FindAll(c => c.Calls(original));
+            if (sites.Count != 1) throw new InvalidOperationException("Review crafting call to " + method);
+            sites[0].opcode = OpCodes.Call;
+            sites[0].operand = AccessTools.Method(typeof(CraftFromChests), wrapper);
+        }
+
+        [HarmonyTranspiler, HarmonyPatch(typeof(InventoryGui), "DoCrafting")]
+        private static IEnumerable<CodeInstruction> Payment(IEnumerable<CodeInstruction> instructions)
+        {
+            var code = new List<CodeInstruction>(instructions);
+            Replace(code, typeof(Player), "ConsumeResources", null, "Consume");
+            Replace(code, typeof(Inventory), "RemoveItem", new[] { typeof(string), typeof(int), typeof(int), typeof(bool) }, "ConsumeOne");
+            return code;
+        }
+
+        // Limit these substitutions to vanilla crafting calls. Other users of
+        // Inventory.CountItems such as trading, building and quests stay local.
+        [HarmonyTranspiler, HarmonyPatch(typeof(Player), "HaveRequirementItems")]
+        private static IEnumerable<CodeInstruction> Counts(IEnumerable<CodeInstruction> instructions)
+        {
+            var code = new List<CodeInstruction>(instructions);
+            Replace(code, typeof(Inventory), "CountItems", null, "Count");
+            return code;
+        }
+
+        [HarmonyTranspiler, HarmonyPatch(typeof(InventoryGui), "SetupRequirement")]
+        private static IEnumerable<CodeInstruction> Display(IEnumerable<CodeInstruction> instructions)
+        {
+            return Counts(instructions);
+        }
+
+        [HarmonyTranspiler, HarmonyPatch(typeof(Player), "GetFirstRequiredItem")]
+        private static IEnumerable<CodeInstruction> Choice(IEnumerable<CodeInstruction> instructions)
+        {
+            var code = new List<CodeInstruction>(Counts(instructions));
+            Replace(code, typeof(Inventory), "GetItem", new[] { typeof(string), typeof(int), typeof(bool) }, "Ingredient");
+            return code;
+        }
+    }
+}

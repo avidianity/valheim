@@ -49,9 +49,7 @@ namespace ValheimQoL
                 int days = Setting(config, "RetentionDays", 14, 1, 365);
                 int mb = Setting(config, "MaxStorageMB", 100, 1, 2048);
                 if (!Enabled) return;
-                Features = (Plugin.EnabledSlots ? 1 : 0) | (Plugin.PlantingEnabled ? 2 : 0) |
-                    (Plugin.SharedMap ? 4 : 0) | (Plugin.ChestBuilding ? 8 : 0) |
-                    (Plugin.FirstPersonEnabled ? 16 : 0) | (Plugin.BuildToggleAllowed ? 32 : 0);
+                Features = FeatureFlags();
                 local = UnityEngine.Application.isBatchMode ? 0 : -1;
                 store = new DiagnosticStore(Path.Combine(Paths.BepInExRootPath, "logs", "ValheimQoL"), days, mb);
             }
@@ -60,6 +58,14 @@ namespace ValheimQoL
                 level = Detail.Off;
                 Plugin.Log.LogWarning("Structured diagnostics unavailable.");
             }
+        }
+
+        private static int FeatureFlags()
+        {
+            return (Plugin.EnabledSlots ? 1 : 0) | (Plugin.PlantingEnabled ? 2 : 0) |
+                (Plugin.SharedMap ? 4 : 0) | (Plugin.ChestBuilding ? 8 : 0) |
+                (Plugin.FirstPersonEnabled ? 16 : 0) | (Plugin.BuildToggleAllowed ? 32 : 0) |
+                (Plugin.ChestCrafting ? 64 : 0);
         }
 
         internal static bool Allows(DiagEvent code)

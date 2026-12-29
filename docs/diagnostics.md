@@ -22,7 +22,7 @@ These options are independent of the gameplay compatibility settings.
 
 Level Off disables structured logging. Normal BepInEx and game messages have
 separate controls. A successful matching feature handshake and server offer
-are required for uploads. With all four shared features disabled there is no
+are required for uploads. With all five shared features disabled there is no
 handshake. The client never backfills local history. No chat, player names,
 Steam IDs, map coordinates, labels, raw packets, paths or exception text are
 fields in this diagnostic protocol. Regular game logs and save data can contain
@@ -51,7 +51,7 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 
 | Event | Values in order |
 | --- | --- |
-| Startup | Feature bits added together for slots 1, planting 2, map 4, chest building 8, first person 16 and build camera 32 |
+| Startup | Feature bits added together for slots 1, planting 2, map 4, chest building 8, first person 16, build camera 32 and chest crafting 64 |
 | SessionStart, SessionEnd | Role (solo 0, host 1, client 2), feature bits |
 | SessionHealth | Managed heap MiB, cumulative generation-zero collections |
 | PeerJoined, PeerLeft | Connection number |
@@ -71,6 +71,10 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 | CameraClip | Near plane in millimetres, changes, hidden renderer count (Debug) |
 | PlantRecipes | Registered recipes |
 | BuildFailure, ChestMismatch | Failure stage (planning 1, placement 2) or requested and observed debit |
+| CraftPaid, CraftMissing, CraftWaiting | Crafts charged to storage, attempts missing materials, attempts waiting for ownership |
+| CraftFailure, CraftTiming | Exceptions during crafting and duration of station completion attempts |
+| RepairAll | Items repaired, worn items considered |
+| RepairFailure | Button setup or display 1, repair action 2 |
 | MapOpened, MapBackup | Pixels |
 | MapConnected | Subscriber count on host, zero on client |
 | MapStopped, MapJournalFailed | Open/load 1 or tick/save 2 respectively |

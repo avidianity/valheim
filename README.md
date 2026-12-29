@@ -8,7 +8,7 @@ is `artifacts\ValheimQoL.dll`.
 
 ## Shared map
 
-Install 0.3.9 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.4.0 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -54,6 +54,34 @@ a late join, server restart and world switching before live deployment.
 [ServerSideMap](https://github.com/Mydayyy/Valheim-ServerSideMap) informed
 the chunked map transfer and server-managed pins.
 
+## Repair all
+
+At a station that supports repairs, the original hammer repairs one item.
+Click the second hammer directly below it to repair every eligible item you
+carry, including equipped gear. The new button follows the original button's
+enabled state. It uses the station's level and repair rules, awards the normal
+crafting skill per item and shows one total. It never repairs chest contents.
+
+## Crafting from nearby storage
+
+Set `[Crafting] UseStationChests = true` (default) on all peers. Open a
+workbench, forge, cauldron or another station with the normal crafting menu.
+Recipes and upgrades can draw from public player-built storage within 20 metres
+of that station, or its build radius if larger. Distance is horizontal.
+No separate workbench is needed. Open, private and ward-restricted storage
+is excluded. Stay within interaction distance while crafting.
+
+The menu refreshes chest counts every quarter second. At completion the mod
+checks the materials again and charges chests only for the shortfall after
+carried materials. Alternative ingredients follow the game's recipe order
+and quality selection. If another player owns a needed chest, wait for
+access and retry. Station level, discovery, output space and normal upgrade
+rules still apply. Hand crafting, feeding machines and planting stay unchanged.
+
+Before deploying, try a batch and an upgrade on a test server. Split the
+ingredients between two chests and a backpack. Check the exact totals after
+success, cancellation, losing access and two players using the last stack.
+
 ## Building from workbench chests
 
 Set `[Building] UseWorkbenchChests = true` (default) on the server and both
@@ -61,7 +89,7 @@ clients. The hammer uses your backpack first. It can take the remainder
 from public player-built chests when you and the chest are inside the same
 workbench's build radius. Overlapping workbenches count. The camera position
 doesn't affect range. Wards still apply. Open chests, personal chests, carts,
-boats and graves are excluded. Crafting and planting are unchanged.
+boats and graves are excluded. Station crafting has its own setting.
 
 The preview refreshes every 0.3 seconds. Placement rechecks inventory and access.
 If a chest is still syncing after someone closes it, the hammer skips it until
@@ -69,7 +97,7 @@ Valheim refreshes its contents. This usually takes about a second. Retry the
 placement if the other chests didn't contain enough materials.
 If another client owns a needed chest, wait for access and click again.
 If two builders need the same chests, the lower network peer ID gets priority
-for up to 1.5 seconds. This rule only affects build requests. A rejected
+for up to 1.5 seconds. This rule covers building and crafting requests. A rejected
 placement spends nothing. Test simultaneous builds and ownership
 transfer with two clients before deploying to a valued world.
 
@@ -172,7 +200,7 @@ was a design reference and is incompatible with this plugin.
 Back up the world and characters. Use a disposable world and fresh characters
 on a test server. Copy the DLL into BepInEx/plugins on each stopped instance.
 Servers running shared features require the same plugin version and matching
-dedicated slot, planting, workbench chest and shared map settings on clients.
+dedicated slot, planting, workbench chest, station chest and shared map settings on clients.
 AutoModSync 2.6.1 updated an older DLL and installed a missing DLL on a
 previously trusted Windows client during local dedicated-server tests.
 Verify the first connection's trust code against the server log. After a
@@ -199,7 +227,8 @@ backup is loaded automatically. Rollback discards progress since the checkpoint.
    patch signatures, `tests/inventory.ps1` for inventory tests, `tests/map.ps1`
    for persistence and retries, `tests/imports.ps1` for legacy cartography,
    `tests/contention.ps1` for simultaneous chest
-   requests and mixed stacks, `tests/planting.ps1` for recipe cleanup, and
+   requests and mixed stacks, `tests/crafting.ps1` for station payments,
+   `tests/repair.ps1` for durability and skill awards, `tests/planting.ps1` for recipe cleanup, and
    `tests/controller.ps1` for navigation.
    Use `tests/check.ps1 -DedicatedDir <server directory>` for server signatures.
    These checks cannot verify actual Harmony execution, rendering or networking.
@@ -223,8 +252,8 @@ backup is loaded automatically. Rollback discards progress since the checkpoint.
 7. Test removal on a copy. Recover all graves first. Set `DedicatedSlots = false`
    in `BepInEx/config/avidianity.ValheimQoL.cfg` on the server and clients.
    Restart with the plugin still installed, empty the extra cells, save,
-   reconnect and check counts before removing the DLL. If planting, chest building and map
-   sharing are also off, use a closed solo world for this step. With all four
+   reconnect and check counts before removing the DLL. If planting, both chest features and map
+   sharing are also off, use a closed solo world for this step. With all five
    features disabled the server does not perform a compatibility handshake.
 
 Leave one ordinary backpack cell free before upgrading an item in a dedicated

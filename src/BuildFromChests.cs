@@ -180,7 +180,8 @@ namespace ValheimQoL
             return true;
         }
 
-        private static bool PrepareSources(List<Container> chests, Player player, BuildPayment payment, List<Inventory> sources)
+        internal static bool PrepareSources(List<Container> chests, Player player, BuildPayment payment, List<Inventory> sources,
+            CraftingStation station = null)
         {
             bool ready = true;
             BuildChests.RegisterIntent(chests, payment);
@@ -188,7 +189,7 @@ namespace ValheimQoL
             foreach (Container chest in chests)
             {
                 if (!payment.Uses(chest.GetInventory())) continue;
-                if (BuildChests.PrepareChest(chest, player)) sources.Add(chest.GetInventory());
+                if (BuildChests.PrepareChest(chest, player, station)) sources.Add(chest.GetInventory());
                 else ready = false;
             }
             return ready;
@@ -212,10 +213,16 @@ namespace ValheimQoL
                 if (!__result) Diagnostics.Count(DiagEvent.BuildBlocked);
                 return;
             }
+            Debit(charges);
+            Diagnostics.Count(DiagEvent.BuildPlaced);
+        }
+
+        internal static void Debit(List<BuildPayment.Draw> charges)
+        {
             foreach (var draw in charges)
             {
                 int before = Measure(draw);
-                draw.Source.RemoveItem(draw.Name, draw.Amount, -1, true);
+                draw.Source.RemoveItem(draw.Name, draw.Amount, draw.Quality, true);
                 Diagnostics.Count(DiagEvent.ChestDebit);
                 if (before < 0) continue;
                 int after = Measure(draw);
@@ -223,7 +230,7 @@ namespace ValheimQoL
                     Diagnostics.Event(DiagEvent.ChestMismatch, draw.Amount, before - after);
             }
             nextCount = 0;
-            Diagnostics.Count(DiagEvent.BuildPlaced);
+            CraftFromChests.Invalidate();
         }
 
         // RemoveItem returns void. Mirror its stack filter without invoking
@@ -235,7 +242,8 @@ namespace ValheimQoL
             {
                 int total = 0;
                 foreach (var item in draw.Source.GetAllItems())
-                    if (item.m_shared.m_name == draw.Name && item.m_worldLevel >= Game.m_worldLevel)
+                    if (item.m_shared.m_name == draw.Name && (draw.Quality < 0 || item.m_quality == draw.Quality) &&
+                        item.m_worldLevel >= Game.m_worldLevel)
                         total = checked(total + item.m_stack);
                 return total;
             }

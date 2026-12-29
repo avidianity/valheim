@@ -20,7 +20,8 @@ namespace ValheimQoL
         PinImport, PinAttempt, PinRetry, PinApplied, PinConflict, PinRejected, PinDuplicate,
         PinCancelled, PinPrivate, PinRestored, PinAckTiming, MapBacklog, MapTiming, MapSaveTiming,
         SlotTiming, GraveTiming, ChestScanTiming, BuildTiming, PlantTiming, CameraTiming,
-        SessionHealth, DiagnosticsDropped
+        SessionHealth, CraftPaid, CraftMissing, CraftWaiting, CraftFailure, CraftTiming,
+        RepairAll, RepairFailure, DiagnosticsDropped
     }
 
     internal struct DiagRecord
@@ -50,6 +51,8 @@ namespace ValheimQoL
                 case DiagEvent.InventoryIntegrity:
                 case DiagEvent.SlotRejected:
                 case DiagEvent.ChestMismatch:
+                case DiagEvent.RepairFailure:
+                case DiagEvent.CraftFailure:
                 case DiagEvent.BuildFailure:
                 case DiagEvent.MapStopped:
                 case DiagEvent.MapSaveFailed:

@@ -12,6 +12,7 @@ namespace ValheimQoL
             internal Inventory Source;
             internal string Name;
             internal int Amount;
+            internal int Quality;
 
             // Inventory.RemoveItem(name, amount, -1, true) walks the backing
             // list in order and stops as soon as the requested amount is met.
@@ -21,7 +22,7 @@ namespace ValheimQoL
                 foreach (var item in Source.GetAllItems())
                 {
                     if (item.m_shared.m_name != Name || item.m_worldLevel < Game.m_worldLevel ||
-                        item.m_stack <= 0) continue;
+                        (Quality >= 0 && item.m_quality != Quality) || item.m_stack <= 0) continue;
                     if (item.m_cheated) return true;
                     remaining -= item.m_stack;
                     if (remaining <= 0) break;
@@ -34,6 +35,8 @@ namespace ValheimQoL
         private readonly List<Draw> draws = new List<Draw>();
         private bool ready;
         internal Piece.Requirement[] Requirements;
+        // Alternative recipes consume a single selected quality. Ordinary costs use any quality.
+        internal int Quality = -1;
 
         internal void Require(string name, int count)
         {
@@ -49,7 +52,7 @@ namespace ValheimQoL
             draws.Clear();
             foreach (var cost in costs)
             {
-                int missing = cost.Value - bag.CountItems(cost.Key, -1, true);
+                int missing = cost.Value - bag.CountItems(cost.Key, Quality, true);
                 if (missing > 0 && !Allocate(sources, cost.Key, missing)) return false;
             }
             ready = true;
@@ -60,9 +63,9 @@ namespace ValheimQoL
         {
             foreach (Inventory source in sources)
             {
-                int amount = Math.Min(missing, source.CountItems(name, -1, true));
+                int amount = Math.Min(missing, source.CountItems(name, Quality, true));
                 if (amount == 0) continue;
-                draws.Add(new Draw { Source = source, Name = name, Amount = amount });
+                draws.Add(new Draw { Source = source, Name = name, Amount = amount, Quality = Quality });
                 missing -= amount;
                 if (missing == 0) return true;
             }

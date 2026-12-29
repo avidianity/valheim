@@ -30,6 +30,36 @@ foreach ($method in $plugin.Types.Methods) {
         if ($transpiler) {
             $il = $target.Body.Instructions
             switch ($name) {
+                { $_ -in 'HaveRequirementItems','SetupRequirement','GetFirstRequiredItem' } {
+                    $counts = @($il | Where-Object {
+                        $_.Operand.FullName -eq 'System.Int32 Inventory::CountItems(System.String,System.Int32,System.Boolean)'
+                    })
+                    if ($counts.Count -ne 1 -or $counts[0].Previous.OpCode.Name -ne 'ldc.i4.1') {
+                        throw "Review station material count in $name"
+                    }
+                    if ($name -eq 'GetFirstRequiredItem') {
+                        $choice = @($il | Where-Object {
+                            $_.Operand.FullName -eq 'ItemDrop/ItemData Inventory::GetItem(System.String,System.Int32,System.Boolean)'
+                        })
+                        if ($choice.Count -ne 1 -or $choice[0].Offset -le $counts[0].Offset) {
+                            throw 'Review alternative ingredient selection'
+                        }
+                    }
+                }
+                'DoCrafting' {
+                    $single = @($il | Where-Object {
+                        $_.Operand.FullName -eq 'System.Void Inventory::RemoveItem(System.String,System.Int32,System.Int32,System.Boolean)'
+                    })
+                    $normal = @($il | Where-Object {
+                        $_.Operand.FullName -eq 'System.Void Player::ConsumeResources(Piece/Requirement[],System.Int32,System.Int32,System.Int32)'
+                    })
+                    $added = @($il | Where-Object { $_.Operand.Name -eq 'AddItem' })[-1]
+                    if (!$added -or $single.Count -ne 1 -or $normal.Count -ne 1 -or
+                        $single[0].Offset -le $added.Offset -or $normal[0].Offset -le $added.Offset -or
+                        $single[0].Next.Operand.Offset -ne $normal[0].Next.Offset) {
+                        throw 'Review successful crafting payment paths'
+                    }
+                }
                 'TryPlacePiece' {
                     $arms = @($il | Where-Object { $_.OpCode.Name -eq 'switch' })
                     if ($arms.Count -ne 1 -or $arms[0].Next.OpCode.Name -ne 'br' -or
@@ -101,6 +131,24 @@ foreach ($method in $plugin.Types.Methods) {
 }
 foreach ($id in $states.Keys) {
     if ($states[$id].writer -ne $states[$id].reader) { throw "Unpaired Harmony state for $id" }
+}
+# Repair All uses the native eligibility predicate and panel refresh methods.
+$gui = $gameTypes.GetType('InventoryGui')
+foreach ($signature in 'System.Boolean InventoryGui::CanRepair(ItemDrop/ItemData)',
+    'System.Void InventoryGui::UpdateRepair()', 'System.Void InventoryGui::UpdateCraftingPanel(System.Boolean)') {
+    $matchesFound = @($gui.Methods | Where-Object { !$_.IsStatic -and $_.FullName -eq $signature })
+    if ($matchesFound.Count -ne 1) {throw "Repair binding changed: $signature"}
+}
+$repair = ($gui.Methods | Where-Object Name -eq 'RepairOneItem').Body.Instructions
+$awards = @($repair | Where-Object { $_.Operand.Name -eq 'RaiseSkill' })
+$skill = $gameTypes.GetType('Skills').NestedTypes | Where-Object Name -eq 'SkillType'
+$craftingId = ($skill.Fields | Where-Object Name -eq 'Crafting').Constant
+$index = $repair.IndexOf($awards[0])
+if ($awards.Count -ne 1 -or $index -lt 8 -or $repair[$index-1].OpCode.Name -ne 'sub' -or
+    $repair[$index-2].OpCode.Name -ne 'div' -or $repair[$index-3].Operand.Name -ne 'GetMaxDurability' -or
+    $repair[$index-5].Operand.Name -ne 'm_durability' -or $repair[$index-7].Operand -ne 1 -or
+    $repair[$index-8].Operand -ne $craftingId) {
+    throw 'Review crafting skill awarded by vanilla repair'
 }
 # The plugin binds the private input filter once and processes the toggle in GetCameraPosition.
 $player = $gameTypes.GetType('Player')

@@ -8,6 +8,7 @@ namespace ValheimQoL
     [HarmonyPatch]
     internal static class BuildChests
     {
+        private const string CraftRequest = "ValheimQoL.RequestCraftChest";
         private const string Request = "ValheimQoL.RequestBuildChest";
         private static readonly HashSet<string> ChestPrefabs = new HashSet<string>
         {
@@ -33,11 +34,18 @@ namespace ValheimQoL
         private static void Register(Container __instance, ZNetView ___m_nview, Piece ___m_piece)
         {
             // The creator is assigned after Awake when a new piece is built.
-            if (!Plugin.ChestBuilding || !___m_nview || !___m_nview.IsValid() || !___m_piece ||
+            if (!Plugin.ChestBuilding && !Plugin.ChestCrafting) return;
+            if (!___m_nview || !___m_nview.IsValid() || !___m_piece ||
                 !ChestPrefabs.Contains(Utils.GetPrefabName(__instance.gameObject)) ||
                 __instance.m_privacy != Container.PrivacySetting.Public || Storage.ContainsKey(___m_nview)) return;
-            Storage.Add(___m_nview, __instance);
-            ___m_nview.Register(Request, sender => Grant(__instance, ___m_nview, sender));
+            RegisterStorage(___m_nview, __instance);
+        }
+
+        private static void RegisterStorage(ZNetView view, Container chest)
+        {
+            Storage.Add(view, chest);
+            if (Plugin.ChestBuilding) view.Register(Request, sender => Grant(chest, view, sender, false));
+            if (Plugin.ChestCrafting) view.Register(CraftRequest, sender => Grant(chest, view, sender, true));
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(ZNetView), "OnDestroy")]
@@ -46,22 +54,16 @@ namespace ValheimQoL
             Storage.Remove(__instance);
         }
 
-        private struct WorkbenchRange
+        private struct StationRange
         {
             internal Vector3 Center;
             internal float Radius;
         }
 
-        private static bool Allowed
+        private static List<StationRange> Ranges(Player player)
         {
-            get { return Plugin.ChestBuilding && FeatureHandshake.CompatibleWorld; }
-        }
-
-        private static List<WorkbenchRange> Ranges(Player player)
-        {
-            var ranges = new List<WorkbenchRange>();
-            if (!Allowed || !player || player.IsDead() || player.IsTeleporting() || player.GetPlayerID() == 0)
-                return ranges;
+            var ranges = new List<StationRange>();
+            if (!Plugin.ChestBuilding || !CanAccess(player)) return ranges;
             // Peers may enumerate overlapping workbenches in different orders.
             Vector3 position = player.transform.position;
             foreach (CraftingStation station in Stations)
@@ -70,12 +72,42 @@ namespace ValheimQoL
                 float radius = station.GetStationBuildRange();
                 Vector3 center = station.transform.position;
                 if (Utils.DistanceXZ(position, center) < radius)
-                    ranges.Add(new WorkbenchRange { Center = center, Radius = radius });
+                    ranges.Add(new StationRange { Center = center, Radius = radius });
             }
             return ranges;
         }
 
-        private static bool Covered(List<WorkbenchRange> ranges, Vector3 position)
+        private static bool CanAccess(Player player)
+        {
+            return FeatureHandshake.CompatibleWorld && player && !player.IsDead() && !player.IsTeleporting() && player.GetPlayerID() != 0;
+        }
+
+        private static List<StationRange> CraftRanges(Player player, CraftingStation current)
+        {
+            var ranges = new List<StationRange>();
+            if (!Plugin.ChestCrafting || !CanAccess(player)) return ranges;
+            if (player == Player.m_localPlayer)
+            {
+                if (current && current == player.GetCurrentCraftingStation()) AddStation(player, current, ranges);
+            }
+            else
+            {
+                // Remote players do not replicate the selected menu. Require
+                // interaction distance to a real station on the owner's peer.
+                foreach (var station in Stations) AddStation(player, station, ranges);
+            }
+            return ranges;
+        }
+
+        private static void AddStation(Player player, CraftingStation station, List<StationRange> ranges)
+        {
+            if (!station || !station.InUseDistance(player)) return;
+            ranges.Add(new StationRange {
+                Center = station.transform.position, Radius = Mathf.Max(20f, station.GetStationBuildRange())
+            });
+        }
+
+        private static bool Covered(List<StationRange> ranges, Vector3 position)
         {
             foreach (var range in ranges)
                 if (Utils.DistanceXZ(position, range.Center) < range.Radius) return true;
@@ -105,26 +137,26 @@ namespace ValheimQoL
                 chest.m_privacy == Container.PrivacySetting.Public && chest.GetInventory() != null;
         }
 
-        private static bool Eligible(Container chest, ZNetView view, Player player, List<WorkbenchRange> ranges)
+        private static bool Eligible(Container chest, ZNetView view, Player player, List<StationRange> ranges)
         {
             if (!chest || !Covered(ranges, chest.transform.position) || !Available(chest, view)) return false;
             Piece piece = chest.GetComponent<Piece>();
             return piece && piece.IsPlacedByPlayer() && WardAccess(player, chest.transform.position);
         }
 
-        internal static List<Container> Nearby(Player player, bool forPlacement)
+        internal static List<Container> Nearby(Player player, bool forPlacement, CraftingStation station = null)
         {
             long start = Diagnostics.StartTimer();
             Cached.Clear();
             Remote.Clear();
-            var ranges = Ranges(player);
+            var ranges = ReferenceEquals(station, null) ? Ranges(player) : CraftRanges(player, station);
             if (ranges.Count > 0) Collect(player, ranges, forPlacement);
             Cached.AddRange(Remote);
             Diagnostics.Elapsed(DiagEvent.ChestScanTiming, start);
             return Cached;
         }
 
-        private static void Collect(Player player, List<WorkbenchRange> ranges, bool forPlacement)
+        private static void Collect(Player player, List<StationRange> ranges, bool forPlacement)
         {
             foreach (var entry in Storage)
             {
@@ -154,16 +186,16 @@ namespace ValheimQoL
         [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "OnDestroy")]
         internal static void EndIntent() { Intent.Clear(); }
 
-        internal static bool PrepareChest(Container chest, Player player)
+        internal static bool PrepareChest(Container chest, Player player, CraftingStation station)
         {
             if (!chest || player != Player.m_localPlayer) return false;
             ZNetView view = chest.GetComponent<ZNetView>();
-            Container registered;
-            if (!view || !Storage.TryGetValue(view, out registered) || registered != chest ||
-                !Eligible(chest, view, player, Ranges(player))) return false;
+            bool crafting = !ReferenceEquals(station, null);
+            var ranges = crafting ? CraftRanges(player, station) : Ranges(player);
+            if (!Registered(chest, view) || !Eligible(chest, view, player, ranges)) return false;
             if (!view.IsOwner())
             {
-                view.InvokeRPC(Request);
+                view.InvokeRPC(crafting ? CraftRequest : Request);
                 Diagnostics.Count(DiagEvent.ChestRequest);
                 return false;
             }
@@ -172,6 +204,12 @@ namespace ValheimQoL
             bool current = ChestState.Current(chest, view.GetZDO().DataRevision);
             if (!current) Diagnostics.Count(DiagEvent.ChestStale);
             return current;
+        }
+
+        private static bool Registered(Container chest, ZNetView view)
+        {
+            Container registered;
+            return view && Storage.TryGetValue(view, out registered) && registered == chest;
         }
 
         private static Player Requester(long sender)
@@ -185,11 +223,12 @@ namespace ValheimQoL
             return null;
         }
 
-        private static void Grant(Container chest, ZNetView view, long sender)
+        private static void Grant(Container chest, ZNetView view, long sender, bool crafting)
         {
-            if (!Allowed || !view || !view.IsValid() || !view.IsOwner() || sender == 0) return;
+            if (!view || !view.IsValid() || !view.IsOwner() || sender == 0) return;
             Player player = Requester(sender);
-            if (!player || !Eligible(chest, view, player, Ranges(player)))
+            var ranges = crafting ? CraftRanges(player, null) : Ranges(player);
+            if (!player || !Eligible(chest, view, player, ranges))
             {
                 Diagnostics.Count(DiagEvent.ChestDenied);
                 return;

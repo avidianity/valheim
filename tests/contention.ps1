@@ -1,5 +1,5 @@
 # Exercise two independent builders without launching Unity.
-param([string]$PluginPath = "$PSScriptRoot\..\artifacts\ValheimQoL.dll")
+param([string]$PluginPath = "$PSScriptRoot\..\artifacts\ValheimQoL.dll", [switch]$TemporaryInventories)
 $ErrorActionPreference = 'Stop'
 $game = $env:VALHEIM_DIR
 if (!$game) { $game = "${env:ProgramFiles(x86)}\Steam\steamapps\common\Valheim" }
@@ -17,7 +17,22 @@ function Assert-CallOrder($type, $method, $first, $second) {
 Assert-CallOrder BuildFromChests PrepareSources RegisterIntent PrepareChest
 Assert-CallOrder BuildChests Grant Keep SetOwner
 foreach ($dll in 'netstandard','UnityEngine.CoreModule','UnityEngine','UnityEngine.UI','UnityEngine.PhysicsModule','SoftReferenceableAssets','Splatform','assembly_guiutils','assembly_utils','assembly_valheim') {
-    [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$game\valheim_Data\Managed\$dll.dll"))
+    $bytes = [IO.File]::ReadAllBytes("$game\valheim_Data\Managed\$dll.dll")
+    if ($TemporaryInventories -and $dll -eq 'assembly_valheim') {
+        # Temporary inventories return immediately in Changed. Avoid JIT loading
+        # Unity's default interface methods on Windows .NET Framework.
+        $copy = [Mono.Cecil.AssemblyDefinition]::ReadAssembly([IO.MemoryStream]::new($bytes))
+        $copy.MainModule.AssemblyResolver.AddSearchDirectory("$game\valheim_Data\Managed")
+        $changed = $copy.MainModule.GetType('Inventory').Methods | Where-Object Name -eq Changed
+        $changed.Body.Instructions.Clear()
+        $changed.Body.GetILProcessor().Emit([Mono.Cecil.Cil.OpCodes]::Ret)
+        $buffer = [IO.MemoryStream]::new()
+        $copy.Write($buffer)
+        $bytes = $buffer.ToArray()
+        $buffer.Dispose()
+        $copy.Dispose()
+    }
+    [void][Reflection.Assembly]::Load($bytes)
 }
 $mod = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($PluginPath))
 $intent = $mod.GetType('ValheimQoL.BuildIntent', $true)

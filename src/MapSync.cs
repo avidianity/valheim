@@ -1,0 +1,317 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+using BepInEx;
+using HarmonyLib;
+using UnityEngine;
+
+namespace ValheimQoL
+{
+    [HarmonyPatch]
+    internal static class MapSync
+    {
+        private const string Join = "ValheimQoL.Map.Join";
+        private const string Begin = "ValheimQoL.Map.Begin";
+        private const string Area = "ValheimQoL.Map.Area";
+        private const string Pin = "ValheimQoL.Map.Pin";
+
+        private static readonly Dictionary<ZRpc, Subscriber> clients = new Dictionary<ZRpc, Subscriber>();
+        private static readonly Queue<SharedPin> localPins = new Queue<SharedPin>();
+        private static MapStore store;
+        private static Minimap local;
+        private static ZRpc upstream;
+        private static float nextSave, nextPins, nextJoin, nextWarning;
+        private static bool stopped;
+        internal static bool Ready { get; private set; }
+
+        // Direct, non-routed RPCs bind each request to the actual connected peer.
+        internal static void Register(ZNet net, ZNetPeer peer)
+        {
+            var rpc = peer.m_rpc;
+            if (net.IsServer())
+                rpc.Register<int>(Join, (sender, pixels) => Subscribe(peer, pixels));
+            else
+                rpc.Register<int>(Begin, Accept);
+            rpc.Register<ZPackage>(Area, ReceiveArea);
+            rpc.Register<ZPackage>(Pin, ReceivePin);
+        }
+
+        private static bool Supported(int pixels)
+        {
+            int width = (int)Math.Sqrt(Math.Max(0, pixels));
+            return width >= 256 && width <= 4096 && (width & (width - 1)) == 0 && width * width == pixels;
+        }
+
+        private static bool Open(int pixels)
+        {
+            if (stopped || !Supported(pixels)) return false;
+            if (store != null) return store.Area.Length * 8 == pixels;
+            var net = ZNet.instance;
+            if (!net || !net.IsServer() || ZNet.GetWorldIfIsHost() == null) return false;
+            string file = Path.Combine(Paths.ConfigPath, "ValheimQoL", net.GetWorldUID() + ".map");
+            try
+            {
+                store = new MapStore(file, pixels);
+                Plugin.Log.LogInfo("Opened shared map with " + pixels + " pixels.");
+                if (store.Dirty) Plugin.Log.LogWarning("Recovered shared map from backup.");
+                return true;
+            }
+            catch (Exception error)
+            {
+                stopped = true;
+                Plugin.Log.LogError("Map sharing suspended to protect existing data: " + error);
+                return false;
+            }
+        }
+
+        private static void Subscribe(ZNetPeer peer, int pixels)
+        {
+            var rpc = peer.m_rpc;
+            if (!peer.IsReady() || !FeatureHandshake.Matches(rpc) || clients.ContainsKey(rpc)) return;
+            if (!Open(pixels)) { rpc.Invoke(Begin, 0); return; }
+            clients.Add(rpc, new Subscriber(store));
+            Plugin.Log.LogInfo("Shared map participants connected: " + clients.Count);
+            rpc.Invoke(Begin, pixels);
+        }
+
+        private static void Accept(ZRpc rpc, int pixels)
+        {
+            if (rpc != upstream || !local) return;
+            Ready = pixels > 0 && MapExploration.PixelCount(local) == pixels;
+            if (Ready) Plugin.Log.LogInfo("Shared map connected. Prefix private pins with !");
+            else Plugin.Log.LogWarning("Shared map unavailable. New pins stay local.");
+        }
+
+        private static void Connect(Minimap map, ZNet net)
+        {
+            int pixels = MapExploration.PixelCount(map);
+            if (pixels == 0 || !FeatureHandshake.CompatibleWorld) return;
+            local = map;
+            if (net.IsServer())
+            {
+                if (!Open(pixels)) return;
+                Ready = true;
+                foreach (var pin in store.Pins) localPins.Enqueue(pin);
+                MapExploration.ApplyInitial(map, store.Area);
+                return;
+            }
+            upstream = net.GetServerRPC();
+            if (upstream != null) upstream.Invoke(Join, pixels);
+        }
+
+        internal static void Tick()
+        {
+            var net = ZNet.instance;
+            if (!net || stopped) return;
+            try
+            {
+                float now = Time.unscaledTime;
+                if (net.IsServer()) Serve(now);
+                TickClient(net, now);
+            }
+            catch (Exception error)
+            {
+                stopped = true;
+                Ready = false;
+                Plugin.Log.LogError("Map sync stopped for this session: " + error);
+            }
+        }
+
+        private static void TickClient(ZNet net, float now)
+        {
+            if (!Player.m_localPlayer || !Minimap.instance) return;
+            if (net.IsServer() && !ZNet.IsOpenServer()) return;
+            if (!Ready && now >= nextJoin)
+            {
+                nextJoin = now + 5f;
+                Connect(Minimap.instance, net);
+            }
+            if (Ready && local) UpdateLocal(now);
+        }
+
+        private static void UpdateLocal(float now)
+        {
+            MapExploration.Tick(local);
+            for (int i = 0; i < 16 && localPins.Count != 0; ++i)
+                MapPins.Apply(local, localPins.Dequeue());
+            if (now < nextPins) return;
+            nextPins = now + 0.1f;
+            MapPins.Tick(local);
+        }
+
+        internal static void SendArea(int offset, byte[] bits)
+        {
+            if (upstream != null) upstream.Invoke(Area, MapWire.Area(offset, bits));
+            else Merge(null, offset, bits);
+        }
+
+        private static void Merge(ZRpc sender, int offset, byte[] bits)
+        {
+            if (!store.Merge(offset, bits)) return;
+            if (Ready && sender != null) MapExploration.Apply(local, offset, bits);
+            if (clients.Count == 0) return;
+            var packet = MapWire.Area(offset, bits);
+            foreach (var rpc in clients.Keys)
+                if (rpc != sender) rpc.Invoke(Area, packet);
+        }
+
+        private static bool Allowed(ZRpc rpc)
+        {
+            if (stopped) return false;
+            if (rpc == upstream) return Ready && local;
+            Subscriber client;
+            return clients.TryGetValue(rpc, out client) && client.Allow(Time.unscaledTime);
+        }
+
+        private static void ReceiveArea(ZRpc rpc, ZPackage data)
+        {
+            if (!Allowed(rpc)) return;
+            try
+            {
+                int capacity = rpc == upstream ? MapExploration.PixelCount(local) / 8 : store.Area.Length;
+                int offset;
+                byte[] bits = MapWire.ReadArea(data, capacity, out offset);
+                if (rpc == upstream) MapExploration.Apply(local, offset, bits);
+                else Merge(rpc, offset, bits);
+            }
+            catch (Exception error) { Warn(error); }
+        }
+
+        internal static void SendPin(SharedPin pin)
+        {
+            if (upstream != null) upstream.Invoke(Pin, MapWire.Pin(pin));
+            else Edit(null, pin);
+        }
+
+        private static void ReceivePin(ZRpc rpc, ZPackage data)
+        {
+            if (!Allowed(rpc)) return;
+            try
+            {
+                var pin = MapWire.ReadPin(data);
+                if (rpc == upstream) localPins.Enqueue(pin);
+                else Edit(rpc, pin);
+            }
+            catch (Exception error) { Warn(error); }
+        }
+
+        private static void Edit(ZRpc sender, SharedPin request)
+        {
+            var result = store.Edit(request);
+            if (result == null)
+            {
+                Warn(new InvalidDataException("Pin rejected. Check server map capacity."));
+                return;
+            }
+            // A stale request receives the current record without rebroadcasting
+            // the stale edit to everyone or overriding unrelated pending edits.
+            if (sender != null && result.Revision != request.Revision + 1)
+            {
+                sender.Invoke(Pin, MapWire.Pin(result));
+                return;
+            }
+            if (Ready) localPins.Enqueue(result);
+            var packet = MapWire.Pin(result);
+            foreach (var pair in clients)
+            {
+                pair.Value.Supersede(result.Id);
+                pair.Key.Invoke(Pin, packet);
+            }
+        }
+
+        private static void Warn(Exception e)
+        {
+            if (Time.unscaledTime < nextWarning) return;
+            nextWarning = Time.unscaledTime + 10f;
+            Plugin.Log.LogWarning("Skipped shared map packet: " + e.Message);
+        }
+
+        private static void Serve(float now)
+        {
+            if (store == null) return;
+            foreach (var pair in clients) pair.Value.Pump(pair.Key, store, now);
+            if (now < nextSave || !store.Dirty) return;
+            nextSave = now + 15f;
+            Flush();
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "Save")]
+        private static void Flush()
+        {
+            if (store == null || !store.Dirty) return;
+            try { store.Save(); }
+            catch (Exception e) { Plugin.Log.LogError("Map save failed: " + e); }
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "Disconnect")]
+        private static void Disconnect(ZNetPeer __0)
+        {
+            clients.Remove(__0.m_rpc);
+            if (upstream == __0.m_rpc) ResetClient();
+        }
+
+        private static void ResetClient()
+        {
+            Ready = false;
+            upstream = null;
+            local = null;
+            localPins.Clear();
+            MapPins.Reset();
+            MapExploration.Reset();
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "OnDestroy")]
+        private static void Close()
+        {
+            if (!Plugin.SharedMap) return;
+            Flush();
+            store = null;
+            clients.Clear();
+            stopped = false;
+            nextSave = nextJoin = nextPins = nextWarning = 0;
+            ResetClient();
+        }
+
+        private sealed class Subscriber
+        {
+            private readonly Queue<SharedPin> pins;
+            private readonly HashSet<string> changed = new HashSet<string>();
+            private int cursor, messages;
+            private float next, window;
+
+            internal Subscriber(MapStore map) { pins = new Queue<SharedPin>(map.Pins); }
+            internal void Supersede(string id) { if (pins.Count != 0) changed.Add(id); }
+
+            internal bool Allow(float now)
+            {
+                if (now >= window) { window = now + 1f; messages = 0; }
+                return ++messages <= 100;
+            }
+
+            private void PumpPins(ZRpc rpc)
+            {
+                for (int i = 0; i < 8 && pins.Count > 0; ++i)
+                {
+                    var pin = pins.Dequeue();
+                    if (!changed.Contains(pin.Id)) rpc.Invoke(Pin, MapWire.Pin(pin));
+                }
+                if (pins.Count == 0 && changed.Count != 0) changed.Clear();
+            }
+
+            internal void Pump(ZRpc rpc, MapStore map, float now)
+            {
+                if (now < next) return;
+                next = now + 0.05f;
+                PumpPins(rpc);
+                if (cursor >= map.Area.Length) return;
+                int start = cursor;
+                cursor = Math.Min(cursor + MapWire.Block, map.Area.Length);
+                while (start < cursor && map.Area[start] == 0) ++start;
+                if (start == cursor) return;
+                byte[] bytes = new byte[cursor - start];
+                Buffer.BlockCopy(map.Area, start, bytes, 0, bytes.Length);
+                rpc.Invoke(Area, MapWire.Area(start, bytes));
+            }
+        }
+    }
+}

@@ -7,10 +7,10 @@ namespace ValheimQoL
     internal static class FeatureHandshake
     {
         // Camera settings are local. Only features that affect saved data need to match.
-        private static bool Required { get { return Plugin.EnabledSlots || Plugin.PlantingEnabled; } }
+        private static bool Required { get { return Plugin.EnabledSlots || Plugin.PlantingEnabled || Plugin.SharedMap; } }
         private static string Protocol
         {
-            get { return Plugin.Version + ":" + Plugin.EnabledSlots + ":" + Plugin.PlantingEnabled; }
+            get { return Plugin.Version + ":" + Plugin.EnabledSlots + ":" + Plugin.PlantingEnabled + ":" + Plugin.SharedMap; }
         }
 
         internal static bool PlantingAllowed { get { return Plugin.PlantingEnabled && CompatibleWorld; } }
@@ -25,7 +25,7 @@ namespace ValheimQoL
             }
         }
 
-        private static bool Matches(ZRpc rpc)
+        internal static bool Matches(ZRpc rpc)
         {
             string version;
             return rpc != null && Versions.TryGetValue(rpc, out version) && version == Protocol;
@@ -41,6 +41,7 @@ namespace ValheimQoL
         {
             if (!Required) return;
             ZRpc rpc = __0.m_rpc;
+            if (Plugin.SharedMap) MapSync.Register(__instance, __0);
             if (__instance.IsServer())
             {
                 rpc.Register<string>(Reply, ReceiveVersion);
@@ -72,7 +73,7 @@ namespace ValheimQoL
         {
             if (!Required || !__instance.IsServer()) return true;
             if (Matches(__0)) return true;
-            ZLog.LogWarning("ValheimQoL requires matching version:slots:planting " + Protocol);
+            ZLog.LogWarning("ValheimQoL requires matching version:slots:planting:map " + Protocol);
             __0.Invoke("Error", (int)ZNet.ConnectionStatus.ErrorVersion);
             return false;
         }

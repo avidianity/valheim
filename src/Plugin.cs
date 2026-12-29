@@ -8,9 +8,9 @@ namespace ValheimQoL
     [BepInIncompatibility("shudnal.ExtraSlots")]
     public sealed class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.2.4";
+        internal const string Version = "0.3.0";
         private const string Id = "avidianity.ValheimQoL";
-        internal static bool EnabledSlots, PlantingEnabled;
+        internal static bool EnabledSlots, PlantingEnabled, SharedMap;
         internal static bool BuildToggleAllowed, FirstPersonEnabled;
         internal static KeyCode BuildKey, FirstPersonKey;
         internal static float BuildRadius;
@@ -40,6 +40,8 @@ namespace ValheimQoL
             Log = Logger;
             CameraDiagnostics = Config.Bind("Diagnostics", "CameraSamples", true,
                 "Log a local first-person timing summary every 10 seconds. No network reporting.").Value;
+            SharedMap = Config.Bind("Map", "SharedMap", true,
+                "Share exploration and new manual pins in compatible multiplayer worlds. Prefix private pins with !.").Value;
             EnabledSlots = Config.Bind("Inventory", "DedicatedSlots", true,
                 "Enable dedicated slots on startup. Disable to empty them before removal.").Value;
             PlantingEnabled = Config.Bind("Cultivator", "Planting", true,
@@ -60,13 +62,14 @@ namespace ValheimQoL
             }
             Log.LogInfo("Ready " + Version + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
                 " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
-                " cameraSamples=" + CameraDiagnostics);
+                " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap);
         }
 
         internal static void MarkDirty() { dirty = true; }
 
         private void LateUpdate()
         {
+            if (SharedMap) MapSync.Tick();
             if (!dirty || !EnabledSlots || !Player.m_localPlayer) return;
             dirty = false;
             Slots.Refresh(Player.m_localPlayer);

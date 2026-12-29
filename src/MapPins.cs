@@ -1,0 +1,272 @@
+using System;
+using System.Reflection;
+using System.Collections.Generic;
+using HarmonyLib;
+using UnityEngine;
+using Pin = Minimap.PinData;
+
+namespace ValheimQoL
+{
+    [HarmonyPatch]
+    internal static class MapPins
+    {
+        private sealed class Entry
+        {
+            internal Pin Local;
+            internal SharedPin Accepted;
+            internal SharedPin Pending;
+            internal float RetryAt;
+        }
+
+        private static readonly Dictionary<string, Entry> Entries = new Dictionary<string, Entry>();
+        private static readonly List<Pin> Drafts = new List<Pin>();
+        private static readonly HashSet<Pin> Present = new HashSet<Pin>();
+        private static readonly FieldInfo Editing = AccessTools.Field(typeof(Minimap), "m_namePin");
+        private static readonly FieldInfo Pins = AccessTools.Field(typeof(Minimap), "m_pins");
+        private static readonly FieldInfo Filters = AccessTools.Field(typeof(Minimap), "m_visibleIconTypes");
+        private static readonly MethodInfo Closest = AccessTools.Method(typeof(Minimap), "GetClosestPinToCursor");
+        private static readonly MethodInfo ShowInput = AccessTools.Method(typeof(Minimap), "ShowPinNameInput");
+        private static Minimap owner;
+        private static Pin rename;
+
+        internal static void Reset()
+        {
+            if (owner)
+                foreach (var entry in Entries.Values)
+                    if (entry.Local != null && !entry.Local.m_save)
+                        owner.RemovePin(entry.Local);
+            Entries.Clear();
+            Drafts.Clear();
+            Present.Clear();
+            owner = null;
+            rename = null;
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Minimap), "OnMapLeftClick")]
+        private static bool Rename(Minimap __instance, Pin ___m_namePin, GUIFramework.GuiInputField ___m_nameInput,
+            ref float ___m_leftClickTime)
+        {
+            if (__instance != owner || !MapSync.Ready || ___m_namePin != null ||
+                !(ZInput.GetKey(KeyCode.LeftShift, false) || ZInput.GetKey(KeyCode.RightShift, false))) return true;
+            Pin target = (Pin)Closest.Invoke(__instance, null);
+            if (target == null || target.m_save) return true;
+            foreach (var entry in Entries.Values)
+            {
+                if (entry.Local != target) continue;
+                ___m_leftClickTime = -1f;
+                rename = target;
+                try
+                {
+                    ShowInput.Invoke(__instance, new object[] { target.m_pos });
+                    ___m_nameInput.text = target.m_name;
+                }
+                finally { rename = null; }
+                return false;
+            }
+            return true;
+        }
+
+        // ShowPinNameInput always creates a pin. Reuse the selected one for
+        // Shift-click so Enter and Escape keep the normal input behaviour.
+        [HarmonyPrefix, HarmonyPatch(typeof(Minimap), "AddPin")]
+        private static bool ReusePin(Minimap __instance, ref Pin __result)
+        {
+            if (rename == null || __instance != owner) return true;
+            __result = rename;
+            return false;
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Minimap), "HidePinTextInput")]
+        private static void RefreshLabel(Minimap __instance, Pin ___m_namePin)
+        {
+            if (__instance != owner || ___m_namePin == null || ___m_namePin.m_save) return;
+            var label = ___m_namePin.m_NamePinData;
+            if (label != null && label.PinNameText) label.PinNameText.text = ___m_namePin.m_name;
+        }
+
+        // Only the manual placement UI starts a draft. Never infer ownership
+        // from a loaded pin's position, icon, name or cartography table data.
+        [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "ShowPinNameInput")]
+        private static void Placed(Minimap __instance, Pin ___m_namePin)
+        {
+            if (!MapSync.Ready || ___m_namePin == null || rename != null) return;
+            if (owner != __instance) Reset();
+            owner = __instance;
+            if (!Drafts.Contains(___m_namePin)) Drafts.Add(___m_namePin);
+        }
+
+        // Vanilla filters out unsaved pins, even in the interactive map.
+        // Include our markers for visible hit tests only, never for imports.
+        [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "GetClosestPin")]
+        private static void IncludeShared(Minimap __instance, Vector3 __0, float __1,
+            bool __2, ref Pin __result)
+        {
+            if (!__2 || __instance != owner) return;
+            float best = __result == null ? __1 : Utils.DistanceXZ(__0, __result.m_pos);
+            foreach (var entry in Entries.Values)
+            {
+                Pin local = entry.Local;
+                if (local == null || local.m_save || !local.m_uiElement ||
+                    !local.m_uiElement.gameObject.activeInHierarchy) continue;
+                float distance = Utils.DistanceXZ(__0, local.m_pos);
+                if (distance >= best) continue;
+                best = distance;
+                __result = local;
+            }
+        }
+
+        private static bool Private(Pin pin)
+        {
+            return !MapStore.ValidContent((int)pin.m_type, pin.m_name, pin.m_pos);
+        }
+
+        private static bool Matches(Pin local, SharedPin pin)
+        {
+            return local != null && local.m_name == pin.Name && local.m_checked == pin.Checked &&
+                (int)local.m_type == pin.Type && local.m_pos.Equals(pin.Position);
+        }
+
+        internal static void Tick(Minimap map)
+        {
+            if (!MapSync.Ready || map != owner || (Drafts.Count == 0 && Entries.Count == 0)) return;
+            Present.Clear();
+            Present.UnionWith((List<Pin>)Pins.GetValue(map));
+            Pin editing = (Pin)Editing.GetValue(map);
+            CollectDrafts(editing);
+            foreach (var pair in Entries) Push(pair.Key, pair.Value, editing);
+        }
+
+        private static void CollectDrafts(Pin editing)
+        {
+            for (int i = Drafts.Count - 1; i >= 0; --i)
+            {
+                Pin draft = Drafts[i];
+                if (draft == editing) continue;
+                Drafts.RemoveAt(i);
+                if (!draft.m_save || !Present.Contains(draft) || Private(draft)) continue;
+                // Keep the vanilla save flag until the server acknowledges creation.
+                Entries.Add(Guid.NewGuid().ToString("N"), new Entry { Local = draft });
+            }
+
+        }
+
+        private static void Push(string id, Entry entry, Pin editing)
+        {
+            Pin local = entry.Local;
+            if (local != null && local == editing) return;
+            if (local != null && (!Present.Contains(local) || Private(local)))
+            {
+                // A private rename keeps a personal copy. The deletion
+                // below references only data already known to the server.
+                local.m_save = true;
+                entry.Local = local = null;
+            }
+            Dispatch(id, entry, local);
+        }
+
+        private static void Dispatch(string id, Entry entry, Pin local)
+        {
+            if (entry.Pending != null)
+            {
+                if (Time.unscaledTime < entry.RetryAt) return;
+            }
+            else
+            {
+                SharedPin prior = entry.Accepted;
+                if (prior != null && Matches(local, prior)) return;
+                entry.Pending = Proposal(id, prior, local);
+                if (entry.Pending == null) return;
+            }
+            entry.RetryAt = Time.unscaledTime + 5f;
+            MapSync.SendPin(entry.Pending);
+        }
+
+        private static SharedPin Proposal(string id, SharedPin prior, Pin local)
+        {
+            if (local != null)
+                return new SharedPin {
+                    Id = id, Revision = prior == null ? 0 : prior.Revision,
+                    Name = local.m_name, Position = local.m_pos,
+                    Type = (int)local.m_type, Checked = local.m_checked
+                };
+            if (prior == null) return null;
+            var deletion = prior.Copy();
+            deletion.Deleted = true;
+            return deletion;
+        }
+
+        // Clearing the map during a reload isn't a request to delete every pin.
+        [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "ClearPins")]
+        private static void Reloaded(Minimap __instance)
+        {
+            if (__instance != owner) return;
+            Drafts.Clear();
+            foreach (var entry in Entries.Values)
+            {
+                SharedPin state = entry.Pending ?? entry.Accepted;
+                if (state != null && !state.Deleted && entry.Local != null)
+                    entry.Local = Add(__instance, state);
+            }
+        }
+
+        private static Pin Add(Minimap map, SharedPin pin)
+        {
+            // AddPin otherwise turns hidden icon categories back on.
+            bool[] filters = (bool[])Filters.GetValue(map);
+            bool visible = filters[pin.Type];
+            filters[pin.Type] = true;
+            try
+            {
+                return map.AddPin(pin.Position, (Minimap.PinType)pin.Type, pin.Name, false, pin.Checked);
+            }
+            finally { filters[pin.Type] = visible; }
+        }
+
+        internal static void Apply(Minimap map, SharedPin pin)
+        {
+            if (owner != map) Reset();
+            owner = map;
+            Entry entry;
+            if (!Entries.TryGetValue(pin.Id, out entry))
+            {
+                if (pin.Deleted) return;
+                entry = new Entry();
+                Entries.Add(pin.Id, entry);
+            }
+            if (entry.Accepted != null && pin.Revision < entry.Accepted.Revision) return;
+            Reconcile(map, entry, pin);
+        }
+
+        private static bool Acknowledged(SharedPin sent, SharedPin pin)
+        {
+            return sent != null && !sent.Deleted && pin.Revision == sent.Revision + 1 &&
+                sent.Name == pin.Name && sent.Checked == pin.Checked &&
+                sent.Type == pin.Type && sent.Position.Equals(pin.Position);
+        }
+
+        private static void Reconcile(Minimap map, Entry entry, SharedPin pin)
+        {
+            Pin local = entry.Local;
+            if (local != null && Private(local))
+            {
+                local.m_save = true;
+                entry.Local = local = null;
+            }
+            SharedPin sent = entry.Pending;
+            entry.Pending = null;
+            entry.Accepted = pin;
+            if (local != null) local.m_save = false;
+            if (pin.Deleted)
+            {
+                if (local != null) map.RemovePin(local);
+                Entries.Remove(pin.Id);
+                return;
+            }
+            // Do not undo a second click or deletion made while awaiting our echo.
+            if (Acknowledged(sent, pin)) return;
+            if (Matches(local, pin)) return;
+            if (local != null) map.RemovePin(local);
+            entry.Local = Add(map, pin);
+        }
+    }
+}

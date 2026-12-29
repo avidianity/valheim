@@ -6,6 +6,36 @@ directory if Steam is installed outside the default location. The project
 references your installed game and BepInEx assemblies. The only file to deploy
 is `artifacts\ValheimQoL.dll`.
 
+## Shared map
+
+Install 0.3.0 on the server and both clients. Match `[Map] SharedMap = true`
+in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
+multiplayer worlds share a map. Closed solo worlds keep their normal map.
+Everyone in a shared world can edit its markers.
+
+* Personal exploration in this world uploads on join. Enable shared map data
+  in the map screen to see teammates' discoveries. Rejoin to catch up.
+* New manual pins are shared. Start the label with `!` to keep it private.
+  Existing personal pins, automatic markers and table pins stay local.
+* Click to check, right-click to remove, or Shift + left-click to rename
+  and press Enter. A rename starting with `!` removes the public marker and
+  keeps a personal copy. Others may already have seen its previous name.
+  Names longer than 64 characters or containing angle brackets stay local.
+* The first accepted edit wins when players change the same revision.
+  Stale edits cannot resurrect deleted pins.
+
+Back up `BepInEx/config/ValheimQoL/<world UID>.map` and its `.bak` with the
+world. Changes save approximately every 15 seconds, on world saves and at
+shutdown. A crash can lose recent updates. Restoring a world does not roll
+back this file automatically. The limit is 4096 active pins and 65536 total
+records including deletions.
+
+Run `tests/map.ps1` after building to check packets, simulated peers, edit
+conflicts and disk recovery. Verify two connected clients, private markers,
+a late join, server restart and world switching before live deployment.
+[ServerSideMap](https://github.com/Mydayyy/Valheim-ServerSideMap) informed
+the chunked map transfer and server-managed pins.
+
 ## Camera controls
 
 Building starts with the stock camera. Press **B** while building to enter
@@ -89,8 +119,8 @@ was a design reference and is incompatible with this plugin.
 
 Back up the world and characters. Use a disposable world and fresh characters
 on a test server. Copy the DLL into BepInEx/plugins on each stopped instance.
-Servers running either inventory or planting features require the same plugin
-version and matching dedicated slot and planting settings on clients.
+Servers running shared features require the same plugin version and matching
+dedicated slot, planting and shared map settings on clients.
 Automatic distribution with Auto Mod Sync has not been verified.
 
 1. In separate Windows PowerShell sessions run `tests/check.ps1` to verify

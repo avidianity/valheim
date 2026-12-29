@@ -67,10 +67,13 @@ namespace ValheimQoL
     internal sealed class CraftWait
     {
         private float deadline, next, resume = -1f;
+        private BuildPayment expected;
         internal bool Pending { get { return deadline > 0f; } }
         internal bool Expired(float now) { return Pending && now >= deadline; }
 
-        internal void Clear() { deadline = next = 0f; resume = -1f; }
+        internal void Clear() { deadline = next = 0f; resume = -1f; expected = null; }
+
+        internal bool Changed(BuildPayment plan) { return expected != null && plan != null && !expected.SameCost(plan); }
 
         internal bool Due(float now, float timer)
         {
@@ -80,10 +83,15 @@ namespace ValheimQoL
             return false;
         }
 
-        internal bool Defer(float now, float timer)
+        internal bool Defer(float now, float timer, BuildPayment plan)
         {
             if (timer < 0f || (Pending && now >= deadline)) return false;
-            if (!Pending) deadline = now + 2f;
+            if (!Pending)
+            {
+                if (plan == null) return false;
+                expected = plan;
+                deadline = now + 2f;
+            }
             next = now + 0.25f;
             resume = timer;
             return true;
@@ -294,20 +302,32 @@ namespace ValheimQoL
             if (batches < 1) return false;
             var chests = Scan(__0, station, true);
             var plan = Costs(__0, ___m_craftRecipe, station.m_upgrader, level, batches);
+            return Authorize(__0, station, chests, plan, ___m_craftTimer);
+        }
+
+        private static bool Authorize(Player player, CraftingStation station, List<Container> chests,
+            BuildPayment plan, float timer)
+        {
+            if (wait.Changed(plan))
+            {
+                ResetWait();
+                player.Message(MessageHud.MessageType.TopLeft, "Ingredients changed. Check the recipe and try again.");
+                return false;
+            }
             bool waiting = BuildChests.SkippedStale;
-            if (PrepareCraft(__0, station, chests, plan, ref waiting))
+            if (PrepareCraft(player, station, chests, plan, ref waiting))
             {
                 ResetWait();
                 return true;
             }
-            if (!waiting) return Missing(__0);
-            return WaitForAccess(__0, station, ___m_craftTimer);
+            if (!waiting || (!wait.Pending && plan == null)) return Missing(player);
+            return WaitForAccess(player, station, timer, plan);
         }
 
-        private static bool WaitForAccess(Player player, CraftingStation station, float timer)
+        private static bool WaitForAccess(Player player, CraftingStation station, float timer, BuildPayment plan)
         {
             bool first = !wait.Pending;
-            if (wait.Defer(Time.unscaledTime, timer))
+            if (wait.Defer(Time.unscaledTime, timer, plan))
             {
                 waitingAt = station;
                 if (first) Diagnostics.Count(DiagEvent.CraftWaiting);

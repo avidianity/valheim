@@ -38,12 +38,16 @@ namespace ValheimQoL
             return new Vector3(original.x * scale, y, original.z * scale);
         }
 
-        internal static float TargetPitch(Vector3 delta, Vector3 forward, float reach, float fallback)
+        // RaycastNonAlloc returns unordered hits. Only a valid point in
+        // front of the swing can replace the current nearest candidate.
+        internal static void Consider(Vector3 delta, Vector3 forward, float reach, float distance,
+            ref float nearest, ref float pitch)
         {
+            if (!(distance >= 0f && distance < nearest)) return;
             float distanceSquared = delta.sqrMagnitude;
-            if (distanceSquared <= 0.04f || distanceSquared > (reach + 1f) * (reach + 1f) ||
-                Vector3.Dot(delta, forward) <= 0f) return fallback;
-            return delta.y / (float)Math.Sqrt(distanceSquared);
+            if (!(distanceSquared > 0.04f && distanceSquared <= reach * reach && Vector3.Dot(delta, forward) > 0f)) return;
+            nearest = distance;
+            pitch = delta.y / (float)Math.Sqrt(distanceSquared);
         }
 
         // A third-person camera can look down at a target above the weapon.
@@ -54,17 +58,19 @@ namespace ValheimQoL
             if (!camera) return player.GetLookDir().y;
             var view = camera.transform;
             var facing = player.transform;
-            float limit = Vector3.Distance(view.position, start) + reach + 1f;
+            float limit = Vector3.Distance(view.position, start) + reach;
             int count = Physics.RaycastNonAlloc(view.position, view.forward, hits, limit, mask, QueryTriggerInteraction.Ignore);
-            float fallback = player.GetLookDir().y;
-            float pitch = fallback;
+            float pitch = player.GetLookDir().y;
             if (count == hits.Length) return pitch;
+            var forward = facing.forward;
+            float nearest = float.PositiveInfinity;
             for (int i = 0; i < count; ++i)
             {
                 var hit = hits[i];
-                if (hit.distance >= limit || !hit.collider || hit.collider.transform.IsChildOf(facing)) continue;
-                limit = hit.distance;
-                pitch = TargetPitch(hit.point - start, facing.forward, reach, fallback);
+                if (hit.distance >= nearest) continue;
+                var collider = hit.collider;
+                if (!collider || collider.transform.IsChildOf(facing)) continue;
+                Consider(hit.point - start, forward, reach, hit.distance, ref nearest, ref pitch);
             }
             return pitch;
         }

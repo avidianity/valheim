@@ -198,21 +198,34 @@ function Read-CraftTimer {
 # Scene teardown references Unity's CraftingStation. Check its call without
 # loading Unity's default interface methods into Windows PowerShell.
 Assert-CallOrder CraftFromChests Close ResetWait Invalidate
+Assert-CallOrder CraftFromChests Authorize Changed PrepareCraft
+$changedCost = $wait.GetType().GetMethod('Changed',$flags)
+$original = [Activator]::CreateInstance($payType,$true)
+$quality.SetValue($original,2)
+$require.Invoke($original,@('Fish',4))
+if ($defer.Invoke($wait,@([single]10,[single]2,$null))) {throw 'Deferred without a selected ingredient'}
 foreach ($stop in 'CancelCraft','HideMenu','NewCraft') {
-    if (!$defer.Invoke($wait,@([single]10,[single]2))) {throw 'Transfer not deferred'}
+    if (!$defer.Invoke($wait,@([single]10,[single]2,$original))) {throw 'Transfer not deferred'}
+    foreach ($row in @(@('Fish',2,4,$false),@('Fish',1,4,$true),@('Fish',2,8,$true),@('Salmon',2,4,$true))) {
+        $candidate = [Activator]::CreateInstance($payType,$true)
+        $quality.SetValue($candidate,$row[1])
+        $require.Invoke($candidate,@($row[0],$row[2]))
+        if ($changedCost.Invoke($wait,@($candidate)) -ne $row[3]) {throw "Bad retry cost check $row"}
+    }
     $craft.GetMethod($stop,$static).Invoke($null,$null)
     if ((Read-CraftTimer) -ne -1) {throw "Craft resumed after $stop"}
+    if ($changedCost.Invoke($wait,@($candidate))) {throw "Previous cost retained after $stop"}
 }
-if ($defer.Invoke($wait,@([single]10,[single]-1))) {throw 'Inactive timer revived'}
+if ($defer.Invoke($wait,@([single]10,[single]-1,$original))) {throw 'Inactive timer revived'}
 for ($i=0; $i -lt 8; $i++) {
     $now = [single](10 + 0.25*$i)
     if (!$due.Invoke($wait,@($now,[single]2))) {throw 'Retry missed'}
-    if (!$defer.Invoke($wait,@($now,[single]2)) -or (Read-CraftTimer) -ne 2) {throw 'Wait dropped'}
+    if (!$defer.Invoke($wait,@($now,[single]2,$original)) -or (Read-CraftTimer) -ne 2) {throw 'Wait dropped'}
     if ($due.Invoke($wait,@([single]($now+0.1),[single]2)) -or (Read-CraftTimer) -ne 2) {throw 'Retry not throttled'}
 }
-if (!$expired.Invoke($wait,@([single]12)) -or $defer.Invoke($wait,@([single]12,[single]2))) {throw 'Deadline extended'}
+if (!$expired.Invoke($wait,@([single]12)) -or $defer.Invoke($wait,@([single]12,[single]2,$original))) {throw 'Deadline extended'}
 if ((Read-CraftTimer) -ne -1) {throw 'Timeout resurrected timer'}
-$null = $defer.Invoke($wait,@([single]20,[single]2))
+$null = $defer.Invoke($wait,@([single]20,[single]2,$original))
 if ((Read-CraftTimer) -ne 2 -or !$due.Invoke($wait,@([single]20.3,[single]2))) {throw 'Retry unavailable'}
 $craft.GetMethod('ResetWait',$static).Invoke($null,$null)
 if ((Read-CraftTimer) -ne -1) {throw 'Successful craft repeated'}

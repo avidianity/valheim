@@ -46,6 +46,20 @@ namespace ValheimQoL
             costs[name] = checked(previous + count);
         }
 
+        // Chest ownership and stack locations may change while waiting.
+        // A retry may only pay for the same ingredients and grade.
+        internal bool SameCost(BuildPayment other)
+        {
+            if (other == null || Requirements != other.Requirements || Quality != other.Quality ||
+                costs.Count != other.costs.Count) return false;
+            foreach (var cost in costs)
+            {
+                int amount;
+                if (!other.costs.TryGetValue(cost.Key, out amount) || amount != cost.Value) return false;
+            }
+            return true;
+        }
+
         internal bool Plan(Inventory bag, List<Inventory> sources)
         {
             ready = false;

@@ -3,7 +3,7 @@
 $null = Import-TestAssembly "$m\UnityEngine.SharedInternalsModule.dll"
 $aim = $mod.GetType('ValheimQoL.MeleeAim',$true)
 $tilt = $aim.GetMethod('Tilt',$flags)
-$pitch = $aim.GetMethod('TargetPitch',$flags)
+$consider = $aim.GetMethod('Consider',$flags)
 $supported = $aim.GetMethod('Supported',$flags)
 $forward = [UnityEngine.Vector3]::new(0,0,1)
 foreach ($angle in -89,-60,-35,-5,0,5,35,60,89) {
@@ -19,10 +19,28 @@ foreach ($angle in -89,-60,-35,-5,0,5,35,60,89) {
         }
     }
 }
-foreach ($row in @(@(0.75,1,0.6),@(-0.75,1,-0.6),@(0,1,0),@(1,-1,-0.2),@(2,9,-0.2),@(0,0,-0.2))) {
+foreach ($row in @(@(0.75,1,0.6),@(-0.75,1,-0.6),@(0,1,0),@(1,-1,-0.2),@(2,9,-0.2),@(0,0,-0.2),
+                   @(1,2,-0.2),@(0,2,0))) {
     $delta = [UnityEngine.Vector3]::new(0,$row[0],$row[1])
-    $value = $pitch.Invoke($null,@($delta,$forward,[single]2,[single]-0.2))
+    $sample = [object[]]@($delta,$forward,[single]2,[single]4,[single]::PositiveInfinity,[single]-0.2)
+    $consider.Invoke($null,$sample)
+    $value = $sample[5]
     if ([Math]::Abs($value-$row[2]) -gt 0.00001) {throw "Bad crosshair pitch for $row"}
+}
+# A wall behind the player must not displace a valid point, in either order.
+$points = @(@(-0.75,1,6),@(0.75,1,5),@(0,-1,3),@(1,2,2))
+foreach ($order in @(@(0,1,2,3),@(3,2,1,0),@(2,0,3,1))) {
+    $distance = [single]::PositiveInfinity
+    $value = [single]0
+    foreach ($index in $order) {
+        $p = $points[$index]
+        $delta = [UnityEngine.Vector3]::new(0,$p[0],$p[1])
+        $sample = [object[]]@($delta,$forward,[single]2,[single]$p[2],$distance,$value)
+        $consider.Invoke($null,$sample)
+        $distance = $sample[4]
+        $value = $sample[5]
+    }
+    if ($distance -ne 5 -or [Math]::Abs($value-0.6) -gt 0.00001) {throw 'Hit order changed pitch'}
 }
 foreach ($kind in [Enum]::GetValues([Attack+AttackType])) {
     foreach ($skill in [Enum]::GetValues([Skills+SkillType])) {

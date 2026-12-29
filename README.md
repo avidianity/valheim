@@ -91,7 +91,8 @@ checks the materials again and charges chests only for the shortfall after
 carried materials. Alternative ingredients follow the game's recipe order
 and quality selection. If another player owns a needed chest, the crafting
 bar waits up to two seconds for access and rechecks supplies every quarter
-second. Cancel or close the menu to stop waiting. If access times out, try
+second. A retry stops if the selected ingredient, grade or cost changes.
+Cancel or close the menu to stop waiting. If access times out, try
 again. Station level, discovery, output space and normal upgrade
 rules still apply. Hand crafting, feeding machines and planting stay unchanged.
 

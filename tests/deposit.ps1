@@ -1,0 +1,57 @@
+. "$PSScriptRoot\contention.ps1" -TemporaryInventories
+$null = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$game\valheim_Data\Managed\UnityEngine.SharedInternalsModule.dll"))
+$static = [Reflection.BindingFlags]'NonPublic,Static'
+$quick = $mod.GetType('ValheimQoL.QuickDeposit',$true)
+$machine = $mod.GetType('ValheimQoL.MachineFill',$true)
+$capacity = $machine.GetMethod('Capacity',$static)
+foreach ($row in @(@(20,0,20),@(20,1.1,18),@(20,19,1),@(20,19.01,0),@(10,10,0),
+    @(10,11,0),@(25,4,21),@(25,-1,0),@(25,[single]::NaN,0))) {
+    if ($capacity.Invoke($null,@($row[0],[single]$row[1])) -ne $row[2]) {throw "Invalid capacity $row"}
+}
+Assert-CallOrder QuickDeposit Deposit Allowed Ready
+Assert-CallOrder QuickDeposit Deposit Ready Stack
+Assert-CallOrder QuickDeposit Deposit Ready Load
+Assert-CallOrder QuickDeposit Grant Allowed SetOwner
+Assert-CallOrder MachineFill Add IsOwner RemoveItem
+$add = ($module.GetType('ValheimQoL.MachineFill').Methods | Where-Object Name -eq Add).Body.Instructions
+$ops = @($add | ForEach-Object { $_.Operand.Name })
+foreach ($field in 'Queue','SetFuel') {
+    if ($ops.IndexOf($field) -le $ops.IndexOf('RemoveItem')) {throw "Missing debit before $field"}
+}
+function New-Stack($name,$amount,$row=1,$type='Material'){
+    $item=[Runtime.Serialization.FormatterServices]::GetUninitializedObject([ItemDrop+ItemData])
+    $item.m_shared=[Runtime.Serialization.FormatterServices]::GetUninitializedObject([ItemDrop+ItemData+SharedData])
+    $item.m_shared.m_itemType=$type
+    $item.m_shared.m_maxStackSize=50
+    $item.m_shared.m_name=$name
+    $item.m_quality=1
+    $item.m_stack=$amount
+    $item.m_gridPos=[Vector2i]::new(0,$row)
+    return $item
+}
+$eligible=$quick.GetMethod('Material',$static)
+foreach ($type in 'Material','Consumable','Trophy','Helmet','Ammo','Tool','OneHandedWeapon'){
+    foreach ($row in -1,0,3,4,5){
+        $item=New-Stack Wood 8 $row $type
+        if ($eligible.Invoke($null,@($item)) -ne ($type -eq 'Material' -and $row -ge 0 -and $row -lt 4)) {throw "Deposit filter $row $type"}
+        $item.m_equipped=$true
+        if ($eligible.Invoke($null,@($item))) {throw 'Took equipped item'}
+    }
+}
+$stack=$quick.GetMethod('Stack',$static)
+$bag=[Inventory]::new('Pack',$null,8,6)
+$box=[Inventory]::new('Chest',$null,1,1)
+$bag.GetAllItems().Add((New-Stack Wood 10))
+$bag.GetAllItems().Add((New-Stack Coal 4 2))
+$box.GetAllItems().Add((New-Stack Wood 47 0))
+$bag.GetAllItems()[0].m_cheated=$true
+if ($stack.Invoke($null,@($bag,$box)) -ne 0) {throw 'Targeted merge lost provenance'}
+$bag.GetAllItems()[0].m_cheated=$false
+if ($stack.Invoke($null,@($bag,$box)) -ne 3 -or $stack.Invoke($null,@($bag,$box)) -ne 0) {throw 'Partial transfer or repeat failed'}
+if ($bag.CountItems('Wood',-1,$true) -ne 7 -or $bag.CountItems('Coal',-1,$true) -ne 4) {throw 'Unexpected material loss'}
+$box=[Inventory]::new('Chest',$null,2,1)
+if ($stack.Invoke($null,@($bag,$box)) -ne 0) {throw 'Empty chest took unmatched materials'}
+$box.GetAllItems().Add((New-Stack Wood 47 0))
+if ($stack.Invoke($null,@($bag,$box)) -ne 7 -or $box.CountItems('Wood',-1,$true) -ne 54 -or
+    $bag.CountItems('Coal',-1,$true) -ne 4) {throw 'Spill into free chest slot failed'}
+'Verified protected slots, access order, chest capacity and machine fill limits.'

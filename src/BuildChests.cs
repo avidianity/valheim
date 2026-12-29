@@ -143,7 +143,7 @@ namespace ValheimQoL
 
         // PrivateArea.CheckAccess always tests the local player. For an incoming RPC,
         // mirror its rule that any overlapping ward can grant the requester access.
-        private static bool WardAccess(Player player, Vector3 position)
+        internal static bool WardAccess(Player player, Vector3 position)
         {
             if (player == Player.m_localPlayer) return PrivateArea.CheckAccess(position, 0f, false, false);
             bool protectedArea = false;
@@ -243,7 +243,7 @@ namespace ValheimQoL
             return view && Storage.TryGetValue(view, out registered) && registered == chest;
         }
 
-        private static Player Requester(long sender)
+        internal static Player Requester(long sender)
         {
             foreach (Player player in Player.GetAllPlayers())
             {
@@ -252,6 +252,13 @@ namespace ValheimQoL
                 if (avatar && avatar.IsValid() && avatar.GetZDO().GetOwner() == sender) return player;
             }
             return null;
+        }
+
+        internal static bool IsChest(Container chest)
+        {
+            if (!chest) return false;
+            string name = Utils.GetPrefabName(chest.gameObject);
+            return name == "piece_chest_private" || ChestPrefabs.Contains(name);
         }
 
         private static void Grant(Container chest, ZNetView view, long sender, bool crafting)

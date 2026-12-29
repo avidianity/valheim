@@ -75,6 +75,9 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 | CraftFailure, CraftTiming | Exceptions during crafting and duration of station completion attempts |
 | RepairAll | Items repaired, worn items considered |
 | RepairFailure | Button setup or display 1, repair action 2 |
+| QuickDeposit | Target (chest 0, machine 1), number of items moved |
+| DepositFailure | Requested and accepted counts on refund, zeros on exception |
+| CartFailure | Cart tracking stopped for the session |
 | MapOpened, MapBackup | Pixels |
 | MapConnected | Subscriber count on host, zero on client |
 | MapStopped, MapJournalFailed | Open/load 1 or tick/save 2 respectively |

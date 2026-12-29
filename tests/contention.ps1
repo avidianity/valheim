@@ -26,6 +26,27 @@ foreach ($dll in 'netstandard','UnityEngine.CoreModule','UnityEngine','UnityEngi
         $changed = $copy.MainModule.GetType('Inventory').Methods | Where-Object Name -eq Changed
         $changed.Body.Instructions.Clear()
         $changed.Body.GetILProcessor().Emit([Mono.Cecil.Cil.OpCodes]::Ret)
+        # The offline host has no local Player and cannot load its Unity
+        # interfaces. Stub only the local-player inventory lookup used for
+        # achievement notifications, leaving the slot/stack mutations intact.
+        $slot = $copy.MainModule.GetType('Inventory').Methods | Where-Object {
+            $_.Name -eq 'AddItem' -and $_.Parameters.Count -eq 5
+        }
+        foreach ($op in $slot.Body.Instructions) {
+            if ($op.Operand.FullName -eq 'Player Player::m_localPlayer') {
+                $op.OpCode=[Mono.Cecil.Cil.OpCodes]::Ldnull
+                $op.Operand=$null
+            } elseif ($op.Operand.FullName -eq 'System.Boolean Player::m_localPlayerExists') {
+                $op.OpCode=[Mono.Cecil.Cil.OpCodes]::Ldc_I4_0
+                $op.Operand=$null
+            } elseif ($op.Operand.FullName -eq 'Inventory Humanoid::GetInventory()') {
+                $op.OpCode=[Mono.Cecil.Cil.OpCodes]::Nop
+                $op.Operand=$null
+            } elseif ($op.Operand.FullName -eq 'System.Void ZLog::Log(System.Object)') {
+                $op.OpCode=[Mono.Cecil.Cil.OpCodes]::Pop
+                $op.Operand=$null
+            }
+        }
         $buffer = [IO.MemoryStream]::new()
         $copy.Write($buffer)
         $bytes = $buffer.ToArray()

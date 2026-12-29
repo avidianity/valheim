@@ -8,11 +8,12 @@ namespace ValheimQoL
     [BepInIncompatibility("shudnal.ExtraSlots")]
     public sealed class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.4.2";
+        internal const string Version = "0.4.3";
         private const string Id = "avidianity.ValheimQoL";
         internal static bool EnabledSlots, PlantingEnabled, SharedMap, ChestBuilding, ChestCrafting;
         internal static bool BuildToggleAllowed, FirstPersonEnabled, VerticalMelee;
         internal static KeyCode BuildKey, FirstPersonKey;
+        internal static KeyCode DepositKey;
         internal static float BuildRadius;
         internal static BepInEx.Logging.ManualLogSource Log;
         internal static bool CameraDiagnostics;
@@ -38,6 +39,8 @@ namespace ValheimQoL
         private void Awake()
         {
             Log = Logger;
+            DepositKey = Config.Bind("Interaction", "DepositKey", KeyCode.F,
+                "Stack matching materials or fill the machine input under the crosshair. None disables.").Value;
             VerticalMelee = Config.Bind("Combat", "VerticalMelee", true,
                 "Aim local melee swings up and down slopes with the crosshair.").Value;
             CameraDiagnostics = Config.Bind("Diagnostics", "CameraSamples", true,
@@ -83,6 +86,7 @@ namespace ValheimQoL
         private void LateUpdate()
         {
             Diagnostics.Tick(Time.unscaledTime);
+            CartMap.Tick(Time.unscaledTime);
             if (SharedMap)
             {
                 long start = Diagnostics.StartTimer();

@@ -46,6 +46,7 @@ namespace ValheimQoL
             else
             {
                 rpc.Register<int>(Begin, Accept);
+                rpc.Register<ZPackage>(CartMap.Channel, ReceiveCarts);
                 rpc.Register(ResendArea, sender => { if (sender == upstream && Ready) MapExploration.Resend(); });
                 rpc.Register(Loaded, sender => { if (sender == upstream) initialPins = true; });
                 rpc.Register<string, ZPackage>(Resolution, Resolve);
@@ -197,6 +198,24 @@ namespace ValheimQoL
 
         [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "HidePinTextInput")]
         private static void NamedPin() { nextPins = 0; }
+
+        internal static bool HasSubscribers { get { return clients.Count != 0; } }
+
+        internal static void SendCarts(ZPackage data)
+        {
+            foreach (var rpc in clients.Keys) SendPayload(rpc, CartMap.Channel, data);
+        }
+
+        private static void ReceiveCarts(ZRpc sender, ZPackage data)
+        {
+            if (!Ready || sender != upstream || !local) return;
+            try
+            {
+                CartMap.Receive(data);
+                Diagnostics.Count(DiagEvent.MapBytesReceived, data.Size());
+            }
+            catch (Exception e) { Warn(e); }
+        }
 
         private static void SendPayload(ZRpc rpc, string method, ZPackage data)
         {
@@ -403,6 +422,7 @@ namespace ValheimQoL
 
         private static void ResetClient()
         {
+            CartMap.ClearPositions();
             Ready = initialPins = false;
             upstream = null;
             joiningPlayer = 0;

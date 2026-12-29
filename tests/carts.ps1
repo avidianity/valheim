@@ -1,0 +1,35 @@
+. "$PSScriptRoot\map.ps1"
+$static=[Reflection.BindingFlags]'NonPublic,Static'
+$cart=$mod.GetType('ValheimQoL.CartMap',$true)
+$points=[Collections.Generic.List[UnityEngine.Vector3]]::new()
+function Send-CartSnapshot {
+    $packet=$cart.GetMethod('Encode',$static).Invoke($null,(,$points))
+    $cart.GetMethod('Receive',$static).Invoke($null,@([ZPackage]::new($packet.GetArray())))
+}
+$points.Add([UnityEngine.Vector3]::new(4,5,6))
+Send-CartSnapshot
+$received=$cart.GetField('positions',$static).GetValue($null)
+if ($received.Count -ne 1 -or $received[0].x -ne 4) {throw 'Missing cart'}
+$points[0]=[UnityEngine.Vector3]::new(10,8,-20)
+Send-CartSnapshot
+if ($received.Count -ne 1 -or $received[0].z -ne -20) {throw 'Cart did not move'}
+foreach ($bytes in @([byte[]](1,0,0,0),[byte[]](0,0,0,0,1),[byte[]](1,2,0,0),[byte[]](1,0,0,0,0,0,192,127,0,0,0,0,0,0,0,0))){
+    try {
+        $cart.GetMethod('Receive',$static).Invoke($null,@([ZPackage]::new($bytes)))
+        throw 'Invalid cart data accepted'
+    } catch [IO.InvalidDataException] {}
+    if ($received.Count -ne 1 -or $received[0].z -ne -20) {throw 'Bad packet erased positions'}
+}
+$points.Clear()
+Send-CartSnapshot
+if ($received.Count -ne 0) {throw 'Destroyed cart left a marker'}
+$rows=$mod.GetType('ValheimQoL.CartIcon').GetField('rows',$static).GetValue($null)
+foreach ($row in $rows) {if ($row.Length -ne 24 -or $row -match '[^.#abe]') {throw 'Invalid sprite'}}
+$binary=[Mono.Cecil.AssemblyDefinition]::ReadAssembly("$PSScriptRoot\..\artifacts\ValheimQoL.dll")
+try {
+    $body=($binary.MainModule.GetType('ValheimQoL.CartMap').Methods | Where-Object Name -eq UpdateMarkers).Body.Instructions
+    $save=$body | Where-Object {$_.Operand.Name -eq 'm_save'}
+    if ($save.Previous.OpCode.Name -ne 'ldc.i4.0' -or $body.Operand.Name -contains 'AddPin' -or
+        $body.Operand.Name -notcontains 'RemovePin') {throw 'Cart marker persistence changed'}
+} finally { $binary.Dispose() }
+'Verified transient cart positions, movement, removal, packet validation and sprite.'

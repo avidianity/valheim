@@ -1,0 +1,93 @@
+using System;
+using HarmonyLib;
+using UnityEngine;
+using Item = ItemDrop.ItemData;
+
+namespace ValheimQoL
+{
+    internal static class MachineFill
+    {
+        // These are the same owner-side mutations used by RPC_AddOre and
+        // RPC_AddFuel. One effect and inventory change per batch avoid a
+        // burst of RPCs and notifications for every piece of wood.
+        private static readonly Func<Smelter, int> Queued = Bind<Func<Smelter, int>>("GetQueueSize");
+        private static readonly Func<Smelter, float> Fuel = Bind<Func<Smelter, float>>("GetFuel");
+        private static readonly Action<Smelter, float> SetFuel = Bind<Action<Smelter, float>>("SetFuel");
+        private static readonly Action<Smelter, string, bool> Queue = Bind<Action<Smelter, string, bool>>("QueueOre");
+
+        private static T Bind<T>(string name) where T : class
+        {
+            return (T)(object)Delegate.CreateDelegate(typeof(T), AccessTools.Method(typeof(Smelter), name));
+        }
+
+        internal static int Capacity(int maximum, float used)
+        {
+            if (maximum <= 0 || !(used >= 0f && used < maximum)) return 0;
+            return maximum - (int)Math.Ceiling(used);
+        }
+
+        internal static int Load(Player player, Smelter machine, Switch input)
+        {
+            var bag = player.GetInventory();
+            bool fuel = input == machine.m_addWoodSwitch;
+            int moved = 0;
+            if (fuel && machine.m_fuelItem)
+                moved = Transfer(machine, bag, machine.m_fuelItem, true);
+            else if (input == machine.m_addOreSwitch)
+            {
+                foreach (var conversion in machine.m_conversion)
+                {
+                    if (Queued(machine) >= machine.m_maxOre) break;
+                    if (!conversion.m_from) continue;
+                    moved += Transfer(machine, bag, conversion.m_from, false);
+                }
+            }
+            if (moved > 0)
+            {
+                var effects = fuel ? machine.m_fuelAddedEffects : machine.m_oreAddedEffects;
+                effects.Create(machine.transform.position, machine.transform.rotation);
+            }
+            return moved;
+        }
+
+        private static int Transfer(Smelter machine, Inventory bag, ItemDrop source, bool fuel)
+        {
+            string prefab = source.gameObject.name;
+            int moved = 0;
+            foreach (var item in bag.GetAllItems().ToArray())
+            {
+                if (!QuickDeposit.Material(item) || !item.m_dropPrefab || item.m_dropPrefab.name != prefab) continue;
+                float used = fuel ? Fuel(machine) : Queued(machine);
+                int count = Math.Min(item.m_stack, Capacity(fuel ? machine.m_maxFuel : machine.m_maxOre, used));
+                if (count == 0) break;
+                moved += Add(machine, bag, item, prefab, fuel, used, count);
+            }
+            return moved;
+        }
+
+        private static int Add(Smelter machine, Inventory bag, Item item, string prefab, bool fuel, float used, int count)
+        {
+            var view = machine.GetComponent<ZNetView>();
+            if (!view || !view.IsValid() || !view.IsOwner() || !bag.RemoveItem(item, count)) return 0;
+            int accepted = 0;
+            try
+            {
+                if (fuel) SetFuel(machine, used + count);
+                else for (int i = 0; i < count; ++i) Queue(machine, prefab, item.m_cheated);
+            }
+            finally
+            {
+                float current = fuel ? Fuel(machine) : Queued(machine);
+                accepted = Math.Max(0, Math.Min(count, (int)Math.Round(current - used)));
+                if (accepted < count)
+                {
+                    var refund = item.Clone();
+                    refund.m_stack = count - accepted;
+                    if (!bag.AddItem(refund)) throw new InvalidOperationException("Unable to restore rejected input");
+                    Diagnostics.Event(DiagEvent.DepositFailure, count, accepted);
+                }
+            }
+            return accepted;
+        }
+    }
+}

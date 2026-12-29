@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
+using UnityEngine;
 
 namespace ValheimQoL
 {
@@ -51,6 +53,22 @@ namespace ValheimQoL
             return result;
         }
 
+        [StructLayout(LayoutKind.Explicit)]
+        private struct FloatBits
+        {
+            [FieldOffset(0)] internal float Value;
+            [FieldOffset(0)] internal int Bits;
+        }
+
+        // Same IEEE 754 layout as ZPackage.Write(Vector3), also supported
+        // by the .NET Framework test runner. Avoid allocating per coordinate.
+        internal static void WritePosition(ZPackage packet, Vector3 point)
+        {
+            packet.Write(new FloatBits { Value = point.x }.Bits);
+            packet.Write(new FloatBits { Value = point.y }.Bits);
+            packet.Write(new FloatBits { Value = point.z }.Bits);
+        }
+
         internal static ZPackage Pin(SharedPin pin)
         {
             var packet = new ZPackage();
@@ -58,11 +76,7 @@ namespace ValheimQoL
             packet.Write(pin.Revision);
             packet.Write(pin.Deleted);
             packet.Write(pin.Type);
-            // Same IEEE 754 layout as ZPackage.Write(Vector3), also supported
-            // by the .NET Framework test runner used outside the Unity process.
-            packet.Write(BitConverter.ToInt32(BitConverter.GetBytes(pin.Position.x), 0));
-            packet.Write(BitConverter.ToInt32(BitConverter.GetBytes(pin.Position.y), 0));
-            packet.Write(BitConverter.ToInt32(BitConverter.GetBytes(pin.Position.z), 0));
+            WritePosition(packet, pin.Position);
             packet.Write(pin.Checked);
             packet.Write(pin.Name ?? "");
             return packet;

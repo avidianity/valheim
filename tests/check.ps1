@@ -137,6 +137,19 @@ foreach ($method in $plugin.Types.Methods) {
 foreach ($id in $states.Keys) {
     if ($states[$id].writer -ne $states[$id].reader) { throw "Unpaired Harmony state for $id" }
 }
+# F must be handled after targeting and before a possible guardian power.
+$player = $gameTypes.GetType('Player')
+$inputLoop = ($player.Methods | Where-Object Name -eq 'Update').Body.Instructions
+$hover = @($inputLoop | Where-Object { $_.Operand.Name -eq 'UpdateHover' })
+$power = @($inputLoop | Where-Object { $_.Operand.Name -eq 'StartGuardianPower' })
+if ($hover.Count -ne 1 -or $power.Count -ne 1 -or $hover[0].Offset -ge $power[0].Offset) {throw 'Review interaction priority'}
+foreach ($sig in 'System.Int32 Smelter::GetQueueSize()', 'System.Single Smelter::GetFuel()',
+    'System.Void Smelter::SetFuel(System.Single)', 'System.Void Smelter::QueueOre(System.String,System.Boolean)',
+    'System.Boolean Container::CheckAccess(System.Int64)') {
+    $class = ($sig.Split(' ')[1] -split '::')[0]
+    $methods = @($gameTypes.GetType($class).Methods | Where-Object { !$_.IsStatic -and $_.FullName -eq $sig })
+    if ($methods.Count -ne 1) {throw "Review deposit binding $sig"}
+}
 # Repair All uses the native eligibility predicate and panel refresh methods.
 $gui = $gameTypes.GetType('InventoryGui')
 $attack = $gameTypes.GetType('Attack')
@@ -164,7 +177,6 @@ if ($awards.Count -ne 1 -or $index -lt 8 -or $repair[$index-1].OpCode.Name -ne '
     throw 'Review crafting skill awarded by vanilla repair'
 }
 # The plugin binds the private input filter once and processes the toggle in GetCameraPosition.
-$player = $gameTypes.GetType('Player')
 $containerFields = $gameTypes.GetType('Container').Fields
 foreach ($field in @{m_loading='System.Boolean';m_lastRevision='System.UInt32'}.GetEnumerator()) {
     $found = @($containerFields | Where-Object { $_.Name -eq $field.Key -and $_.IsPrivate -and

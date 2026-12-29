@@ -13,7 +13,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="src\**\*.cs" />
-    <Reference Include="$(Core)\0Harmony.dll;$(Core)\BepInEx.dll;$(Managed)\mscorlib.dll;$(Managed)\System.dll;$(Managed)\System.Core.dll;$(Managed)\netstandard.dll;$(Managed)\assembly_valheim.dll;$(Managed)\assembly_utils.dll;$(Managed)\assembly_guiutils.dll;$(Managed)\Splatform.dll;$(Managed)\UnityEngine.dll;$(Managed)\UnityEngine.CoreModule.dll;$(Managed)\UnityEngine.UI.dll;$(Managed)\UnityEngine.UIModule.dll;$(Managed)\UnityEngine.TextRenderingModule.dll;$(Managed)\Unity.TextMeshPro.dll">
+    <Reference Include="$(Core)\0Harmony.dll;$(Core)\BepInEx.dll;$(Managed)\mscorlib.dll;$(Managed)\System.dll;$(Managed)\System.Core.dll;$(Managed)\netstandard.dll;$(Managed)\assembly_valheim.dll;$(Managed)\assembly_utils.dll;$(Managed)\assembly_guiutils.dll;$(Managed)\Splatform.dll;$(Managed)\SoftReferenceableAssets.dll;$(Managed)\UnityEngine.dll;$(Managed)\UnityEngine.CoreModule.dll;$(Managed)\UnityEngine.InputLegacyModule.dll;$(Managed)\Unity.InputSystem.dll;$(Managed)\UnityEngine.PhysicsModule.dll;$(Managed)\UnityEngine.UI.dll;$(Managed)\UnityEngine.UIModule.dll;$(Managed)\UnityEngine.TextRenderingModule.dll;$(Managed)\Unity.TextMeshPro.dll">
       <Private>False</Private>
     </Reference>
   </ItemGroup>

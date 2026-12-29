@@ -4,34 +4,59 @@ using HarmonyLib;
 namespace ValheimQoL
 {
     [HarmonyPatch]
-    internal static class SlotHandshake
+    internal static class FeatureHandshake
     {
-        private const string Query = "ValheimQoL.Slots.Query";
-        private const string Reply = "ValheimQoL.Slots.Reply";
+        // Camera settings are local. Only features that affect saved data need to match.
+        private static bool Required { get { return Plugin.EnabledSlots || Plugin.PlantingEnabled; } }
+        private static string Protocol
+        {
+            get { return Plugin.Version + ":" + Plugin.EnabledSlots + ":" + Plugin.PlantingEnabled; }
+        }
+
+        internal static bool PlantingAllowed
+        {
+            get
+            {
+                var net = ZNet.instance;
+                if (!Plugin.PlantingEnabled || !net) return false;
+                return net.IsServer() || Matches(net.GetServerRPC());
+            }
+        }
+
+        private static bool Matches(ZRpc rpc)
+        {
+            string version;
+            return rpc != null && Versions.TryGetValue(rpc, out version) && version == Protocol;
+        }
+
+        private const string Query = "ValheimQoL.Features.Query";
+        private const string Reply = "ValheimQoL.Features.Reply";
         private static readonly ConditionalWeakTable<ZRpc, string> Versions =
             new ConditionalWeakTable<ZRpc, string>();
 
         [HarmonyPostfix, HarmonyPatch(typeof(ZNet), "OnNewConnection")]
         private static void Register(ZNet __instance, ZNetPeer __0)
         {
-            if (!Plugin.EnabledSlots) return;
+            if (!Required) return;
             ZRpc rpc = __0.m_rpc;
             if (__instance.IsServer())
             {
                 rpc.Register<string>(Reply, ReceiveVersion);
                 // Ordered RPCs put this before ClientHandshake and the reply before PeerInfo.
-                rpc.Invoke(Query);
+                rpc.Invoke(Query, Protocol);
             }
             else
             {
                 // A vanilla server never asks, so it receives only vanilla messages.
-                rpc.Register(Query, SendVersion);
+                rpc.Register<string>(Query, SendVersion);
             }
         }
 
-        private static void SendVersion(ZRpc rpc)
+        private static void SendVersion(ZRpc rpc, string serverVersion)
         {
-            rpc.Invoke(Reply, Plugin.Version);
+            rpc.Unregister(Query);
+            Versions.Add(rpc, serverVersion);
+            rpc.Invoke(Reply, Protocol);
         }
 
         private static void ReceiveVersion(ZRpc rpc, string version)
@@ -43,12 +68,9 @@ namespace ValheimQoL
         [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "RPC_PeerInfo")]
         private static bool CheckVersion(ZNet __instance, ZRpc __0)
         {
-            if (!Plugin.EnabledSlots || !__instance.IsServer()) return true;
-            string version;
-            if (Versions.TryGetValue(__0, out version) && version == Plugin.Version) return true;
-
-            ZLog.LogWarning("ValheimQoL requires slots enabled and version " + Plugin.Version +
-                ". Client slots are missing, disabled or incompatible.");
+            if (!Required || !__instance.IsServer()) return true;
+            if (Matches(__0)) return true;
+            ZLog.LogWarning("ValheimQoL requires matching version:slots:planting " + Protocol);
             __0.Invoke("Error", (int)ZNet.ConnectionStatus.ErrorVersion);
             return false;
         }

@@ -6,6 +6,55 @@ directory if Steam is installed outside the default location. The project
 references your installed game and BepInEx assemblies. The only file to deploy
 is `artifacts\ValheimQoL.dll`.
 
+## Camera controls
+
+| Action | Default |
+| --- | --- |
+| Toggle build camera with a placement tool equipped | B |
+| Move camera | Movement keys or left stick |
+| Ascend / descend | Jump / crouch |
+| Move faster | Hold run |
+| Toggle first person | F6 |
+
+The build camera pauses first person and leaves the character in place.
+Unequip the tool or toggle again to return. Camera travel defaults to 10 m
+from the player. Normal placement distance, resources and ward checks remain
+in effect. First person uses the player's eye position and hides the local
+character during rendering, except for items attached to the hands.
+
+Edit the generated `[Camera]` settings in `BepInEx/config/avidianity.ValheimQoL.cfg`
+and restart. Each player can choose their own `BuildKey`, `FirstPersonKey`,
+`BuildRadius` (1 to 20 m), `BuildCamera` and `FirstPerson` settings.
+Use different keys. Avoid running other camera mods simultaneously.
+
+Control and behavior references were [Build Camera](https://github.com/gittywithexcitement/ValheimBuildCamera)
+and [FirstPersonMode](https://github.com/AzumattDev/FirstPersonMode).
+Both features are implemented independently in this project.
+
+## Cultivator
+
+The `[Cultivator]` setting `Planting` is enabled by default. Both players and
+the server must agree on it. The cultivator can show recipes on an unmodded
+server, but this plugin blocks placing them there.
+
+The plugin defines 27 recipes based on the feature list of
+[Plant Everything](https://thunderstore.io/c/valheim/p/Advize/PlantEverything/).
+Only persistent prefabs with a usable resource icon are registered. Check
+the BepInEx log for the actual recipe count after joining a world.
+
+| Group | Cost per placement |
+| --- | --- |
+| Raspberry, blueberry, cloudberry, lingonberry | 5 matching berries |
+| Red, yellow and blue mushrooms, thistle, dandelion, smoke puff, fiddlehead | 5 matching harvest items |
+| Small trees, bushes, shrubs, fern and vines | Seeds, cones or wood as shown in the recipe |
+| Autumn birch, ancient tree, Yggdrasil shoot, scorched tree | 2 birch seeds or 20 of the matching wood |
+
+The game saves the original plant objects. Harvest amounts and respawn times
+come from those objects. The last four trees appear mature immediately.
+Plants are not refundable build pieces and some cannot be removed with tools.
+Test in a separate world. This version does not add seed drops, growth controls,
+or planting overlays. Do not combine with another planting overhaul.
+
 ## Dedicated slots
 
 The inventory adds one slot each for helmet, chest, legs, cape, utility and
@@ -19,17 +68,24 @@ was a design reference and is incompatible with this plugin.
 
 Back up the world and characters. Use a disposable world and fresh characters
 on a test server. Copy the DLL into BepInEx/plugins on each stopped instance.
-The enabled server checks for matching plugin versions and enabled slots.
+Servers running either inventory or planting features require the same plugin
+version and matching dedicated slot and planting settings on clients.
 Automatic distribution with Auto Mod Sync has not been verified.
 
 1. Run `tests/check.ps1` after building to check patch signatures against the
    installed game. Run `codeint check` for code quality.
-2. Connect two clients. Confirm a missing or mismatched client is rejected.
-3. Drag, equip, unequip and swap gear. Check invalid drops, full bags, weight,
+2. Test both cameras, including opening menus, swapping weapons and armor,
+   swimming, teleporting, death, leaving the world and returning. Verify camera
+   travel does not increase build reach and the other player still sees your body.
+3. Connect two clients. Confirm a missing or mismatched client is rejected.
+4. Drag, equip, unequip and swap gear. Check invalid drops, full bags, weight,
    stack splitting, food use, ammo consumption and controller navigation.
-4. Record every stack, save, reconnect, restart the server and compare counts.
+5. Record every stack, save, reconnect, restart the server and compare counts.
    Repeat after death, including partial recovery and taking the entire grave.
-5. Test removal on a copy. Recover all graves first. Set `DedicatedSlots = false`
+6. Test the cultivator in a disposable world. Check placement costs, ward
+   restrictions, harvest and regrowth, visibility to the second player and
+   persistence after a restart. Check that a rejected placement costs nothing.
+7. Test removal on a copy. Recover all graves first. Set `DedicatedSlots = false`
    in `BepInEx/config/avidianity.ValheimQoL.cfg` on the server and clients.
    Restart with the plugin still installed, empty the extra cells, save,
    reconnect and check counts before removing the DLL.

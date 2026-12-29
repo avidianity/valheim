@@ -19,6 +19,18 @@ foreach ($method in $plugin.Types.Methods) {
         }
         if ($targets.Count -ne 1) { throw "Missing or ambiguous target $type.$name" }
         $target = $targets[0]
+        $transpiler = $method.CustomAttributes | Where-Object { $_.AttributeType.Name -eq 'HarmonyTranspiler' }
+        if ($transpiler) {
+            $hooks = @($target.Body.Instructions | Where-Object {
+                $_.Operand.FullName -eq 'UnityEngine.GameObject UnityEngine.Component::get_gameObject()'
+            })
+            if ($name -ne 'PlacePiece' -or $hooks.Count -ne 1 -or
+                $hooks[0].Previous.OpCode.Name -ne 'ldarg.1') {
+                throw 'Review planting prefab selection before building for this game version'
+            }
+            $count++
+            continue
+        }
         foreach ($p in $method.Parameters) {
             $key = $p.Name
             if ($key -eq '__state') { continue }
@@ -29,12 +41,22 @@ foreach ($method in $plugin.Types.Methods) {
                 '^__result$' { $target.ReturnType }
                 '^[^_]' { ($target.Parameters | Where-Object Name -eq $key).ParameterType }
             }
-            if ($expected.FullName -ne $p.ParameterType.FullName.TrimEnd('&')) {
+            if (!$expected -or $expected.FullName.TrimEnd('&') -ne $p.ParameterType.FullName.TrimEnd('&')) {
                 throw "Invalid $type.$name injection $p ($expected)"
             }
         }
         $count++
     }
 }
+# The plugin binds the private input filter once and processes the toggle in GetCameraPosition.
+$player = $gameTypes.GetType('Player')
+$filter = @($player.Methods | Where-Object {
+    $_.Name -eq 'TakeInput' -and !$_.IsStatic -and !$_.Parameters.Count -and
+        $_.ReturnType.FullName -eq 'System.Boolean'
+})
+if ($filter.Count -ne 1) { throw 'Player.TakeInput signature changed' }
+$camera = $gameTypes.GetType('GameCamera').Methods | Where-Object Name -eq 'UpdateCamera'
+$calls = @($camera.Body.Instructions | Where-Object { $_.Operand.Name -eq 'GetCameraPosition' })
+if ($calls.Count -ne 1) { throw 'Review first-person toggle timing for this game build' }
 if (!$count) { throw 'No patches discovered' }
 "Verified $count Harmony targets and injected parameters."

@@ -125,12 +125,15 @@ Back up the world and characters. Use a disposable world and fresh characters
 on a test server. Copy the DLL into BepInEx/plugins on each stopped instance.
 Servers running shared features require the same plugin version and matching
 dedicated slot, planting and shared map settings on clients.
-AutoModSync 2.6.1 packaged the plugin in a local startup test. First join,
-client installation and reconnect still need testing. Preinstall the same
-DLL on both clients for the first rehearsal.
+AutoModSync 2.6.1 packaged the plugin and verified an already installed DLL
+on a local dedicated server. Automatic installation on a fresh client still
+needs testing. Preinstall the same DLL on both clients for the first rehearsal.
 
-For an existing world, stop the server and copy the matching `.db` and
-`.fwl` files together. Both players should separately back up their characters.
+Use a completed automatic backup or stop the server before copying a live save.
+For a chunked world, copy the entire world folder including all chunks,
+the manifest, and matching `.db2`, `.fwl2` and `.ok` files. For a legacy world
+copy the matching `.db` and `.fwl` files together. Both players should
+separately back up their characters.
 Rehearse with copies on an unlisted server using a separate save directory.
 Keep the original backups untouched. After the first run, include the shared
 map and its backup in server snapshots. Keep these files out of client sync.

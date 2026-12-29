@@ -103,6 +103,7 @@ namespace ValheimQoL
         private static readonly CraftStock stock = new CraftStock();
         private static CraftingStation cached;
         private static float expires;
+        private static bool paymentView;
         private static BuildPayment active;
         private static readonly CraftWait wait = new CraftWait();
         private static object waitingAt;
@@ -143,6 +144,7 @@ namespace ValheimQoL
 
         internal static void Invalidate()
         {
+            paymentView = false;
             if (expires == 0f) return;
             expires = 0;
             stock.Clear();
@@ -161,6 +163,7 @@ namespace ValheimQoL
             var chests = BuildChests.Nearby(player, paying, station);
             foreach (var chest in chests) stock.Add(chest.GetInventory());
             cached = station;
+            paymentView = paying;
             expires = Time.unscaledTime + 0.25f;
             return chests;
         }
@@ -176,8 +179,52 @@ namespace ValheimQoL
 
         private static int Count(Inventory bag, string name, int quality, bool world)
         {
-            int carried = bag.CountItems(name, quality, world);
+            int carried;
+            return Combined(bag, name, quality, world, out carried);
+        }
+
+        private static int Combined(Inventory bag, string name, int quality, bool world, out int carried)
+        {
+            carried = bag.CountItems(name, quality, world);
             return world && name != null && Preview(bag) ? carried + stock.Count(name, quality) : carried;
+        }
+
+        // Vanilla writes the localized name before counting this ingredient.
+        // Cache one breakdown per visible row instead of formatting every frame.
+        private sealed class Breakdown
+        {
+            private string label, text;
+            private int bag, chests;
+
+            internal string Format(string title, int carried, int stored)
+            {
+                if (text == null || title != label || carried != bag || stored != chests)
+                {
+                    label = title;
+                    bag = carried;
+                    chests = stored;
+                    text = title + "\nCarried " + bag + " + nearby chests " + chests + " = " + (bag + chests);
+                }
+                return text;
+            }
+        }
+
+        private static readonly Dictionary<UITooltip, Breakdown> tips = new Dictionary<UITooltip, Breakdown>();
+
+        [HarmonyPrefix, HarmonyPatch(typeof(InventoryGui), "OnDestroy")]
+        private static void ClearTips() { tips.Clear(); }
+
+        private static int DisplayCount(Inventory bag, string name, int quality, bool world, Transform row)
+        {
+            int carried;
+            int total = Combined(bag, name, quality, world, out carried);
+            if (!Plugin.ChestCrafting || !Player.m_localPlayer || !Player.m_localPlayer.GetCurrentCraftingStation()) return total;
+            var tip = row.GetComponent<UITooltip>();
+            if (!tip) return total;
+            Breakdown entry;
+            if (!tips.TryGetValue(tip, out entry)) tips.Add(tip, entry = new Breakdown());
+            tip.m_text = entry.Format(tip.m_text, carried, total - carried);
+            return total;
         }
 
         // Vanilla uses this item's quality to calculate the output for
@@ -298,6 +345,8 @@ namespace ValheimQoL
         [HarmonyFinalizer, HarmonyPatch(typeof(InventoryGui), "DoCrafting")]
         private static void End(State __state, Exception __exception)
         {
+            // Includes aborted attempts and ownership retries with no debit.
+            if (paymentView) Invalidate();
             if (active != null) BuildChests.EndIntent();
             active = __state.Previous;
             if (__exception != null) Diagnostics.Event(DiagEvent.CraftFailure);
@@ -313,6 +362,10 @@ namespace ValheimQoL
 
         private static void Commit()
         {
+            // A payment scan excludes chests awaiting a revision. Even when
+            // the backpack covered the entire cost, discard that scan before
+            // vanilla rebuilds the recipe list for the next craft.
+            if (paymentView) Invalidate();
             if (active == null) return;
             var draws = active.Finish(true);
             if (draws == null) return;
@@ -365,7 +418,12 @@ namespace ValheimQoL
         [HarmonyTranspiler, HarmonyPatch(typeof(InventoryGui), "SetupRequirement")]
         private static IEnumerable<CodeInstruction> Display(IEnumerable<CodeInstruction> instructions)
         {
-            return Counts(instructions);
+            var code = new List<CodeInstruction>(instructions);
+            var count = AccessTools.Method(typeof(Inventory), "CountItems");
+            int index = code.FindIndex(c => c.Calls(count));
+            Replace(code, typeof(Inventory), "CountItems", null, "DisplayCount");
+            code.Insert(index, new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(code[index]));
+            return code;
         }
 
         [HarmonyTranspiler, HarmonyPatch(typeof(Player), "GetFirstRequiredItem")]

@@ -37,6 +37,11 @@ foreach ($method in $plugin.Types.Methods) {
                     if ($counts.Count -ne 1 -or $counts[0].Previous.OpCode.Name -ne 'ldc.i4.1') {
                         throw "Review station material count in $name"
                     }
+                    if ($name -eq 'SetupRequirement') {
+                        $label = @($il | Where-Object { $_.Operand.FullName -eq 'System.String UITooltip::m_text' })
+                        if (!$target.IsStatic -or $target.Parameters[0].ParameterType.FullName -ne 'UnityEngine.Transform' -or
+                            $label.Count -ne 1 -or $label[0].Offset -ge $counts[0].Offset) {throw 'Review ingredient tooltip'}
+                    }
                     if ($name -eq 'GetFirstRequiredItem') {
                         $choice = @($il | Where-Object {
                             $_.Operand.FullName -eq 'ItemDrop/ItemData Inventory::GetItem(System.String,System.Int32,System.Boolean)'

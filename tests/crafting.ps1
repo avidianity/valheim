@@ -28,6 +28,89 @@ function Add-TestMaterial($inv,$name,$units,$level,$world=0,$tagged=$false) {
     $item.m_cheated=$tagged
     $inv.GetAllItems().Add($item)
 }
+# Run the same Count wrapper as the red ingredient label (-1) and the
+# craft button (quality 1). Only substitute station discovery in memory.
+$copy = [Mono.Cecil.AssemblyDefinition]::ReadAssembly([IO.MemoryStream]::new([IO.File]::ReadAllBytes($PluginPath)))
+$copy.MainModule.AssemblyResolver.AddSearchDirectory("$game\valheim_Data\Managed")
+$copy.MainModule.AssemblyResolver.AddSearchDirectory("$game\BepInEx\core")
+$preview = $copy.MainModule.GetType('ValheimQoL.CraftFromChests').Methods | Where-Object Name -eq Preview
+$preview.Body.Instructions.Clear()
+$preview.Body.Variables.Clear()
+$il = $preview.Body.GetILProcessor()
+$il.Emit([Mono.Cecil.Cil.OpCodes]::Ldc_I4_1)
+$il.Emit([Mono.Cecil.Cil.OpCodes]::Ret)
+$buffer = [IO.MemoryStream]::new()
+$copy.Write($buffer)
+$menu = [Reflection.Assembly]::Load($buffer.ToArray())
+$copy.Dispose()
+$buffer.Dispose()
+$menuCraft = $menu.GetType('ValheimQoL.CraftFromChests')
+$menuStock = $menuCraft.GetField('stock',$static).GetValue($null)
+$menuCount = $menuCraft.GetMethod('Count',$static)
+foreach ($stored in 5,6,9) {
+    $pack = New-TestStock
+    $chest = New-TestStock
+    Add-TestMaterial $pack '$item_copper' 4 1
+    Add-TestMaterial $chest '$item_copper' $stored 1
+    $inputs.Clear()
+    $inputs.Add($chest)
+    $menuStock.GetType().GetMethod('Clear',$flags).Invoke($menuStock,$null)
+    $menuStock.GetType().GetMethod('Add',$flags).Invoke($menuStock,@($chest))
+    foreach ($q in -1,1) {
+        $total = $menuCount.Invoke($null,@($pack,'$item_copper',$q,$true))
+        if ($total -ne 4+$stored) {throw "Wrong combined copper count for quality $q"}
+    }
+    $payment = [Activator]::CreateInstance($payType,$true)
+    $require.Invoke($payment,@('$item_copper',10))
+    $ready = $plan.Invoke($payment,@($pack,$inputs))
+    if ($ready -ne ($stored -ge 6)) {throw 'Wrong copper eligibility'}
+    if ($ready) {
+        $active.SetValue($null,$payment)
+        $pack.RemoveItem('$item_copper',10,-1,$true)
+        $commit.Invoke($null,$null)
+        $active.SetValue($null,$null)
+    }
+    if ($pack.CountItems('$item_copper',-1,$true) -ne $(if ($ready) {0} else {4}) -or
+        $chest.CountItems('$item_copper',-1,$true) -ne $(if ($ready) {$stored-6} else {$stored})) {
+        throw 'Split copper charge incorrect'
+    }
+}
+'Verified 4 carried copper plus 5, 6 or 9 stored for a cost of 10.'
+# Simulate a forge producing the final four bronze using only carried inputs.
+# Its payment view omitted a syncing chest. Vanilla rebuilds the recipe list
+# immediately after Commit, before the DoCrafting finalizer can run.
+$pack = New-TestStock
+$chest = New-TestStock
+$inputs.Clear()
+$inputs.Add($chest)
+Add-TestMaterial $chest '$item_bronze' 6 1
+Add-TestMaterial $chest '$item_roundlog' 3 1
+$menuStock.GetType().GetMethod('Clear',$flags).Invoke($menuStock,$null)
+$menuCraft.GetField('paymentView',$static).SetValue($null,$true)
+$menuCraft.GetField('expires',$static).SetValue($null,[single]30)
+Add-TestMaterial $pack '$item_bronze' 4 1
+$menuCraft.GetMethod('Commit',$static).Invoke($null,$null)
+if ($menuCraft.GetField('expires',$static).GetValue($null) -ne 0) {throw 'Forge payment leaked into the pickaxe menu'}
+$menuStock.GetType().GetMethod('Add',$flags).Invoke($menuStock,@($chest))
+$payment = [Activator]::CreateInstance($payType,$true)
+foreach ($row in @(@('$item_bronze',10),@('$item_roundlog',3))) {
+    foreach ($q in -1,1) {
+        if ($menuCount.Invoke($null,@($pack,$row[0],$q,$true)) -ne $row[1]) {throw 'Wrong pickaxe availability'}
+    }
+    $require.Invoke($payment,@($row[0],$row[1]))
+}
+if (!$plan.Invoke($payment,@($pack,$inputs))) {throw 'Fresh bronze not included in pickaxe payment'}
+$active.SetValue($null,$payment)
+$pack.RemoveItem('$item_bronze',10,-1,$true)
+$commit.Invoke($null,$null)
+$active.SetValue($null,$null)
+if ($pack.GetAllItems().Count -or $chest.GetAllItems().Count) {throw 'Incorrect pickaxe debit'}
+$tipType = $craft.GetNestedType('Breakdown',[Reflection.BindingFlags]::NonPublic)
+$tip = [Activator]::CreateInstance($tipType,$true)
+$format = $tipType.GetMethod('Format',$flags)
+if ($format.Invoke($tip,@('Bronze',4,6)) -notmatch '4 .* 6 = 10$' -or
+    $format.Invoke($tip,@('Bronze',5,5)) -notmatch '5 .* 5 = 10$') {throw 'Stale split tooltip'}
+'Verified fresh bronze plus stored bronze and core wood for a pickaxe.'
 $bag = New-TestStock
 $left = New-TestStock
 $right = New-TestStock

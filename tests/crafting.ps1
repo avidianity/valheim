@@ -91,11 +91,46 @@ $expiry = $craft.GetField('expires',$static)
 $expiry.SetValue($null,[single]12)
 $add.Invoke($cache,@($left))
 if (!$count.Invoke($cache,@('Fish',1))) {throw 'Missing cached fish'}
-$craft.GetMethod('Invalidate',$static).Invoke($null,$null)
+$nextCount = $mod.GetType('ValheimQoL.BuildFromChests').GetField('nextCount',$static)
+$nextCount.SetValue($null,[single]15)
+$mod.GetType('ValheimQoL.BuildChests').GetMethod('InvalidateMenus',$static).Invoke($null,$null)
+if ($nextCount.GetValue($null) -ne 0) {throw 'Hammer preview survived chest change'}
 if ($expiry.GetValue($null) -ne 0 -or $count.Invoke($cache,@('Fish',1)) -or
     $null -ne $example.Invoke($cache,@('Fish',1))) {throw 'Chest preview survived invalidation'}
-foreach ($hook in 'UseChanged','ContentsChanged','Forget') {
+foreach ($hook in 'UseChanged','ContentsChanged','Forget','RegisterStorage') {
     $method = $module.GetType('ValheimQoL.BuildChests').Methods | Where-Object Name -eq $hook
-    if ('Invalidate' -notin $method.Body.Instructions.Operand.Name) {throw "Missing stock invalidation in $hook"}
+    if ('InvalidateMenus' -notin $method.Body.Instructions.Operand.Name) {throw "Missing stock invalidation in $hook"}
 }
+# Simulate the vanilla timer reset immediately after each attempted craft.
+$wait = $craft.GetField('wait',$static).GetValue($null)
+$defer = $wait.GetType().GetMethod('Defer',$flags)
+$due = $wait.GetType().GetMethod('Due',$flags)
+$expired = $wait.GetType().GetMethod('Expired',$flags)
+$resume = $craft.GetMethod('Resume',$static)
+function Read-CraftTimer {
+    $timer = [object[]]@([single]-1)
+    $resume.Invoke($null,$timer)
+    return $timer[0]
+}
+# Scene teardown references Unity's CraftingStation. Check its call without
+# loading Unity's default interface methods into Windows PowerShell.
+Assert-CallOrder CraftFromChests Close ResetWait Invalidate
+foreach ($stop in 'CancelCraft','HideMenu','NewCraft') {
+    if (!$defer.Invoke($wait,@([single]10,[single]2))) {throw 'Transfer not deferred'}
+    $craft.GetMethod($stop,$static).Invoke($null,$null)
+    if ((Read-CraftTimer) -ne -1) {throw "Craft resumed after $stop"}
+}
+if ($defer.Invoke($wait,@([single]10,[single]-1))) {throw 'Inactive timer revived'}
+for ($i=0; $i -lt 8; $i++) {
+    $now = [single](10 + 0.25*$i)
+    if (!$due.Invoke($wait,@($now,[single]2))) {throw 'Retry missed'}
+    if (!$defer.Invoke($wait,@($now,[single]2)) -or (Read-CraftTimer) -ne 2) {throw 'Wait dropped'}
+    if ($due.Invoke($wait,@([single]($now+0.1),[single]2)) -or (Read-CraftTimer) -ne 2) {throw 'Retry not throttled'}
+}
+if (!$expired.Invoke($wait,@([single]12)) -or $defer.Invoke($wait,@([single]12,[single]2))) {throw 'Deadline extended'}
+if ((Read-CraftTimer) -ne -1) {throw 'Timeout resurrected timer'}
+$null = $defer.Invoke($wait,@([single]20,[single]2))
+if ((Read-CraftTimer) -ne 2 -or !$due.Invoke($wait,@([single]20.3,[single]2))) {throw 'Retry unavailable'}
+$craft.GetMethod('ResetWait',$static).Invoke($null,$null)
+if ((Read-CraftTimer) -ne -1) {throw 'Successful craft repeated'}
 'Passed crafting stock, split payments, quality selection, cancellation, retry and duplicate commit checks.'

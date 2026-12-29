@@ -160,6 +160,11 @@ foreach ($field in @{m_loading='System.Boolean';m_lastRevision='System.UInt32'}.
 }
 # The chest payment must be based on the same costs and run before the
 # backpack debit. Valheim also checks material provenance before spawning.
+$recipe = ($gameTypes.GetType('InventoryGui').Methods | Where-Object Name -eq 'UpdateRecipe').Body.Instructions
+$craft = @($recipe | Where-Object { $_.Operand.Name -eq 'DoCrafting' })
+if ($craft.Count -ne 1 -or $craft[0].Next.OpCode.Name -ne 'ldarg.0' -or
+    $craft[0].Next.Next.OpCode.Name -ne 'ldc.r4' -or $craft[0].Next.Next.Operand -ne -1 -or
+    $craft[0].Next.Next.Next.Operand.Name -ne 'm_craftTimer') {throw 'Review pending craft timer reset'}
 $placement = ($player.Methods | Where-Object Name -eq 'TryPlacePiece').Body.Instructions
 $tag = @($placement | Where-Object {
     $_.Operand.FullName -eq 'System.Boolean Inventory::ItemCheated(Piece/Requirement[],System.Int32,System.Boolean)'

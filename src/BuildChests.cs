@@ -18,9 +18,10 @@ namespace ValheimQoL
         private static readonly List<CraftingStation> Stations =
             (List<CraftingStation>)AccessTools.Field(typeof(CraftingStation), "m_allStations").GetValue(null);
         private static readonly Dictionary<ZNetView, Container> Storage = new Dictionary<ZNetView, Container>();
+        private static readonly HashSet<ZNetView> Open = new HashSet<ZNetView>();
         private static readonly List<Container> Cached = new List<Container>();
         private static readonly List<Container> Remote = new List<Container>();
-        private static readonly BuildIntent Intent = new BuildIntent();
+        private static BuildIntent Intent { get { return BuildIntent.Current; } }
         private static readonly Func<PrivateArea, bool> Enabled =
             (Func<PrivateArea, bool>)Delegate.CreateDelegate(typeof(Func<PrivateArea, bool>),
                 AccessTools.Method(typeof(PrivateArea), "IsEnabled"));
@@ -44,6 +45,8 @@ namespace ValheimQoL
         private static void RegisterStorage(ZNetView view, Container chest)
         {
             Storage.Add(view, chest);
+            if (view.GetZDO().GetInt(ZDOVars.s_inUse, 0) != 0) Open.Add(view);
+            InvalidateMenus();
             if (Plugin.ChestBuilding) view.Register(Request, sender => Grant(chest, view, sender, false));
             if (Plugin.ChestCrafting) view.Register(CraftRequest, sender => Grant(chest, view, sender, true));
         }
@@ -51,22 +54,31 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(ZNetView), "OnDestroy")]
         private static void Forget(ZNetView __instance)
         {
-            if (Storage.Remove(__instance)) CraftFromChests.Invalidate();
+            if (!Storage.Remove(__instance)) return;
+            Open.Remove(__instance);
+            InvalidateMenus();
         }
 
-        // A local open or close can occur within the menu's cache window.
-        // Ignore repeated SetInUse calls and unrelated containers.
-        [HarmonyPrefix, HarmonyPatch(typeof(Container), "SetInUse")]
-        private static void UseChanged(bool __0, bool ___m_inUse, ZNetView ___m_nview)
+        internal static void InvalidateMenus()
         {
-            if (__0 != ___m_inUse && ___m_nview && Storage.ContainsKey(___m_nview))
-                CraftFromChests.Invalidate();
+            BuildFromChests.Invalidate();
+            CraftFromChests.Invalidate();
+        }
+
+        // SetInUse updates the visual immediately. Remote changes also pass
+        // through this path when the replicated chest state arrives.
+        [HarmonyPostfix, HarmonyPatch(typeof(Container), "UpdateUseVisual")]
+        private static void UseChanged(ZNetView ___m_nview)
+        {
+            if (!___m_nview || !Storage.ContainsKey(___m_nview) || !___m_nview.IsValid()) return;
+            bool busy = ___m_nview.GetZDO().GetInt(ZDOVars.s_inUse, 0) != 0;
+            if (busy ? Open.Add(___m_nview) : Open.Remove(___m_nview)) InvalidateMenus();
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Container), "OnContainerChanged")]
         private static void ContentsChanged(ZNetView ___m_nview)
         {
-            if (___m_nview && Storage.ContainsKey(___m_nview)) CraftFromChests.Invalidate();
+            if (___m_nview && Storage.ContainsKey(___m_nview)) InvalidateMenus();
         }
 
         private struct StationRange
@@ -159,9 +171,12 @@ namespace ValheimQoL
             return piece && piece.IsPlacedByPlayer() && WardAccess(player, chest.transform.position);
         }
 
+        internal static bool SkippedStale { get; private set; }
+
         internal static List<Container> Nearby(Player player, bool forPlacement, CraftingStation station = null)
         {
             long start = Diagnostics.StartTimer();
+            SkippedStale = false;
             Cached.Clear();
             Remote.Clear();
             var ranges = ReferenceEquals(station, null) ? Ranges(player) : CraftRanges(player, station);
@@ -179,6 +194,7 @@ namespace ValheimQoL
                 // A stale chest must not prevent a different, ready chest from paying.
                 if (forPlacement && !ChestState.Current(entry.Value, entry.Key.GetZDO().DataRevision))
                 {
+                    SkippedStale = true;
                     Diagnostics.Count(DiagEvent.ChestStale);
                     continue;
                 }
@@ -281,6 +297,7 @@ namespace ValheimQoL
     // ID wins on every contested chest, independent of request arrival order.
     internal sealed class BuildIntent
     {
+        internal static readonly BuildIntent Current = new BuildIntent();
         private readonly HashSet<Inventory> sources = new HashSet<Inventory>();
         private float until;
 

@@ -64,6 +64,8 @@ namespace ValheimQoL
             if (!__result && checking == __instance && __1 && __0 != null) __result = Available(__0) > 0;
         }
 
+        internal static void Invalidate() { nextCount = 0; }
+
         private static int Available(string name)
         {
             if (Time.unscaledTime >= nextCount)
@@ -229,8 +231,7 @@ namespace ValheimQoL
                 if (after >= 0 && before - after != draw.Amount)
                     Diagnostics.Event(DiagEvent.ChestMismatch, draw.Amount, before - after);
             }
-            nextCount = 0;
-            CraftFromChests.Invalidate();
+            BuildChests.InvalidateMenus();
         }
 
         // RemoveItem returns void. Mirror its stack filter without invoking

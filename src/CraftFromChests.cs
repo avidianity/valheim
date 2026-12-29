@@ -62,6 +62,41 @@ namespace ValheimQoL
         internal ItemDrop.ItemData Example(string name, int quality) { return Find(name, quality).Example; }
     }
 
+    // Keep the original, cancellable timer alive only for an unpaid attempt.
+    // No background worker or delayed callback can craft after the menu closes.
+    internal sealed class CraftWait
+    {
+        private float deadline, next, resume = -1f;
+        internal bool Pending { get { return deadline > 0f; } }
+        internal bool Expired(float now) { return Pending && now >= deadline; }
+
+        internal void Clear() { deadline = next = 0f; resume = -1f; }
+
+        internal bool Due(float now, float timer)
+        {
+            resume = -1f;
+            if (!Pending || now >= next || now >= deadline) return true;
+            resume = timer;
+            return false;
+        }
+
+        internal bool Defer(float now, float timer)
+        {
+            if (timer < 0f || (Pending && now >= deadline)) return false;
+            if (!Pending) deadline = now + 2f;
+            next = now + 0.25f;
+            resume = timer;
+            return true;
+        }
+
+        internal float FinishFrame(float timer)
+        {
+            if (timer < 0f && resume >= 0f) timer = resume;
+            resume = -1f;
+            return timer;
+        }
+    }
+
     [HarmonyPatch]
     internal static class CraftFromChests
     {
@@ -69,10 +104,39 @@ namespace ValheimQoL
         private static CraftingStation cached;
         private static float expires;
         private static BuildPayment active;
+        private static readonly CraftWait wait = new CraftWait();
+        private static object waitingAt;
+
+        [HarmonyPrefix, HarmonyPatch(typeof(InventoryGui), "OnCraftPressed")]
+        private static void NewCraft() { ResetWait(); }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(InventoryGui), "OnCraftCancelPressed")]
+        private static void CancelCraft() { ResetWait(); }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(InventoryGui), "Hide")]
+        private static void HideMenu() { ResetWait(); }
+
+        private static void ResetWait()
+        {
+            if (wait.Pending) BuildIntent.Current.Clear();
+            wait.Clear();
+            waitingAt = null;
+        }
+
+        // UpdateRecipe sets the timer to -1 immediately after DoCrafting,
+        // even when a prefix blocked it while ownership was in flight.
+        [HarmonyPostfix, HarmonyPatch(typeof(InventoryGui), "UpdateRecipe")]
+        private static void Resume(ref float ___m_craftTimer)
+        {
+            if (!wait.Pending) return;
+            ___m_craftTimer = wait.FinishFrame(___m_craftTimer);
+            if (___m_craftTimer < 0f) ResetWait();
+        }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "OnDestroy")]
         private static void Close()
         {
+            ResetWait();
             cached = null;
             Invalidate();
         }
@@ -150,13 +214,31 @@ namespace ValheimQoL
             internal long Start;
         }
 
+        private static bool RetryDue(Player player, CraftingStation station, float timer)
+        {
+            float now = Time.unscaledTime;
+            if (wait.Expired(now)) return Timeout(player);
+            if (!wait.Due(now, timer)) return false;
+            if (station && ReferenceEquals(station, waitingAt) && station.CheckUsable(player, false)) return true;
+            ResetWait();
+            return false;
+        }
+
+        private static bool Timeout(Player player)
+        {
+            ResetWait();
+            player.Message(MessageHud.MessageType.TopLeft, "Chest access timed out. Try crafting again.");
+            return false;
+        }
+
         [HarmonyPrefix, HarmonyPatch(typeof(InventoryGui), "DoCrafting")]
         private static bool Begin(Player __0, Recipe ___m_craftRecipe, ItemDrop.ItemData ___m_craftUpgradeItem,
-            bool ___m_multiCrafting, int ___m_multiCraftAmount, out State __state)
+            bool ___m_multiCrafting, int ___m_multiCraftAmount, float ___m_craftTimer, out State __state)
         {
             __state = new State { Previous = active };
             active = null;
             var station = Station(__0);
+            if (wait.Pending && !RetryDue(__0, station, ___m_craftTimer)) return false;
             if (!station || !___m_craftRecipe || __0.NoCostCheat() || ZoneSystem.instance.GetGlobalKey(GlobalKeys.NoCraftCost))
                 return true;
             __state.Start = Diagnostics.StartTimer();
@@ -165,24 +247,43 @@ namespace ValheimQoL
             if (batches < 1) return false;
             var chests = Scan(__0, station, true);
             var plan = Costs(__0, ___m_craftRecipe, station.m_upgrader, level, batches);
-            return PrepareCraft(__0, station, chests, plan);
+            bool waiting = BuildChests.SkippedStale;
+            if (PrepareCraft(__0, station, chests, plan, ref waiting))
+            {
+                ResetWait();
+                return true;
+            }
+            if (!waiting) return Missing(__0);
+            return WaitForAccess(__0, station, ___m_craftTimer);
         }
 
-        private static bool PrepareCraft(Player player, CraftingStation station, List<Container> chests, BuildPayment plan)
+        private static bool WaitForAccess(Player player, CraftingStation station, float timer)
         {
-            if (plan == null) return Missing(player);
+            bool first = !wait.Pending;
+            if (wait.Defer(Time.unscaledTime, timer))
+            {
+                waitingAt = station;
+                if (first) Diagnostics.Count(DiagEvent.CraftWaiting);
+                return false;
+            }
+            return Timeout(player);
+        }
+
+        private static bool PrepareCraft(Player player, CraftingStation station, List<Container> chests, BuildPayment plan,
+            ref bool waiting)
+        {
+            if (plan == null) return false;
             var bag = player.GetInventory();
             var sources = new List<Inventory>();
             if (plan.Plan(bag, sources)) return true;
             foreach (var chest in chests) sources.Add(chest.GetInventory());
-            if (!plan.Plan(bag, sources)) return Missing(player);
+            if (!plan.Plan(bag, sources)) return false;
             if (!BuildFromChests.PrepareSources(chests, player, plan, sources, station))
             {
-                Diagnostics.Count(DiagEvent.CraftWaiting);
-                player.Message(MessageHud.MessageType.TopLeft, "Waiting for chest access. Try crafting again.");
+                waiting = true;
                 return false;
             }
-            if (!plan.Plan(bag, sources)) return Missing(player);
+            if (!plan.Plan(bag, sources)) return false;
             active = plan;
             return true;
         }

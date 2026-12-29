@@ -8,7 +8,7 @@ is `artifacts\ValheimQoL.dll`.
 
 ## Shared map
 
-Install 0.4.0 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.4.1 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -71,11 +71,14 @@ of that station, or its build radius if larger. Distance is horizontal.
 No separate workbench is needed. Open, private and ward-restricted storage
 is excluded. Stay within interaction distance while crafting.
 
-The menu refreshes chest counts every quarter second. At completion the mod
+The hammer and crafting menus refresh when chest changes arrive. Periodic
+scans also cover movement and changes to station range. At completion the mod
 checks the materials again and charges chests only for the shortfall after
 carried materials. Alternative ingredients follow the game's recipe order
-and quality selection. If another player owns a needed chest, wait for
-access and retry. Station level, discovery, output space and normal upgrade
+and quality selection. If another player owns a needed chest, the crafting
+bar waits up to two seconds for access and rechecks supplies every quarter
+second. Cancel or close the menu to stop waiting. If access times out, try
+again. Station level, discovery, output space and normal upgrade
 rules still apply. Hand crafting, feeding machines and planting stay unchanged.
 
 Before deploying, try a batch and an upgrade on a test server. Split the

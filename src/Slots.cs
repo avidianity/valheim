@@ -79,6 +79,8 @@ namespace ValheimQoL
 
         private static readonly System.Reflection.MethodInfo SetupDrag =
             AccessTools.Method(typeof(InventoryGui), "SetupDragItem");
+        private static readonly System.Reflection.MethodInfo SetSplitDropping =
+            AccessTools.PropertySetter(typeof(InventoryGui), "IsSplitDropping");
 
         [HarmonyPriority(Priority.First)]
         [HarmonyPrefix, HarmonyPatch(typeof(InventoryGui), "OnSelectedItem")]
@@ -89,17 +91,20 @@ namespace ValheimQoL
             // DropItem reports success on a no-op, after vanilla has already
             // cleared equip actions. Cancel before either of those steps.
             if (___m_dragItem == null || !Local(___m_dragInventory) ||
-                !SameCell(___m_dragInventory, ___m_dragItem, __0.GetInventory(), __2)) return true;
+                !CancelSameCell(___m_dragInventory, ___m_dragItem, __0.GetInventory(), __2, Plugin.EnabledSlots)) return true;
+            // The setter also clears drop focus on both grids.
+            SetSplitDropping.Invoke(__instance, new object[] { false });
             SetupDrag.Invoke(__instance, new object[] { null, null, 1 });
             return false;
         }
 
-        private static bool SameCell(Inventory from, Item item, Inventory target, Vector2i pos)
+        private static bool CancelSameCell(Inventory from, Item item, Inventory target, Vector2i pos, bool enabled)
         {
-            // Only gear destinations trigger AfterDrop's auto-equip. Let
-            // vanilla complete all other drops, including split-stack cleanup.
-            return pos.y == 4 && (uint)pos.x < Gear.Length && from == target &&
-                item.m_gridPos.x == pos.x && item.m_gridPos.y == pos.y;
+            if (pos.y < 4 || from != target || item.m_gridPos != pos) return false;
+            // Gear triggers auto-equip and read-only cells fail validation.
+            // Leave valid food and ammo stacks to vanilla.
+            int index = Index(pos);
+            return !enabled || index < Gear.Length || !Accepts(index, item);
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(InventoryGrid), "DropItem")]

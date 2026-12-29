@@ -172,6 +172,13 @@ namespace ValheimQoL
             MapPins.Tick(local);
         }
 
+        // Send UI deletions on the next frame instead of waiting for the polling interval.
+        [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "RemovePinUnderPointer")]
+        private static void RemovedPin() { nextPins = 0; }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "HidePinTextInput")]
+        private static void NamedPin() { nextPins = 0; }
+
         internal static void SendArea(int offset, byte[] bits)
         {
             if (upstream != null) upstream.Invoke(Area, MapWire.Area(offset, bits));

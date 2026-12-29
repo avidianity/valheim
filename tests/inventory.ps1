@@ -60,6 +60,19 @@ $other=New-TestItem Legs 2 4
 $saved.GetAllItems().Add($other)
 Assert-Result ($validate.Invoke($null,@($bag,$saved,1))) 'valid snapshot'
 Assert-Result (!$validate.Invoke($null,@($bag,$saved,2))) 'missing entry'
+$shared=$other.m_shared
+$other.m_shared=$null
+Assert-Result (!$validate.Invoke($null,@($bag,$saved,1))) 'unmaterialized slot item'
+$other.m_shared=$shared
+foreach($stack in -1,0,2){
+    $other.m_stack=$stack
+    Assert-Result (!$validate.Invoke($null,@($bag,$saved,1))) "invalid slot stack $stack"
+}
+$other.m_stack=1
+$saved.GetAllItems().Add($null)
+Assert-Result (!$validate.Invoke($null,@($bag,$saved,2))) 'null slot item'
+$saved.GetAllItems().RemoveAt(1)
+Assert-Result ($validate.Invoke($null,@($bag,$saved,1))) 'valid after failed validation'
 foreach($pos in @(@(0,4),@(-1,4),@(8,4),@(1,3),@(0,6))){
     $other.m_gridPos=[Vector2i]::new($pos[0],$pos[1])
     Assert-Result (!$validate.Invoke($null,@($bag,$saved,1))) "bad or occupied cell $pos"
@@ -89,10 +102,26 @@ foreach ($top in $true,$false) {
 $setupDrag=$slots.GetField('SetupDrag',$flags).GetValue($null)
 Assert-Result ($setupDrag.ReturnType -eq [void] -and !$setupDrag.IsStatic -and
     ($setupDrag.GetParameters().ParameterType.FullName -join ',') -eq 'ItemDrop+ItemData,Inventory,System.Int32') 'vanilla drag cancellation signature'
-$same=$slots.GetMethod('SameCell',$flags)
-Assert-Result ($same.Invoke($null,@($bag,$newGear,$bag,$newGear.m_gridPos))) 'cancel same-cell drag'
-Assert-Result (!$same.Invoke($null,@($bag,$newGear,$empty,$newGear.m_gridPos))) 'same coordinates in different inventory'
-Assert-Result (!$same.Invoke($null,@($bag,$newGear,$bag,$gear.m_gridPos))) 'gear moved to a different cell'
+$split=$slots.GetField('SetSplitDropping',$flags).GetValue($null)
+$instance=[Reflection.BindingFlags]'NonPublic,Public,Instance'
+$gui=[Runtime.Serialization.FormatterServices]::GetUninitializedObject([InventoryGui])
+$focus=[InventoryGrid].GetField('m_showDropFocus',$instance)
+$grids=foreach ($field in 'm_playerGrid','m_containerGrid') {
+    $grid=[Runtime.Serialization.FormatterServices]::GetUninitializedObject([InventoryGrid])
+    [InventoryGui].GetField($field,$instance).SetValue($gui,$grid)
+    $grid
+}
+foreach ($state in $true,$false) {
+    $split.Invoke($gui,@($state))
+    foreach ($grid in $grids) {
+        Assert-Result ($focus.GetValue($grid) -eq $state) "split drop focus $state"
+    }
+}
+$same=$slots.GetMethod('CancelSameCell',$flags)
+Assert-Result ($same.Invoke($null,@($bag,$newGear,$bag,$newGear.m_gridPos,$true))) 'cancel same-cell drag'
+Assert-Result (!$same.Invoke($null,@($bag,$newGear,$empty,$newGear.m_gridPos,$true))) 'same coordinates in different inventory'
+Assert-Result (!$same.Invoke($null,@($bag,$newGear,$bag,$gear.m_gridPos,$true))) 'gear moved to a different cell'
+Assert-Result (!$same.Invoke($null,@($bag,$gear,$bag,$gear.m_gridPos,$false))) 'ordinary backpack stays vanilla'
 
 $merge=$slots.GetMethod('CanMerge',$flags)
 $findStack=$slots.GetMethod('BackpackStack',$flags)
@@ -104,7 +133,16 @@ $loose.m_shared.m_maxStackSize=100
 $loose.m_stack=85
 $recovery=[Inventory]::new('Recovery',$null,8,6)
 $recovery.GetAllItems().Add($arrows)
-Assert-Result (!$same.Invoke($null,@($recovery,$arrows,$recovery,$arrows.m_gridPos))) 'let vanilla clear split-stack focus'
+$food=New-TestItem Consumable 6 4
+$food.m_shared.m_food=5
+foreach ($stack in $arrows,$food) {
+    Assert-Result (!$same.Invoke($null,@($bag,$stack,$bag,$stack.m_gridPos,$true))) 'allowed stack stays vanilla'
+    Assert-Result ($same.Invoke($null,@($bag,$stack,$bag,$stack.m_gridPos,$false))) 'cancel stack in removal mode'
+}
+foreach ($x in 4..7) {
+    $extra=New-TestItem Ammo $x 5
+    Assert-Result ($same.Invoke($null,@($bag,$extra,$bag,$extra.m_gridPos,$true))) 'cancel recovery cell'
+}
 Assert-Result (!$findStack.Invoke($null,@($recovery,'Ammo',0,[single]0))) 'ignore extra row during pickup'
 $recovery.GetAllItems().Add($loose)
 Assert-Result ($findStack.Invoke($null,@($recovery,'Ammo',0,[single]0)) -eq $loose) 'find ordinary partial stack'
@@ -190,4 +228,51 @@ foreach ($n in 1..16) {
 foreach ($bad in '','0:','-1:AAAA','1:AA==','1:bad:checksum','1:AAAA:bogus:AAAA') {
     Assert-Rejected $bad
 }
+# Building splits each cost across the backpack and eligible chests.
+$paymentType=$mod.GetType('ValheimQoL.BuildPayment',$true)
+$methods=[Reflection.BindingFlags]'NonPublic,Instance'
+$require=$paymentType.GetMethod('Require',$methods)
+$plan=$paymentType.GetMethod('Plan',$methods)
+$finish=$paymentType.GetMethod('Finish',$methods)
+$bag=[Inventory]::new('Builder',$null,8,4)
+$sources=[Collections.Generic.List[Inventory]]::new()
+$sources.Add([Inventory]::new('First',$null,4,2))
+$sources.Add([Inventory]::new('Second',$null,4,2))
+function Add-BuildStack($inv,$name,$count) {
+    $stack=New-TestItem Material ($inv.NrOfItems()) 0
+    $stack.m_shared.m_name=$name
+    $stack.m_shared.m_maxStackSize=50
+    $stack.m_stack=$count
+    $inv.GetAllItems().Add($stack)
+}
+Add-BuildStack $bag Wood 2
+Add-BuildStack $sources[0] Wood 3
+Add-BuildStack $sources[1] Wood 8
+$pay=[Activator]::CreateInstance($paymentType,$true)
+$require.Invoke($pay,@('Wood',5))
+$require.Invoke($pay,@('Wood',2))
+$require.Invoke($pay,@('Stone',1))
+Assert-Result (!$plan.Invoke($pay,@($bag,$sources))) 'missing secondary material'
+Assert-Result ($null -eq $finish.Invoke($pay,@($true))) 'no charge on shortage'
+Add-BuildStack $sources[1] Stone 4
+Assert-Result ($plan.Invoke($pay,@($bag,$sources))) 'combined chest and bag resources'
+Assert-Result ($null -eq $finish.Invoke($pay,@($false))) 'rejected placement costs nothing'
+Assert-Result ($plan.Invoke($pay,@($bag,$sources))) 'retry placement'
+$charges=$finish.Invoke($pay,@($true))
+Assert-Result ($null -eq $finish.Invoke($pay,@($true))) 'cannot double charge'
+function Get-Charge($inv,$name) {
+    $total=0
+    foreach($charge in $charges){
+        $fields=[Reflection.BindingFlags]'NonPublic,Instance'
+        if($charge.GetType().GetField('Source',$fields).GetValue($charge) -eq $inv -and
+            $charge.GetType().GetField('Name',$fields).GetValue($charge) -eq $name){
+            $total+=$charge.GetType().GetField('Amount',$fields).GetValue($charge)
+        }
+    }
+    return $total
+}
+Assert-Result ((Get-Charge $bag Wood) -eq 0) 'backpack left to vanilla'
+Assert-Result ((Get-Charge $sources[0] Wood) -eq 3) 'first chest exhausted'
+Assert-Result ((Get-Charge $sources[1] Wood) -eq 2) 'only shortfall from second chest'
+Assert-Result ((Get-Charge $sources[1] Stone) -eq 1) 'secondary cost'
 "Passed $script:checks inventory assertions."

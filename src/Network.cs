@@ -7,10 +7,10 @@ namespace ValheimQoL
     internal static class FeatureHandshake
     {
         // Camera settings are local. Only features that affect saved data need to match.
-        private static bool Required { get { return Plugin.EnabledSlots || Plugin.PlantingEnabled || Plugin.SharedMap; } }
+        private static bool Required { get { return Plugin.EnabledSlots || Plugin.PlantingEnabled || Plugin.SharedMap || Plugin.ChestBuilding; } }
         private static string Protocol
         {
-            get { return Plugin.Version + ":" + Plugin.EnabledSlots + ":" + Plugin.PlantingEnabled + ":" + Plugin.SharedMap; }
+            get { return Plugin.Version + ":" + Plugin.EnabledSlots + ":" + Plugin.PlantingEnabled + ":" + Plugin.SharedMap + ":" + Plugin.ChestBuilding; }
         }
 
         internal static bool PlantingAllowed { get { return Plugin.PlantingEnabled && CompatibleWorld; } }
@@ -73,7 +73,7 @@ namespace ValheimQoL
         {
             if (!Required || !__instance.IsServer()) return true;
             if (Matches(__0)) return true;
-            ZLog.LogWarning("ValheimQoL requires matching version:slots:planting:map " + Protocol);
+            ZLog.LogWarning("ValheimQoL requires matching version:slots:planting:map:building " + Protocol);
             __0.Invoke("Error", (int)ZNet.ConnectionStatus.ErrorVersion);
             return false;
         }

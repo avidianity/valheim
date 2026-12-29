@@ -102,7 +102,7 @@ namespace ValheimQoL
             foreach (Pin pin in personal)
             {
                 if (AlreadyShared(pin)) owner.RemovePin(pin);
-                else Entries.Add(Guid.NewGuid().ToString("N"), new Entry { Local = pin });
+                else Entries.Add(Guid.NewGuid().ToString("N"), new Entry { Local = pin, Bulk = true });
             }
             Plugin.Log.LogInfo("Personal pins selected for sharing: " + personal.Count);
             HideButton();

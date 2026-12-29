@@ -17,6 +17,7 @@ namespace ValheimQoL
             internal SharedPin Pending;
             internal SharedPin Deferred;
             internal float RetryAt;
+            internal bool Bulk;
         }
 
         private static readonly Dictionary<string, Entry> Entries = new Dictionary<string, Entry>();
@@ -30,6 +31,8 @@ namespace ValheimQoL
         private static readonly MethodInfo ShowInput = AccessTools.Method(typeof(Minimap), "ShowPinNameInput");
         private static Minimap owner;
         private static Pin rename;
+        private static Pin submitting;
+        private static bool protectLabel;
 
         internal static void Reset()
         {
@@ -43,7 +46,7 @@ namespace ValheimQoL
             resumed.Clear();
             Present.Clear();
             owner = null;
-            rename = null;
+            rename = submitting = null;
             reloading = false;
         }
 
@@ -81,14 +84,71 @@ namespace ValheimQoL
             return false;
         }
 
+        // Vanilla clears the text on Escape, then runs the submit callback.
+        // Explicit Enter can still create an intentionally unnamed marker.
+        private static bool Confirmed(string text, bool cancelled, bool enter)
+        {
+            return !cancelled && (enter || !String.IsNullOrEmpty(text));
+        }
+
+        private static bool NeedsProtection(string text)
+        {
+            return text != null && (text.IndexOf('<') >= 0 || text.IndexOf('>') >= 0);
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Minimap), "OnPinTextEntered")]
+        private static void Submitting(Pin ___m_namePin, GUIFramework.GuiInputField ___m_nameInput)
+        {
+            submitting = null;
+            if (!Plugin.SharedMap || ___m_namePin == null) return;
+            string raw = ___m_nameInput.text;
+            bool cancel = ___m_nameInput.wasCanceled || ZInput.GetKey(KeyCode.Escape, false) ||
+                ZInput.GetButton("JoyButtonB");
+            bool enter = ZInput.GetKey(KeyCode.Return, false) || ZInput.GetKey(KeyCode.KeypadEnter, false);
+            if (!Confirmed(raw, cancel, enter)) return;
+            submitting = ___m_namePin;
+            protectLabel = NeedsProtection(raw);
+        }
+
+        [HarmonyFinalizer, HarmonyPatch(typeof(Minimap), "OnPinTextEntered")]
+        private static void Submitted() { submitting = null; }
+
+        private static string PrivateName(string name)
+        {
+            return name.TrimStart((char[])null).StartsWith("!", StringComparison.Ordinal) ? name : "!" + name;
+        }
+
+        private static bool FinishDraft(Minimap map, Pin pin)
+        {
+            if (!Drafts.Contains(pin)) return true;
+            if (submitting == pin)
+            {
+                pin.m_save = true;
+                return true;
+            }
+            Drafts.Remove(pin);
+            map.RemovePin(pin);
+            return false;
+        }
+
         [HarmonyPrefix, HarmonyPatch(typeof(Minimap), "HidePinTextInput")]
         private static void RefreshLabel(Minimap __instance, Pin ___m_namePin)
         {
-            if (__instance != owner || ___m_namePin == null || ___m_namePin.m_save) return;
+            if (!Plugin.SharedMap || ___m_namePin == null) return;
+            if (!FinishDraft(__instance, ___m_namePin)) return;
+            // Preserve privacy after vanilla replaces angle brackets with spaces.
+            bool protect = submitting == ___m_namePin && protectLabel;
+            if (protect) ___m_namePin.m_name = PrivateName(___m_namePin.m_name);
+            if (!protect && (__instance != owner || ___m_namePin.m_save)) return;
+            UpdateName(___m_namePin);
+        }
+
+        private static void UpdateName(Pin pin)
+        {
             // A profile save can run before the next sync tick.
-            if (Private(___m_namePin)) ___m_namePin.m_save = true;
-            var label = ___m_namePin.m_NamePinData;
-            if (label != null && label.PinNameText) label.PinNameText.text = ___m_namePin.m_name;
+            if (Private(pin)) pin.m_save = true;
+            var label = pin.m_NamePinData;
+            if (label != null && label.PinNameText) label.PinNameText.text = pin.m_name;
         }
 
         // Vanilla counts and writes all saved non-death pins to the table.
@@ -121,6 +181,8 @@ namespace ValheimQoL
             if (!MapSync.Ready || ___m_namePin == null || rename != null) return;
             if (owner != __instance) Reset();
             owner = __instance;
+            // Keep unfinished drafts out of profile saves and cartography tables.
+            ___m_namePin.m_save = false;
             if (!Drafts.Contains(___m_namePin)) Drafts.Add(___m_namePin);
         }
 
@@ -169,7 +231,7 @@ namespace ValheimQoL
             Present.Clear();
             Present.UnionWith((List<Pin>)Pins.GetValue(map));
             CollectDrafts(editing);
-            foreach (var pair in Entries) Push(pair.Key, pair.Value, editing);
+            DispatchChanges(editing, Time.unscaledTime);
             foreach (string id in cancelled) Entries.Remove(id);
         }
 
@@ -195,7 +257,22 @@ namespace ValheimQoL
 
         }
 
-        private static void Push(string id, Entry entry, Pin editing)
+        // A large import must never consume the budget for a new removal or
+        // private rename. Once acknowledged, imported pins get normal priority.
+        private static void DispatchChanges(Pin editing, float now)
+        {
+            foreach (var pair in Entries)
+                if (!pair.Value.Bulk || pair.Value.Accepted != null)
+                    Push(pair.Key, pair.Value, editing, now);
+            foreach (var pair in Entries)
+            {
+                if (sendsLeft == 0) break;
+                if (pair.Value.Bulk && pair.Value.Accepted == null)
+                    Push(pair.Key, pair.Value, editing, now);
+            }
+        }
+
+        private static void Push(string id, Entry entry, Pin editing, float now)
         {
             Pin local = entry.Local;
             if (local != null && local == editing) return;
@@ -211,18 +288,18 @@ namespace ValheimQoL
                 local.m_save = true;
                 entry.Local = local = null;
             }
-            if (sendsLeft > 0) Dispatch(id, entry, local);
+            if (sendsLeft > 0) Dispatch(id, entry, local, now);
         }
 
         // Keep a large import below the per-peer RPC budget alongside exploration.
         private static readonly List<string> cancelled = new List<string>();
         private static int sendsLeft;
 
-        private static void Dispatch(string id, Entry entry, Pin local)
+        private static void Dispatch(string id, Entry entry, Pin local, float now)
         {
             if (entry.Pending != null)
             {
-                if (Time.unscaledTime < entry.RetryAt) return;
+                if (now < entry.RetryAt) return;
             }
             else
             {
@@ -232,7 +309,7 @@ namespace ValheimQoL
                 if (entry.Pending == null) return;
             }
             sendsLeft--;
-            entry.RetryAt = Time.unscaledTime + 5f;
+            entry.RetryAt = now + 5f;
             MapSync.SendPin(entry.Pending);
         }
 

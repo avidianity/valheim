@@ -6,6 +6,7 @@ function Import-GameAssembly($path){[Reflection.Assembly]::Load([IO.File]::ReadA
 foreach($dll in 'netstandard','UnityEngine.SharedInternalsModule','UnityEngine.CoreModule','UnityEngine','UnityEngine.UI','UnityEngine.UIModule','Unity.TextMeshPro','gui_framework','assembly_utils','assembly_guiutils','SoftReferenceableAssets','Splatform','assembly_valheim'){
     $null=Import-GameAssembly "$m\$dll.dll"
 }
+$null=Import-GameAssembly "$game\BepInEx\core\MonoMod.Utils.dll"
 $null=Import-GameAssembly "$game\BepInEx\core\0Harmony.dll"
 $null=Import-GameAssembly "$game\BepInEx\core\BepInEx.dll"
 $null=Import-GameAssembly "$game\BepInEx\core\Mono.Cecil.dll"
@@ -192,3 +193,34 @@ $local.m_ownerID=0
 Assert-Map ([object]::ReferenceEquals($local,$take.Invoke($null,@($restored,$reply)))) 'pending marker not rebound'
 Assert-Map ($null -eq $take.Invoke($null,@($restored,$reply))) 'restored marker reused twice'
 'Passed privacy, personal pin eligibility and pending reload checks.'
+$pins=$mod.GetType('ValheimQoL.MapPins',$true)
+$confirm=$pins.GetMethod('Confirmed',$flags)
+Assert-Map (!$confirm.Invoke($null,@('!secret',$true,$true))) 'cancelled draft published'
+Assert-Map (!$confirm.Invoke($null,@('',$false,$false))) 'empty dismissal published'
+Assert-Map ($confirm.Invoke($null,@('',$false,$true))) 'blank Enter lost'
+Assert-Map ($pins.GetMethod('NeedsProtection',$flags).Invoke($null,@('<hidden>'))) 'raw angle brackets missed'
+$local.m_name=$pins.GetMethod('PrivateName',$flags).Invoke($null,@(' hidden '))
+Assert-Map (!$table.Invoke($null,@($local))) 'sanitized marker leaked'
+$local.m_name='Camp'
+$entries=$pins.GetField('Entries',$flags).GetValue($null)
+$entryType=$pins.GetNestedType('Entry',[Reflection.BindingFlags]::NonPublic)
+[void]$pins.GetField('Present',$flags).GetValue($null).Add($local)
+for ($i=0;$i -lt 1000;$i++) {
+    $bulk=[Activator]::CreateInstance($entryType,$true)
+    $entryType.GetField('Local',$instance).SetValue($bulk,$local)
+    $entryType.GetField('Bulk',$instance).SetValue($bulk,$true)
+    $entries.Add([guid]::NewGuid().ToString('N'),$bulk)
+}
+$store=$ctor.Invoke($create)
+$sync.GetField('store',$flags).SetValue($null,$store)
+$reply.Id=[guid]::NewGuid().ToString('N')
+$accepted=$edit.Invoke($store,@($reply))
+$deletion=[Activator]::CreateInstance($entryType,$true)
+$entryType.GetField('Accepted',$instance).SetValue($deletion,$accepted)
+$entries.Add($reply.Id,$deletion)
+$receipts.Clear()
+$pins.GetField('sendsLeft',$flags).SetValue($null,4)
+$pins.GetMethod('DispatchChanges',$flags).Invoke($null,@($null,[single]1))
+Assert-Map ($receipts.Count -eq 4) 'incorrect import budget'
+Assert-Map ($receipts.Peek().GetType().GetField('Id',$instance).GetValue($receipts.Peek()) -eq $reply.Id) 'import delayed deletion'
+'Passed draft privacy and 1000-pin import scheduling checks.'

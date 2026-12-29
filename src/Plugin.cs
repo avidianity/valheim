@@ -8,9 +8,9 @@ namespace ValheimQoL
     [BepInIncompatibility("shudnal.ExtraSlots")]
     public sealed class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.3.4";
+        internal const string Version = "0.3.5";
         private const string Id = "avidianity.ValheimQoL";
-        internal static bool EnabledSlots, PlantingEnabled, SharedMap;
+        internal static bool EnabledSlots, PlantingEnabled, SharedMap, ChestBuilding;
         internal static bool BuildToggleAllowed, FirstPersonEnabled;
         internal static KeyCode BuildKey, FirstPersonKey;
         internal static float BuildRadius;
@@ -42,6 +42,8 @@ namespace ValheimQoL
                 "Log a local first-person timing summary every 10 seconds. No network reporting.").Value;
             SharedMap = Config.Bind("Map", "SharedMap", true,
                 "Share exploration and new manual pins in compatible multiplayer worlds. Prefix private pins with !.").Value;
+            ChestBuilding = Config.Bind("Building", "UseWorkbenchChests", true,
+                "Use accessible storage chests within the workbench radius for hammer construction.").Value;
             EnabledSlots = Config.Bind("Inventory", "DedicatedSlots", true,
                 "Enable dedicated slots on startup. Disable to empty them before removal.").Value;
             PlantingEnabled = Config.Bind("Cultivator", "Planting", true,
@@ -62,7 +64,7 @@ namespace ValheimQoL
             }
             Log.LogInfo("Ready " + Version + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
                 " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
-                " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap);
+                " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap + " chestBuilding=" + ChestBuilding);
         }
 
         internal static void MarkDirty() { dirty = true; }

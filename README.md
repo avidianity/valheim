@@ -8,7 +8,7 @@ is `artifacts\ValheimQoL.dll`.
 
 ## Shared map
 
-Install 0.3.4 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.3.5 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -16,6 +16,7 @@ Everyone in a shared world can edit its markers.
 * Personal exploration in this world uploads on join. Enable shared map data
   in the map screen to see teammates' discoveries. Rejoin to catch up.
 * New manual pins are shared. Start the label with `!` to keep it private.
+  Escape cancels a new draft. Press Enter to confirm a blank label.
   On the full map click **Share personal pins** and click again within eight
   seconds to share existing manual markers. The button disappears when no
   eligible pins remain. Automatic markers, other players' pins and names
@@ -40,6 +41,24 @@ conflicts and disk recovery. Verify two connected clients, private markers,
 a late join, server restart and world switching before live deployment.
 [ServerSideMap](https://github.com/Mydayyy/Valheim-ServerSideMap) informed
 the chunked map transfer and server-managed pins.
+
+## Building from workbench chests
+
+Set `[Building] UseWorkbenchChests = true` (default) on the server and both
+clients. The hammer uses your backpack first. It can take the remainder
+from public player-built chests when you and the chest are inside the same
+workbench's build radius. Overlapping workbenches count. The camera position
+doesn't affect range. Wards still apply. Open chests, personal chests, carts,
+boats and graves are excluded. Crafting and planting are unchanged.
+
+The preview can lag by 0.3 seconds. Placement rechecks inventory and access.
+If another client owns a needed chest, wait for access and click again.
+A rejected placement spends nothing. Test simultaneous builds and ownership
+transfer with two clients before deploying to a valued world.
+
+Behavior references include [AzuCraftyBoxes](https://thunderstore.io/c/valheim/p/Azumatt/AzuCraftyBoxes/)
+for container access and [ServerSideMap](https://github.com/Mydayyy/Valheim-ServerSideMap)
+for map synchronization.
 
 ## Camera controls
 
@@ -125,7 +144,7 @@ was a design reference and is incompatible with this plugin.
 Back up the world and characters. Use a disposable world and fresh characters
 on a test server. Copy the DLL into BepInEx/plugins on each stopped instance.
 Servers running shared features require the same plugin version and matching
-dedicated slot, planting and shared map settings on clients.
+dedicated slot, planting, workbench chest and shared map settings on clients.
 AutoModSync 2.6.1 updated an older DLL and installed a missing DLL on a
 previously trusted Windows client during local dedicated-server tests.
 Verify the first connection's trust code against the server log. After a
@@ -173,8 +192,8 @@ backup is loaded automatically. Rollback discards progress since the checkpoint.
 7. Test removal on a copy. Recover all graves first. Set `DedicatedSlots = false`
    in `BepInEx/config/avidianity.ValheimQoL.cfg` on the server and clients.
    Restart with the plugin still installed, empty the extra cells, save,
-   reconnect and check counts before removing the DLL. If planting and map
-   sharing are also off, use a closed solo world for this step. With all three
+   reconnect and check counts before removing the DLL. If planting, chest building and map
+   sharing are also off, use a closed solo world for this step. With all four
    features disabled the server does not perform a compatibility handshake.
 
 Leave one ordinary backpack cell free before upgrading an item in a dedicated

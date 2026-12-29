@@ -87,12 +87,19 @@ namespace ValheimQoL
             return pos.x >= 0 && pos.x < 8 && pos.y >= 4 && pos.y < 6;
         }
 
+        private static bool ValidStack(ItemDrop.ItemData item)
+        {
+            return item != null && item.m_shared != null && item.m_stack > 0 &&
+                item.m_stack <= item.m_shared.m_maxStackSize;
+        }
+
         private static bool ValidSnapshot(Inventory bag, Inventory slots, int expected)
         {
             if (expected < 1 || expected > 16 || slots.NrOfItems() != expected) return false;
             int occupied = 0;
             foreach (var item in slots.GetAllItems())
             {
+                if (!ValidStack(item)) return false;
                 var p = item.m_gridPos;
                 if (!InExtraRows(p)) return false;
                 int bit = 1 << ((p.y - 4) * 8 + p.x);
@@ -100,6 +107,44 @@ namespace ValheimQoL
                 occupied |= bit;
             }
             return true;
+        }
+
+        // Inventory.Load clamps stacks to the current prefab limit. A changed
+        // prefab must not silently consume a larger saved stack.
+        private static bool MatchesRecords(Inventory slots, ZPackage data)
+        {
+            data.SetPos(0);
+            var version = (global::Version.Item)data.ReadInt();
+            int count = data.ReadUShort();
+            if (count != slots.NrOfItems()) return false;
+            for (int i = 0; i < count; ++i)
+            {
+                var record = ItemDrop.ItemData.Load(data, version);
+                var saved = record.Item2;
+                var item = slots.GetItemAt(saved.m_gridPos.x, saved.m_gridPos.y);
+                if (item == null || item.m_stack != saved.m_stack || !item.m_dropPrefab ||
+                    item.m_dropPrefab != ObjectDB.instance.GetItemPrefab(record.Item1)) return false;
+            }
+            return data.GetPos() == data.Size();
+        }
+
+        private static Inventory ReadSlots(Inventory inv, string value)
+        {
+            var snapshot = SlotSnapshot.Decode(value);
+            var slots = new Inventory("Slots", null, 8, 6);
+            var data = new ZPackage(snapshot.Bytes);
+            // Inventory.AddItem toggles this flag around Instantiate without a finally.
+            bool previous = ZNetView.m_forceDisableInit;
+            try { slots.Load(data); }
+            finally
+            {
+                if (ZNetView.m_forceDisableInit != previous) ZNetView.m_forceDisableInit = previous;
+            }
+            if (data.GetPos() != snapshot.Bytes.Length || !ValidSnapshot(inv, slots, snapshot.Count) ||
+                !MatchesRecords(slots, data))
+                throw new FormatException("Missing, changed or misplaced slot items");
+            if (snapshot.Recovered) ZLog.LogWarning("ValheimQoL restored slots from the matching backup.");
+            return slots;
         }
 
         // Player.Load reads custom data just before re-equipping the saved items.
@@ -114,13 +159,7 @@ namespace ValheimQoL
             {
                 try
                 {
-                    var snapshot = SlotSnapshot.Decode(value);
-                    var slots = new Inventory("Slots", null, 8, 6);
-                    var data = new ZPackage(snapshot.Bytes);
-                    slots.Load(data);
-                    if (data.GetPos() != snapshot.Bytes.Length || !ValidSnapshot(inv, slots, snapshot.Count))
-                        throw new FormatException("Missing or misplaced slot items");
-                    if (snapshot.Recovered) ZLog.LogWarning("ValheimQoL restored slots from the matching backup.");
+                    var slots = ReadSlots(inv, value);
                     inv.GetAllItems().AddRange(slots.GetAllItems());
                 }
                 catch (Exception error)

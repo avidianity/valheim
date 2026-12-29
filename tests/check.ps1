@@ -10,6 +10,10 @@ $plugin = [Mono.Cecil.AssemblyDefinition]::ReadAssembly("$PSScriptRoot\..\artifa
 $count = 0
 $states = @{}
 foreach ($method in $plugin.Types.Methods) {
+    if ($method.Name -cin @('Prepare','Cleanup','TargetMethod','TargetMethods') -and
+        $method.DeclaringType.CustomAttributes.AttributeType.Name -contains 'HarmonyPatch') {
+        throw "Reserved Harmony hook name on $method"
+    }
     foreach ($attr in $method.CustomAttributes) {
         if ($attr.AttributeType.Name -ne 'HarmonyPatch') { continue }
         $values = $attr.ConstructorArguments

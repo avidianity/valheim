@@ -28,6 +28,16 @@ function Get-Cell([int]$index) {
     [Vector2i]::new(($index % 8),($index -shr 3))
 }
 $checks=0
+$backpack=$move.DeclaringType.GetMethod('BackpackSelection',[Reflection.BindingFlags]'NonPublic,Static')
+foreach ($column in 0..7) {
+    foreach ($savedRow in 0..5) {
+        $pos=$backpack.Invoke($null,@([Vector2i]::new($column,$savedRow)))
+        if ($pos.x -ne $column -or $pos.y -ne @(0,1,2,3,3,3)[$savedRow]) {
+            throw "Chest return at column $column with saved row $savedRow"
+        }
+        $checks++
+    }
+}
 foreach ($mask in 0..15) {
     $bag.GetAllItems().Clear()
     foreach ($y in 0..3) {

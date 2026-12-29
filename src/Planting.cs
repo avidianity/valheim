@@ -105,7 +105,7 @@ namespace ValheimQoL
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "OnDestroy")]
-        private static void Cleanup()
+        private static void ClearScene()
         {
             if (table) table.m_pieces.RemoveAll(Originals.ContainsKey);
             Originals.Clear();

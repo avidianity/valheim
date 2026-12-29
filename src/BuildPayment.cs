@@ -1,0 +1,69 @@
+using System;
+using System.Collections.Generic;
+
+namespace ValheimQoL
+{
+    // Vanilla consumes carried items after TryPlacePiece succeeds. Plan only
+    // the shortfall, without moving stacks through the player's backpack.
+    internal sealed class BuildPayment
+    {
+        internal sealed class Draw
+        {
+            internal Inventory Source;
+            internal string Name;
+            internal int Amount;
+        }
+
+        private readonly Dictionary<string, int> costs = new Dictionary<string, int>();
+        private readonly List<Draw> draws = new List<Draw>();
+        private bool ready;
+
+        internal void Require(string name, int count)
+        {
+            if (count <= 0) return;
+            int previous;
+            costs.TryGetValue(name, out previous);
+            costs[name] = checked(previous + count);
+        }
+
+        internal bool Plan(Inventory bag, List<Inventory> sources)
+        {
+            ready = false;
+            draws.Clear();
+            foreach (var cost in costs)
+            {
+                int missing = cost.Value - bag.CountItems(cost.Key, -1, true);
+                if (missing > 0 && !Allocate(sources, cost.Key, missing)) return false;
+            }
+            ready = true;
+            return true;
+        }
+
+        private bool Allocate(List<Inventory> sources, string name, int missing)
+        {
+            foreach (Inventory source in sources)
+            {
+                int amount = Math.Min(missing, source.CountItems(name, -1, true));
+                if (amount == 0) continue;
+                draws.Add(new Draw { Source = source, Name = name, Amount = amount });
+                missing -= amount;
+                if (missing == 0) return true;
+            }
+            return false;
+        }
+
+        internal bool Uses(Inventory inventory)
+        {
+            foreach (var draw in draws)
+                if (draw.Source == inventory) return true;
+            return false;
+        }
+
+        internal List<Draw> Finish(bool placed)
+        {
+            if (!ready) return null;
+            ready = false;
+            return placed ? draws : null;
+        }
+    }
+}

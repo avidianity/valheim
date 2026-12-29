@@ -8,12 +8,14 @@ namespace ValheimQoL
     [BepInIncompatibility("shudnal.ExtraSlots")]
     public sealed class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.2.0";
+        internal const string Version = "0.2.1";
         private const string Id = "avidianity.ValheimQoL";
         internal static bool EnabledSlots, PlantingEnabled;
         internal static bool BuildToggleAllowed, FirstPersonEnabled;
         internal static KeyCode BuildKey, FirstPersonKey;
         internal static float BuildRadius;
+        internal static BepInEx.Logging.ManualLogSource Log;
+        internal static bool CameraDiagnostics;
         private static bool dirty;
 
         // Reuse Valheim's own chat, menu, cutscene and teleport checks.
@@ -35,6 +37,9 @@ namespace ValheimQoL
 
         private void Awake()
         {
+            Log = Logger;
+            CameraDiagnostics = Config.Bind("Diagnostics", "CameraSamples", true,
+                "Log a local first-person timing summary every 10 seconds. No network reporting.").Value;
             EnabledSlots = Config.Bind("Inventory", "DedicatedSlots", true,
                 "Enable dedicated slots on startup. Disable to empty them before removal.").Value;
             PlantingEnabled = Config.Bind("Cultivator", "Planting", true,
@@ -45,7 +50,17 @@ namespace ValheimQoL
             FirstPersonKey = Config.Bind("Camera", "FirstPersonKey", KeyCode.F6, "Toggle first person.").Value;
             BuildRadius = Mathf.Clamp(Config.Bind("Camera", "BuildRadius", 10f,
                 "Camera travel in meters (1 to 20). Does not extend build reach.").Value, 1f, 20f);
-            new Harmony(Id).PatchAll(typeof(Plugin).Assembly);
+            var harmony = new Harmony(Id);
+            try { harmony.PatchAll(typeof(Plugin).Assembly); }
+            catch (System.Exception error)
+            {
+                Log.LogError(error);
+                harmony.UnpatchSelf();
+                throw;
+            }
+            Log.LogInfo("Ready " + Version + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
+                " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
+                " cameraSamples=" + CameraDiagnostics);
         }
 
         internal static void MarkDirty() { dirty = true; }

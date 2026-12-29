@@ -36,6 +36,17 @@ Control and behavior references were [Build Camera](https://github.com/gittywith
 and [FirstPersonMode](https://github.com/AzumattDev/FirstPersonMode).
 Both features are implemented independently in this project.
 
+### Local diagnostics
+
+Check `BepInEx/LogOutput.log` for Valheim QoL startup, camera transitions and
+first-person timing. With `[Diagnostics] CameraSamples = true`, a summary is
+logged every 10 seconds of first person and on exit. It includes average and
+peak frame time, frames over 50 ms, near clip changes and hidden renderer count.
+These counters measure frame timing and camera state. They cannot detect pixel
+flashes. Set CameraSamples to false and restart to disable summaries.
+The plugin sends no external telemetry. Check Unity's Player.log for planting,
+slot recovery and handshake warnings.
+
 ## Cultivator
 
 The `[Cultivator]` setting `Planting` is enabled by default. Both players and

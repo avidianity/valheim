@@ -10,11 +10,10 @@ namespace ValheimQoL
     {
         private static bool selected;
         private static Camera view;
-        private static float originalNear;
+        private static bool active;
         private static GameObject cachedVisual;
         private static VisEquipment cachedGear;
         private static float nextRefresh;
-        private static readonly List<Renderer> candidates = new List<Renderer>();
         private static readonly List<Renderer> renderers = new List<Renderer>();
         private static readonly List<KeyValuePair<Renderer, ShadowCastingMode>> hidden =
             new List<KeyValuePair<Renderer, ShadowCastingMode>>();
@@ -23,7 +22,6 @@ namespace ValheimQoL
         private static void BeginFrame()
         {
             // Custom camera points, free flight and death can bypass GetCameraPosition.
-            Restore();
             view = null;
             if (!Plugin.FirstPersonEnabled) selected = false;
         }
@@ -44,27 +42,41 @@ namespace ValheimQoL
             view = ___m_camera;
         }
 
-        [HarmonyPostfix, HarmonyPatch(typeof(GameCamera), "Awake")]
-        private static void Attach()
+        // Apply visibility once per outfit, before rendering. Leave projection and
+        // clipping to Valheim so every render pass sees the same camera settings.
+        [HarmonyPostfix, HarmonyPatch(typeof(GameCamera), "LateUpdate")]
+        private static void FinishFrame()
         {
-            if (!Plugin.FirstPersonEnabled) return;
-            Camera.onPreCull -= BeforeRender;
-            Camera.onPostRender -= AfterRender;
-            Camera.onPreCull += BeforeRender;
-            Camera.onPostRender += AfterRender;
+            if (!view || !Player.m_localPlayer || BuildCamera.Active)
+            {
+                if (active) Leave();
+                return;
+            }
+            var player = Player.m_localPlayer;
+            var visual = player.GetVisual();
+            if (!visual) { Leave(); return; }
+            if (!active) Plugin.Log.LogInfo("First person entered");
+            active = true;
+            RefreshOutfit(player, visual);
+            CameraStats.Sample(view, hidden.Count);
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(GameCamera), "OnDestroy")]
         private static void Detach()
         {
-            Camera.onPreCull -= BeforeRender;
-            Camera.onPostRender -= AfterRender;
-            Restore();
-            view = null;
+            Leave();
             selected = false;
+        }
+
+        private static void Leave()
+        {
+            Restore();
+            if (active) Plugin.Log.LogInfo("First person exited");
+            CameraStats.Reset();
+            active = false;
+            view = null;
             cachedVisual = null;
             cachedGear = null;
-            candidates.Clear();
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(VisEquipment), "UpdateLodgroup")]
@@ -78,11 +90,17 @@ namespace ValheimQoL
             // Include inactive LOD meshes. A slow refresh also picks up accessories
             // attached by other plugins without a vanilla equipment change.
             if (cachedVisual == visual && Time.unscaledTime < nextRefresh) return;
+            Restore();
             cachedGear = player.GetComponent<VisEquipment>();
             visual.GetComponentsInChildren<Renderer>(true, renderers);
-            candidates.Clear();
             foreach (var renderer in renderers)
-                if (renderer && !Held(cachedGear, renderer.transform)) candidates.Add(renderer);
+            {
+                if (!renderer || Held(cachedGear, renderer.transform)) continue;
+                var mode = renderer.shadowCastingMode;
+                if (mode == ShadowCastingMode.ShadowsOnly) continue;
+                hidden.Add(new KeyValuePair<Renderer, ShadowCastingMode>(renderer, mode));
+                renderer.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
+            }
             renderers.Clear();
             cachedVisual = visual;
             nextRefresh = Time.unscaledTime + 1f;
@@ -95,35 +113,8 @@ namespace ValheimQoL
                 (gear.m_rightHand && item.IsChildOf(gear.m_rightHand));
         }
 
-        private static void BeforeRender(Camera camera)
-        {
-            Player player = Player.m_localPlayer;
-            if (camera != view || !player || BuildCamera.Active) return;
-            Restore();
-            var visual = player.GetVisual();
-            if (!visual) return;
-            RefreshOutfit(player, visual);
-            originalNear = camera.nearClipPlane;
-            camera.nearClipPlane = Mathf.Min(originalNear, 0.06f);
-            foreach (Renderer renderer in candidates)
-            {
-                if (!renderer || !renderer.enabled || !renderer.gameObject.activeInHierarchy) continue;
-                var mode = renderer.shadowCastingMode;
-                if (mode == ShadowCastingMode.ShadowsOnly) continue;
-                hidden.Add(new KeyValuePair<Renderer, ShadowCastingMode>(renderer, mode));
-                renderer.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
-            }
-        }
-
-        private static void AfterRender(Camera camera)
-        {
-            if (camera == view) Restore();
-        }
-
         private static void Restore()
         {
-            if (view && originalNear > 0f) view.nearClipPlane = originalNear;
-            originalNear = 0f;
             foreach (var pair in hidden)
                 if (pair.Key) pair.Key.shadowCastingMode = pair.Value;
             hidden.Clear();

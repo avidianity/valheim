@@ -58,6 +58,7 @@ namespace ValheimQoL
                 movement = Vector3.zero;
                 player.m_autoRun = false;
             }
+            Plugin.Log.LogInfo("Build camera " + (enable ? "entered" : "exited"));
             player.Message(MessageHud.MessageType.TopLeft, Active ? "Build camera on" : "Build camera off");
         }
 

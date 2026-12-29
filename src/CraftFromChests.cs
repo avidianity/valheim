@@ -79,6 +79,7 @@ namespace ValheimQoL
 
         internal static void Invalidate()
         {
+            if (expires == 0f) return;
             expires = 0;
             stock.Clear();
         }
@@ -92,7 +93,7 @@ namespace ValheimQoL
 
         private static List<Container> Scan(Player player, CraftingStation station, bool paying)
         {
-            Invalidate();
+            stock.Clear();
             var chests = BuildChests.Nearby(player, paying, station);
             foreach (var chest in chests) stock.Add(chest.GetInventory());
             cached = station;

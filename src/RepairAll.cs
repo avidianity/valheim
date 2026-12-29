@@ -99,7 +99,7 @@ namespace ValheimQoL
             foreach (var tip in root.GetComponentsInChildren<UITooltip>(true))
             {
                 tip.m_topic = "Repair all";
-                tip.m_text = "Repair every carried item this station can repair.";
+                tip.m_text = "Repair all eligible items";
             }
             var highlight = Counterpart(selection);
             if (highlight && !button.transform.IsChildOf(highlight)) highlight.gameObject.SetActive(false);

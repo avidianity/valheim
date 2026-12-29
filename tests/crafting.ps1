@@ -84,4 +84,18 @@ if ($plan.Invoke($pay,@($bag,$inputs))){throw 'Wrong grade substituted'}
 $active.SetValue($null,$null)
 $stockType.GetMethod('Clear',$flags).Invoke($stock,$null)
 if ($null -ne $example.Invoke($stock,@('Fish',1))){throw 'Retained stale example'}
+# The open chest path must evict both the count and the sample used by
+# alternative recipes before the next scheduled menu refresh.
+$cache = $craft.GetField('stock',$static).GetValue($null)
+$expiry = $craft.GetField('expires',$static)
+$expiry.SetValue($null,[single]12)
+$add.Invoke($cache,@($left))
+if (!$count.Invoke($cache,@('Fish',1))) {throw 'Missing cached fish'}
+$craft.GetMethod('Invalidate',$static).Invoke($null,$null)
+if ($expiry.GetValue($null) -ne 0 -or $count.Invoke($cache,@('Fish',1)) -or
+    $null -ne $example.Invoke($cache,@('Fish',1))) {throw 'Chest preview survived invalidation'}
+foreach ($hook in 'UseChanged','ContentsChanged','Forget') {
+    $method = $module.GetType('ValheimQoL.BuildChests').Methods | Where-Object Name -eq $hook
+    if ('Invalidate' -notin $method.Body.Instructions.Operand.Name) {throw "Missing stock invalidation in $hook"}
+}
 'Passed crafting stock, split payments, quality selection, cancellation, retry and duplicate commit checks.'

@@ -51,7 +51,22 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(ZNetView), "OnDestroy")]
         private static void Forget(ZNetView __instance)
         {
-            Storage.Remove(__instance);
+            if (Storage.Remove(__instance)) CraftFromChests.Invalidate();
+        }
+
+        // A local open or close can occur within the menu's cache window.
+        // Ignore repeated SetInUse calls and unrelated containers.
+        [HarmonyPrefix, HarmonyPatch(typeof(Container), "SetInUse")]
+        private static void UseChanged(bool __0, bool ___m_inUse, ZNetView ___m_nview)
+        {
+            if (__0 != ___m_inUse && ___m_nview && Storage.ContainsKey(___m_nview))
+                CraftFromChests.Invalidate();
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Container), "OnContainerChanged")]
+        private static void ContentsChanged(ZNetView ___m_nview)
+        {
+            if (___m_nview && Storage.ContainsKey(___m_nview)) CraftFromChests.Invalidate();
         }
 
         private struct StationRange

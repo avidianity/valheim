@@ -17,6 +17,20 @@ namespace ValheimQoL
             return inv != null && inv.GetHeight() == 6 && Extended.TryGetValue(inv, out marker);
         }
 
+        // Player.Load can put items beyond row four before OnSpawned applies
+        // the saved row count. Leave custom backpacks and slot records intact.
+        private static bool CanExtend(Player player, Inventory inv)
+        {
+            if (inv.GetWidth() != 8 || inv.GetHeight() != 4) return false;
+            string value;
+            int rows;
+            if (player.TryGetUniqueKeyValue("invrows", out value) &&
+                (!Int32.TryParse(value, out rows) || rows != 4)) return false;
+            foreach (var item in inv.GetAllItems())
+                if ((uint)item.m_gridPos.x >= 8 || (uint)item.m_gridPos.y >= 4) return false;
+            return true;
+        }
+
         private static void Extend(Inventory inv)
         {
             Extended.GetOrCreateValue(inv);
@@ -94,7 +108,7 @@ namespace ValheimQoL
         {
             var inv = __instance.GetInventory();
             if (!FeatureHandshake.CompatibleWorld) return;
-            if (inv.GetWidth() != 8 || inv.GetHeight() != 4) return;
+            if (!CanExtend(__instance, inv)) return;
             string value;
             if (__instance.m_customData.TryGetValue(Key, out value))
             {
@@ -126,7 +140,7 @@ namespace ValheimQoL
         {
             var inv = __instance.GetInventory();
             if (Plugin.EnabledSlots && FeatureHandshake.CompatibleWorld && !__instance.m_customData.ContainsKey(Key) &&
-                inv.GetWidth() == 8 && inv.GetHeight() == 4) Extend(inv);
+                CanExtend(__instance, inv)) Extend(inv);
             Plugin.MarkDirty();
         }
 

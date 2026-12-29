@@ -8,7 +8,7 @@ is `artifacts\ValheimQoL.dll`.
 
 ## Shared map
 
-Install 0.3.1 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.3.2 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -125,7 +125,18 @@ Back up the world and characters. Use a disposable world and fresh characters
 on a test server. Copy the DLL into BepInEx/plugins on each stopped instance.
 Servers running shared features require the same plugin version and matching
 dedicated slot, planting and shared map settings on clients.
-Automatic distribution with Auto Mod Sync has not been verified.
+AutoModSync 2.6.1 packaged the plugin in a local startup test. First join,
+client installation and reconnect still need testing. Preinstall the same
+DLL on both clients for the first rehearsal.
+
+For an existing world, stop the server and copy the matching `.db` and
+`.fwl` files together. Both players should separately back up their characters.
+Rehearse with copies on an unlisted server using a separate save directory.
+Keep the original backups untouched. After the first run, include the shared
+map and its backup in server snapshots. Keep these files out of client sync.
+If the rehearsal fails, leave production unchanged. For a full rollback after
+launch, restore the world, both characters and any map files from the same
+checkpoint. This discards progress since that checkpoint.
 
 1. In separate Windows PowerShell sessions run `tests/check.ps1` to verify
    patch signatures and `tests/inventory.ps1` for headless inventory tests.
@@ -135,6 +146,9 @@ Automatic distribution with Auto Mod Sync has not been verified.
    swimming, teleporting, death, leaving the world and returning. Verify camera
    travel does not increase build reach and the other player still sees your body.
 3. Connect two clients. Confirm a missing or mismatched client is rejected.
+   Import the same personal pin simultaneously. Check that only one remains,
+   the button disappears, and a private `!` pin stays private even at the
+   cartography table. Verify a late join and a server restart preserve the map.
 4. Drag, equip, unequip and swap gear. Check invalid drops, full bags, weight,
    stack splitting, food use, ammo consumption and controller navigation.
 5. Record every stack, save, reconnect, restart the server and compare counts.

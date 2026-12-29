@@ -32,7 +32,10 @@ namespace ValheimQoL
 
         private static bool Eligible(Pin pin)
         {
-            return pin != null && pin.m_save && pin.m_ownerID == 0 && !Private(pin);
+            // Clicking a cartography import clears its owner ID but preserves
+            // its author. Only original personal markers lack both fields.
+            return pin != null && pin.m_save && pin.m_ownerID == 0 &&
+                !pin.m_author.IsValid && !Private(pin);
         }
 
         private static void CollectPersonal(Minimap map)
@@ -48,7 +51,7 @@ namespace ValheimQoL
 
         private static void UpdateShareButton(Minimap map)
         {
-            if (!map.m_largeRoot || !map.m_largeRoot.activeInHierarchy || Editing.GetValue(map) != null)
+            if (!MapSync.CanImport || !map.m_largeRoot || !map.m_largeRoot.activeInHierarchy || Editing.GetValue(map) != null)
             {
                 HideButton();
                 return;
@@ -82,7 +85,7 @@ namespace ValheimQoL
 
         private static void ShareClicked()
         {
-            if (!MapSync.Ready || !owner || Editing.GetValue(owner) != null) return;
+            if (!MapSync.CanImport || !owner || Editing.GetValue(owner) != null) return;
             CollectPersonal(owner);
             if (personal.Count == 0) { HideButton(); return; }
             if (Time.unscaledTime >= confirmUntil || !confirmed.SetEquals(personal))

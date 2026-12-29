@@ -13,10 +13,20 @@ namespace ValheimQoL
         private const string Join = "ValheimQoL.Map.Join";
         private const string Begin = "ValheimQoL.Map.Begin";
         private const string Area = "ValheimQoL.Map.Area";
+        private const string Resolution = "ValheimQoL.Map.Resolution";
+        private const string Loaded = "ValheimQoL.Map.Loaded";
+        private static bool initialPins;
+        internal static bool CanImport { get { return Ready && initialPins && localPins.Count == 0; } }
         private const string Pin = "ValheimQoL.Map.Pin";
 
         private static readonly Dictionary<ZRpc, Subscriber> clients = new Dictionary<ZRpc, Subscriber>();
-        private static readonly Queue<SharedPin> localPins = new Queue<SharedPin>();
+        private static readonly Queue<KeyValuePair<string, SharedPin>> localPins =
+            new Queue<KeyValuePair<string, SharedPin>>();
+
+        private static void QueuePin(SharedPin pin, string proposal = null)
+        {
+            localPins.Enqueue(new KeyValuePair<string, SharedPin>(proposal, pin));
+        }
         private static MapStore store;
         private static Minimap local;
         private static ZRpc upstream;
@@ -31,7 +41,11 @@ namespace ValheimQoL
             if (net.IsServer())
                 rpc.Register<int>(Join, (sender, pixels) => Subscribe(peer, pixels));
             else
+            {
                 rpc.Register<int>(Begin, Accept);
+                rpc.Register(Loaded, sender => { if (sender == upstream) initialPins = true; });
+                rpc.Register<string, ZPackage>(Resolution, Resolve);
+            }
             rpc.Register<ZPackage>(Area, ReceiveArea);
             rpc.Register<ZPackage>(Pin, ReceivePin);
         }
@@ -55,6 +69,11 @@ namespace ValheimQoL
                 Plugin.Log.LogInfo("Opened shared map with " + pixels + " pixels.");
                 if (store.Dirty) Plugin.Log.LogWarning("Recovered shared map from backup.");
                 return true;
+            }
+            catch (ArgumentException error)
+            {
+                Warn(error);
+                return false;
             }
             catch (Exception error)
             {
@@ -90,8 +109,8 @@ namespace ValheimQoL
             if (net.IsServer())
             {
                 if (!Open(pixels)) return;
-                Ready = true;
-                foreach (var pin in store.Pins) localPins.Enqueue(pin);
+                Ready = initialPins = true;
+                foreach (var pin in store.Pins) QueuePin(pin);
                 MapExploration.ApplyInitial(map, store.Area);
                 return;
             }
@@ -133,7 +152,11 @@ namespace ValheimQoL
         {
             MapExploration.Tick(local);
             for (int i = 0; i < 16 && localPins.Count != 0; ++i)
-                MapPins.Apply(local, localPins.Dequeue());
+            {
+                var update = localPins.Dequeue();
+                if (update.Key != null) MapPins.Resolve(local, update.Key, update.Value);
+                if (update.Value != null) MapPins.Apply(local, update.Value);
+            }
             if (now < nextPins) return;
             nextPins = now + 0.1f;
             MapPins.Tick(local);
@@ -189,28 +212,30 @@ namespace ValheimQoL
             try
             {
                 var pin = MapWire.ReadPin(data);
-                if (rpc == upstream) localPins.Enqueue(pin);
+                if (rpc == upstream) QueuePin(pin);
                 else Edit(rpc, pin);
             }
             catch (Exception error) { Warn(error); }
         }
 
+        private static void Resolve(ZRpc rpc, string proposal, ZPackage data)
+        {
+            if (rpc != upstream || !Ready || proposal == null || proposal.Length != 32) return;
+            try { QueuePin(data.Size() == 0 ? null : MapWire.ReadPin(data), proposal); }
+            catch (Exception e) { Warn(e); }
+        }
+
         private static void Edit(ZRpc sender, SharedPin request)
         {
-            var result = store.Edit(request);
-            if (result == null)
+            bool applied;
+            var result = store.TryEdit(request, out applied);
+            if (!applied)
             {
-                Warn(new InvalidDataException("Pin rejected. Check server map capacity."));
+                if (sender == null) QueuePin(result, request.Id);
+                else sender.Invoke(Resolution, request.Id, result == null ? new ZPackage() : MapWire.Pin(result));
                 return;
             }
-            // A stale request receives the current record without rebroadcasting
-            // the stale edit to everyone or overriding unrelated pending edits.
-            if (sender != null && result.Revision != request.Revision + 1)
-            {
-                sender.Invoke(Pin, MapWire.Pin(result));
-                return;
-            }
-            if (Ready) localPins.Enqueue(result);
+            if (Ready) QueuePin(result);
             var packet = MapWire.Pin(result);
             foreach (var pair in clients)
             {
@@ -252,7 +277,7 @@ namespace ValheimQoL
 
         private static void ResetClient()
         {
-            Ready = false;
+            Ready = initialPins = false;
             upstream = null;
             local = null;
             localPins.Clear();
@@ -276,6 +301,7 @@ namespace ValheimQoL
         {
             private readonly Queue<SharedPin> pins;
             private readonly HashSet<string> changed = new HashSet<string>();
+            private bool notified;
             private int cursor, messages;
             private float next, window;
 
@@ -295,7 +321,10 @@ namespace ValheimQoL
                     var pin = pins.Dequeue();
                     if (!changed.Contains(pin.Id)) rpc.Invoke(Pin, MapWire.Pin(pin));
                 }
-                if (pins.Count == 0 && changed.Count != 0) changed.Clear();
+                if (pins.Count != 0 || notified) return;
+                changed.Clear();
+                notified = true;
+                rpc.Invoke(Loaded);
             }
 
             internal void Pump(ZRpc rpc, MapStore map, float now)

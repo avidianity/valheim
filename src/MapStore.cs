@@ -111,32 +111,51 @@ namespace ValheimQoL
             return true;
         }
 
-        private bool CanCreate(SharedPin pin)
-        {
-            return pin.Revision == 0 && !pin.Deleted && live < MaxLive && records.Count < MaxRecords;
-        }
-
         internal SharedPin Edit(SharedPin proposed)
         {
+            bool applied;
+            return TryEdit(proposed, out applied);
+        }
+
+        internal SharedPin TryEdit(SharedPin proposed, out bool applied)
+        {
+            applied = false;
             if (!Valid(proposed)) return null;
             SharedPin current;
             if (records.TryGetValue(proposed.Id, out current))
             {
                 // A stale create or edit must never resurrect a deleted pin.
-                if (current.Deleted || proposed.Revision != current.Revision ||
-                    current.Revision == Int32.MaxValue) return current.Copy();
+                if (!CanRevise(current, proposed)) return current.Copy();
                 if (proposed.Deleted) live--;
             }
             else
             {
-                if (!CanCreate(proposed)) return null;
+                if (proposed.Revision != 0 || proposed.Deleted) return null;
+                var duplicate = FindDuplicate(proposed);
+                if (duplicate != null) return duplicate.Copy();
+                if (live >= MaxLive || records.Count >= MaxRecords) return null;
                 live++;
             }
             var accepted = proposed.Copy();
             accepted.Revision++;
             records[accepted.Id] = accepted;
-            Dirty = true;
+            applied = Dirty = true;
             return accepted.Copy();
+        }
+
+        private static bool CanRevise(SharedPin current, SharedPin proposed)
+        {
+            return !current.Deleted && proposed.Revision == current.Revision &&
+                current.Revision < Int32.MaxValue;
+        }
+
+        private SharedPin FindDuplicate(SharedPin proposed)
+        {
+            foreach (var pin in records.Values)
+                if (!pin.Deleted && pin.Type == proposed.Type && pin.Name == proposed.Name &&
+                    pin.Checked == proposed.Checked && pin.Position.Equals(proposed.Position))
+                    return pin;
+            return null;
         }
 
         private void Load(string source)
@@ -146,8 +165,10 @@ namespace ValheimQoL
             using (var sha = SHA256.Create())
             {
                 Verify(file, reader, sha);
-                if (reader.ReadInt32() != Magic || reader.ReadInt32() != pixels)
-                    throw new InvalidDataException("Incompatible shared map format or resolution.");
+                if (reader.ReadInt32() != Magic)
+                    throw new InvalidDataException("Incompatible shared map format.");
+                if (reader.ReadInt32() != pixels)
+                    throw new ArgumentException("Shared map resolution does not match the client.", "pixels");
                 int count = reader.ReadInt32();
                 if (count < 0 || count > MaxRecords) throw new InvalidDataException("Invalid pin count.");
                 if (reader.Read(Area, 0, Area.Length) != Area.Length)
@@ -160,7 +181,8 @@ namespace ValheimQoL
         private void Verify(FileStream file, BinaryReader reader, SHA256 sha)
         {
             // 32-byte digest, 12-byte header, packed exploration, then pin records.
-            if (file.Length < 44 + Area.Length || file.Length > 44 + Area.Length + MaxRecords * 232)
+            // The requested resolution may differ from the valid primary file.
+            if (file.Length < 44 || file.Length > 44 + 8192 * 8192 / 8 + MaxRecords * 232)
                 throw new InvalidDataException("Invalid shared map size.");
             byte[] expected = reader.ReadBytes(32);
             byte[] actual = sha.ComputeHash(file);

@@ -49,12 +49,23 @@ Assert-Map ($merge.Invoke($store,@(0,[byte[]](2,4)))) 'peer B explored'
 Assert-Map (!$merge.Invoke($store,@(0,[byte[]](1,4)))) 'duplicate changed map'
 $first=$edit.Invoke($store,@($reply))
 Assert-Map ($first.Revision -eq 1) 'create'
+$tryEdit=$storeType.GetMethod('TryEdit',$instance)
+$reply.Id=[guid]::NewGuid().ToString('N')
+$attempt=[object[]]@($reply,$false)
+$canonical=$tryEdit.Invoke($store,$attempt)
+Assert-Map (!$attempt[1] -and $canonical.Id -eq $first.Id) 'concurrent imports duplicated pin'
 $save.Invoke($store,$null)
+$mismatch=$false
+try { $null=$ctor.Invoke(@($file.ToString(),1048576)) }
+catch { $mismatch=$_.Exception.GetBaseException() -is [ArgumentException] }
+Assert-Map $mismatch 'wrong resolution treated as corrupt data'
 $first.Name='Forest camp'
 $first.Checked=$true
 $latest=$edit.Invoke($store,@($first))
 $first.Deleted=$true
-$conflict=$edit.Invoke($store,@($first))
+$attempt=[object[]]@($first,$true)
+$conflict=$tryEdit.Invoke($store,$attempt)
+Assert-Map (!$attempt[1]) 'stale edit acknowledged'
 Assert-Map ($conflict.Revision -eq 2 -and $conflict.Checked -and !$conflict.Deleted) 'stale delete won'
 $save.Invoke($store,$null)
 $store=$ctor.Invoke($create)

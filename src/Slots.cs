@@ -189,6 +189,22 @@ namespace ValheimQoL
             return false;
         }
 
+        // DoCrafting removes the old item before AddItem searches for an ordinary
+        // free cell. Recheck after the crafting timer, before anything is consumed.
+        [HarmonyPrefix, HarmonyPatch(typeof(InventoryGui), "DoCrafting")]
+        private static bool CheckUpgrade(Player __0, Item ___m_craftUpgradeItem)
+        {
+            var inv = __0.GetInventory();
+            if (!Local(inv) || !WouldLoseUpgrade(inv, ___m_craftUpgradeItem)) return true;
+            __0.Message(MessageHud.MessageType.Center, "$inventory_needspace");
+            return false;
+        }
+
+        private static bool WouldLoseUpgrade(Inventory inv, Item upgrade)
+        {
+            return upgrade != null && upgrade.m_gridPos.y >= 4 && Free(inv) == 0;
+        }
+
         private static int Free(Inventory inv)
         {
             int count = 32;

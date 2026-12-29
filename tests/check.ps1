@@ -6,6 +6,7 @@ if (!$game) { $game = "${env:ProgramFiles(x86)}\Steam\steamapps\common\Valheim" 
 $gameTypes = [Mono.Cecil.AssemblyDefinition]::ReadAssembly("$game\valheim_Data\Managed\assembly_valheim.dll").MainModule
 $plugin = [Mono.Cecil.AssemblyDefinition]::ReadAssembly("$PSScriptRoot\..\artifacts\ValheimQoL.dll").MainModule
 $count = 0
+$states = @{}
 foreach ($method in $plugin.Types.Methods) {
     foreach ($attr in $method.CustomAttributes) {
         if ($attr.AttributeType.Name -ne 'HarmonyPatch') { continue }
@@ -33,7 +34,13 @@ foreach ($method in $plugin.Types.Methods) {
         }
         foreach ($p in $method.Parameters) {
             $key = $p.Name
-            if ($key -eq '__state') { continue }
+            if ($key -eq '__state') {
+                $id = "$($method.DeclaringType.FullName) $($target.FullName)"
+                if (!$states.ContainsKey($id)) { $states[$id] = @{} }
+                $side = if ($p.IsOut) { 'writer' } else { 'reader' }
+                $states[$id][$side] = $p.ParameterType.FullName.TrimEnd('&')
+                continue
+            }
             $expected = switch -Regex ($key) {
                 '^___(.+)$' { ($type.Fields | Where-Object Name -eq $Matches[1]).FieldType }
                 '^__(\d+)$' { $target.Parameters[[int]$Matches[1]].ParameterType }
@@ -47,6 +54,9 @@ foreach ($method in $plugin.Types.Methods) {
         }
         $count++
     }
+}
+foreach ($id in $states.Keys) {
+    if ($states[$id].writer -ne $states[$id].reader) { throw "Unpaired Harmony state for $id" }
 }
 # The plugin binds the private input filter once and processes the toggle in GetCameraPosition.
 $player = $gameTypes.GetType('Player')

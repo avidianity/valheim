@@ -66,11 +66,34 @@ namespace ValheimQoL
             return false;
         }
 
+        // Loading can bypass Valheim's position checks. Reject the entire snapshot
+        // before mutating the backpack if even one item cannot be restored safely.
+        private static bool InExtraRows(Vector2i pos)
+        {
+            return pos.x >= 0 && pos.x < 8 && pos.y >= 4 && pos.y < 6;
+        }
+
+        private static bool ValidSnapshot(Inventory bag, Inventory slots, int expected)
+        {
+            if (expected < 1 || expected > 16 || slots.NrOfItems() != expected) return false;
+            int occupied = 0;
+            foreach (var item in slots.GetAllItems())
+            {
+                var p = item.m_gridPos;
+                if (!InExtraRows(p)) return false;
+                int bit = 1 << ((p.y - 4) * 8 + p.x);
+                if ((occupied & bit) != 0 || bag.GetItemAt(p.x, p.y) != null) return false;
+                occupied |= bit;
+            }
+            return true;
+        }
+
         // Player.Load reads custom data just before re-equipping the saved items.
         [HarmonyPrefix, HarmonyPatch(typeof(Player), "EquipInventoryItems")]
         private static void Restore(Player __instance)
         {
             var inv = __instance.GetInventory();
+            if (!FeatureHandshake.CompatibleWorld) return;
             if (inv.GetWidth() != 8 || inv.GetHeight() != 4) return;
             string value;
             if (__instance.m_customData.TryGetValue(Key, out value))
@@ -80,8 +103,7 @@ namespace ValheimQoL
                     var parts = value.Split(':');
                     var slots = new Inventory("Slots", null, 8, 6);
                     slots.Load(new ZPackage(Convert.FromBase64String(parts[1])));
-                    if (slots.NrOfItems() != int.Parse(parts[0]) ||
-                        slots.GetAllItems().Exists(i => i.m_gridPos.y < 4))
+                    if (!ValidSnapshot(inv, slots, int.Parse(parts[0])))
                         throw new FormatException("Missing or misplaced slot items");
                     inv.GetAllItems().AddRange(slots.GetAllItems());
                 }
@@ -101,7 +123,7 @@ namespace ValheimQoL
         private static void Spawn(Player __instance)
         {
             var inv = __instance.GetInventory();
-            if (Plugin.EnabledSlots && !__instance.m_customData.ContainsKey(Key) &&
+            if (Plugin.EnabledSlots && FeatureHandshake.CompatibleWorld && !__instance.m_customData.ContainsKey(Key) &&
                 inv.GetWidth() == 8 && inv.GetHeight() == 4) Extend(inv);
             Plugin.MarkDirty();
         }
@@ -116,7 +138,7 @@ namespace ValheimQoL
         [HarmonyPrefix, HarmonyPatch(typeof(Container), "Awake")]
         private static void Grave(Container __instance, ref int ___m_height)
         {
-            if (___m_height < 6 && __instance.GetComponent<TombStone>()) ___m_height = 6;
+            if (___m_height < 6 && __instance.GetComponent<TombStone>() && FeatureHandshake.CompatibleWorld) ___m_height = 6;
         }
     }
 }

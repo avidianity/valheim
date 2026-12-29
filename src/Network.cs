@@ -13,12 +13,14 @@ namespace ValheimQoL
             get { return Plugin.Version + ":" + Plugin.EnabledSlots + ":" + Plugin.PlantingEnabled; }
         }
 
-        internal static bool PlantingAllowed
+        internal static bool PlantingAllowed { get { return Plugin.PlantingEnabled && CompatibleWorld; } }
+
+        internal static bool CompatibleWorld
         {
             get
             {
                 var net = ZNet.instance;
-                if (!Plugin.PlantingEnabled || !net) return false;
+                if (!net) return false;
                 return net.IsServer() || Matches(net.GetServerRPC());
             }
         }

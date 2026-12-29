@@ -30,7 +30,7 @@ namespace ValheimQoL
         internal static bool CameraInputAllowed()
         {
             var player = Player.m_localPlayer;
-            return player && Hud.instance && TakeInput(player) && !Hud.IsPieceSelectionVisible();
+            return player && Hud.instance && TakeInput(player) && !Hud.InRadial() && !Hud.IsPieceSelectionVisible();
         }
 
         private void Awake()

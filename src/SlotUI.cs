@@ -71,6 +71,16 @@ namespace ValheimQoL
             label.enabled = true;
         }
 
+        [HarmonyPrefix, HarmonyPatch(typeof(InventoryGrid), "GetGamepadSelectedElement")]
+        private static void SkipHidden(InventoryGrid __instance, ref Vector2i ___m_selected)
+        {
+            var pos = ___m_selected;
+            if (pos.y != 5 || pos.x < 4) return;
+            var inv = __instance.GetInventory();
+            if (SlotStorage.Active(inv) && inv.GetItemAt(pos.x, pos.y) == null)
+                ___m_selected.x = 3;
+        }
+
         // Vanilla unequips both items before DropItem checks the destination.
         [HarmonyPrefix, HarmonyPatch(typeof(InventoryGui), "OnSelectedItem")]
         private static bool Validate(InventoryGrid grid, Vector2i pos, GameObject ___m_dragGo,

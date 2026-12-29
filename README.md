@@ -29,7 +29,8 @@ character during rendering, except for items attached to the hands.
 Edit the generated `[Camera]` settings in `BepInEx/config/avidianity.ValheimQoL.cfg`
 and restart. Each player can choose their own `BuildKey`, `FirstPersonKey`,
 `BuildRadius` (1 to 20 m), `BuildCamera` and `FirstPerson` settings.
-Use different keys. Avoid running other camera mods simultaneously.
+Use different keys. In debug mode Valheim reserves B for free building.
+Choose a different BuildKey before testing the build camera in debug mode. Avoid running other camera mods simultaneously.
 
 Control and behavior references were [Build Camera](https://github.com/gittywithexcitement/ValheimBuildCamera)
 and [FirstPersonMode](https://github.com/AzumattDev/FirstPersonMode).
@@ -76,8 +77,10 @@ Servers running either inventory or planting features require the same plugin
 version and matching dedicated slot and planting settings on clients.
 Automatic distribution with Auto Mod Sync has not been verified.
 
-1. Run `tests/check.ps1` after building to check patch signatures against the
-   installed game. Run `codeint check` for code quality.
+1. In separate Windows PowerShell sessions run `tests/check.ps1` to verify
+   patch signatures and `tests/inventory.ps1` for headless inventory tests.
+   These checks cannot verify actual Harmony execution, rendering or networking.
+   Run `codeint check` for code quality.
 2. Test both cameras, including opening menus, swapping weapons and armor,
    swimming, teleporting, death, leaving the world and returning. Verify camera
    travel does not increase build reach and the other player still sees your body.
@@ -94,6 +97,12 @@ Automatic distribution with Auto Mod Sync has not been verified.
    Restart with the plugin still installed, empty the extra cells, save,
    reconnect and check counts before removing the DLL.
 
+Leave one ordinary backpack cell free before upgrading an item in a dedicated
+slot. The plugin blocks this upgrade when the backpack is full because the game
+can remove the original before discovering that the replacement won't fit.
+
+On servers without a matching handshake the extra inventory remains closed.
+Return to a matching server or a local world to access saved slot items.
 Slot items are serialized separately in character custom data. They will be
 inaccessible without the plugin until recovered. Keep backups. In-game save
 recovery, network timing, UI placement and multiplayer behavior still need

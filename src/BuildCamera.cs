@@ -37,10 +37,17 @@ namespace ValheimQoL
             }
 
             if (owner != player) owner = null;
-            if (!ZInput.GetKeyDown(Plugin.BuildKey, false) || !Plugin.CameraInputAllowed()) return;
+            if (!ShortcutPressed()) return;
 
             __state = !Active;
             SetActive(player, __state);
+        }
+
+        private static bool ShortcutPressed()
+        {
+            // Vanilla reserves B for free building in debug mode.
+            if (Plugin.BuildKey == KeyCode.B && Player.m_debugMode) return false;
+            return ZInput.GetKeyDown(Plugin.BuildKey, false) && Plugin.CameraInputAllowed();
         }
 
         private static void SetActive(Player player, bool enable)

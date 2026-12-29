@@ -26,20 +26,21 @@ namespace ValheimQoL
             return maximum - (int)Math.Ceiling(used);
         }
 
-        internal static int Load(Player player, Smelter machine, Switch input, ZNetView view)
+        internal static int Load(Inventory bag, Smelter machine, Switch input, ZNetView view)
         {
-            var bag = player.GetInventory();
+            // One snapshot per press, even for machines with many conversions.
+            var items = bag.GetAllItems().ToArray();
             bool fuel = input == machine.m_addWoodSwitch;
             int moved = 0;
             if (fuel && machine.m_fuelItem)
-                moved = Transfer(machine, bag, machine.m_fuelItem, true, view);
+                moved = Transfer(machine, bag, items, machine.m_fuelItem, true, view);
             else if (input == machine.m_addOreSwitch)
             {
                 foreach (var conversion in machine.m_conversion)
                 {
                     if (!Owned(view) || Queued(machine) >= machine.m_maxOre) break;
                     if (!conversion.m_from) continue;
-                    moved += Transfer(machine, bag, conversion.m_from, false, view);
+                    moved += Transfer(machine, bag, items, conversion.m_from, false, view);
                 }
             }
             if (moved > 0)
@@ -50,13 +51,13 @@ namespace ValheimQoL
             return moved;
         }
 
-        private static int Transfer(Smelter machine, Inventory bag, ItemDrop source, bool fuel, ZNetView view)
+        private static int Transfer(Smelter machine, Inventory bag, Item[] items, ItemDrop source, bool fuel, ZNetView view)
         {
             string prefab = source.gameObject.name;
             int moved = 0;
-            foreach (var item in bag.GetAllItems().ToArray())
+            foreach (var item in items)
             {
-                if (!QuickDeposit.Material(item) || !item.m_dropPrefab || item.m_dropPrefab.name != prefab) continue;
+                if (!Matches(bag, item, prefab)) continue;
                 if (!Owned(view)) break;
                 float used = Used(machine, fuel);
                 if (!Compatible(view, item, fuel, used)) continue;
@@ -67,6 +68,12 @@ namespace ValheimQoL
                 if (accepted < count) break;
             }
             return moved;
+        }
+
+        private static bool Matches(Inventory bag, Item item, string prefab)
+        {
+            return QuickDeposit.Material(item) && item.m_dropPrefab && item.m_dropPrefab.name == prefab &&
+                bag.ContainsItem(item);
         }
 
         private static bool Owned(ZNetView view)

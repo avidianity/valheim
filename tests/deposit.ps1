@@ -9,7 +9,7 @@ foreach ($row in @(@(20,0,20),@(20,1.1,18),@(20,19,1),@(20,19.01,0),@(10,10,0),
     if ($capacity.Invoke($null,@($row[0],[single]$row[1])) -ne $row[2]) {throw "Invalid capacity $row"}
 }
 Assert-CallOrder QuickDeposit Deposit Allowed Ready
-Assert-CallOrder QuickDeposit Deposit Ready Stack
+Assert-CallOrder QuickDeposit Deposit Ready DepositChest
 Assert-CallOrder QuickDeposit Deposit Ready Load
 Assert-CallOrder QuickDeposit Grant Allowed SetOwner
 Assert-CallOrder MachineFill Add Owned RemoveItem
@@ -46,6 +46,7 @@ foreach ($type in 'Material','Consumable','Trophy','Helmet','Ammo','Tool','OneHa
         if ($eligible.Invoke($null,@($item))) {throw 'Took equipped item'}
     }
 }
+$writable=[Func[bool]]{return $true}
 $stack=$quick.GetMethod('Stack',$static)
 $bag=[Inventory]::new('Pack',$null,8,6)
 $box=[Inventory]::new('Chest',$null,1,1)
@@ -53,15 +54,33 @@ $bag.GetAllItems().Add((New-Stack Wood 10))
 $bag.GetAllItems().Add((New-Stack Coal 4 2))
 $box.GetAllItems().Add((New-Stack Wood 47 0))
 $bag.GetAllItems()[0].m_cheated=$true
-if ($stack.Invoke($null,@($bag,$box)) -ne 0) {throw 'Targeted merge lost provenance'}
+if ($stack.Invoke($null,@($bag,$box,$writable)) -ne 0) {throw 'Targeted merge lost provenance'}
 $bag.GetAllItems()[0].m_cheated=$false
-if ($stack.Invoke($null,@($bag,$box)) -ne 3 -or $stack.Invoke($null,@($bag,$box)) -ne 0) {throw 'Partial transfer or repeat failed'}
+if ($stack.Invoke($null,@($bag,$box,$writable)) -ne 3 -or $stack.Invoke($null,@($bag,$box,$writable)) -ne 0) {throw 'Partial transfer or repeat failed'}
 if ($bag.CountItems('Wood',-1,$true) -ne 7 -or $bag.CountItems('Coal',-1,$true) -ne 4) {throw 'Unexpected material loss'}
 $box=[Inventory]::new('Chest',$null,2,1)
-if ($stack.Invoke($null,@($bag,$box)) -ne 0) {throw 'Empty chest took unmatched materials'}
+if ($stack.Invoke($null,@($bag,$box,$writable)) -ne 0) {throw 'Empty chest took unmatched materials'}
 $box.GetAllItems().Add((New-Stack Wood 47 0))
-if ($stack.Invoke($null,@($bag,$box)) -ne 7 -or $box.CountItems('Wood',-1,$true) -ne 54 -or
+if ($stack.Invoke($null,@($bag,$box,$writable)) -ne 7 -or $box.CountItems('Wood',-1,$true) -ne 54 -or
     $bag.CountItems('Coal',-1,$true) -ne 4) {throw 'Spill into free chest slot failed'}
+foreach ($scenario in 'AccessLost','StackRemoved') {
+    $bag=[Inventory]::new('Pack',$null,8,4)
+    $box=[Inventory]::new('Chest',$null,4,1)
+    $box.GetAllItems().Add((New-Stack Wood 1 0))
+    $bag.GetAllItems().Add((New-Stack Wood 3 1))
+    $other=New-Stack Wood 6 2
+    $bag.GetAllItems().Add($other)
+    $gate=[Func[bool]]{
+        if ($box.CountItems('Wood',-1,$true) -gt 1) {
+            if ($scenario -eq 'AccessLost') {return $false}
+            $null=$bag.RemoveItem($other)
+        }
+        return $true
+    }
+    if ($stack.Invoke($null,@($bag,$box,$gate)) -ne 3 -or $box.CountItems('Wood',-1,$true) -ne 4) {
+        throw "Unsafe second transfer on $scenario"
+    }
+}
 $refund=$machine.GetMethod('Refund',$static)
 foreach ($case in @(@(10,0),@(10,4),@(6,2))) {
     $pack=[Inventory]::new('Pack',$null,1,1)

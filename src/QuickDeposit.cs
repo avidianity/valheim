@@ -155,8 +155,8 @@ namespace ValheimQoL
             }
             if (!Ready(player, input, view, pressed)) return;
             var chest = root as Container;
-            int moved = chest ? Stack(player.GetInventory(), chest.GetInventory()) :
-                MachineFill.Load(player, (Smelter)root, (Switch)input, view);
+            int moved = chest ? DepositChest(player, chest, view) :
+                MachineFill.Load(player.GetInventory(), (Smelter)root, (Switch)input, view);
             Diagnostics.Event(DiagEvent.QuickDeposit, chest ? 0 : 1, moved);
             player.Message(MessageHud.MessageType.TopLeft, moved > 0 ? "Deposited " + moved : "No matching items or space");
         }
@@ -187,34 +187,55 @@ namespace ValheimQoL
                 item.m_worldLevel >= Game.m_worldLevel && !item.m_equipped;
         }
 
-        internal static int Stack(Inventory bag, Inventory chest)
+        private static int DepositChest(Player player, Container chest, ZNetView view)
+        {
+            var inventory = chest.GetInventory();
+            return Stack(player.GetInventory(), inventory, () =>
+                chest && view && view.IsValid() && view.IsOwner() && inventory == chest.GetInventory() &&
+                Accessible(chest, view, player) && ChestState.Current(chest, view.GetZDO().DataRevision));
+        }
+
+        internal static int Stack(Inventory bag, Inventory chest, Func<bool> writable)
         {
             if (bag == chest) return 0;
             int before = chest.CountItems(null, -1, true);
             foreach (var item in bag.GetAllItems().ToArray())
                 if (Material(item) && chest.ContainsItemByName(item.m_shared.m_name))
-                    MoveStack(bag, chest, item);
+                    MoveStack(bag, chest, item, writable);
             return chest.CountItems(null, -1, true) - before;
         }
 
-        private static void MoveStack(Inventory bag, Inventory chest, Item item)
+        // Inventory callbacks can move another stack or close access between
+        // transfers. Vanilla adds to the destination before debiting the bag.
+        private static void MoveStack(Inventory bag, Inventory chest, Item item, Func<bool> writable)
         {
             if (chest.GetEmptySlots() > 0)
             {
-                chest.MoveItemToThis(bag, item);
+                if (writable() && bag.ContainsItem(item)) chest.MoveItemToThis(bag, item);
                 return;
             }
+            FillPartialStacks(bag, chest, item, writable);
+        }
+
+        private static void FillPartialStacks(Inventory bag, Inventory chest, Item item, Func<bool> writable)
+        {
             // A full grid can still absorb partial stacks. The generic move
             // attempts to place the remainder in slot (-1,-1) and logs a warning.
-            foreach (var stack in chest.GetAllItems())
+            foreach (var stack in chest.GetAllItems().ToArray())
             {
                 int room = stack.m_shared.m_maxStackSize - stack.m_stack;
-                // The targeted move does not propagate the source's cheat flag.
-                if (item.m_cheated && !stack.m_cheated) continue;
-                if (room <= 0 || !stack.IsSameType(item) || stack.m_worldLevel != item.m_worldLevel) continue;
+                if (room <= 0 || !CanMerge(stack, item)) continue;
+                if (!writable() || !bag.ContainsItem(item) || !chest.ContainsItem(stack)) return;
                 chest.MoveItemToThis(bag, item, Math.Min(room, item.m_stack), stack.m_gridPos.x, stack.m_gridPos.y);
                 if (item.m_stack <= 0) return;
             }
+        }
+
+        private static bool CanMerge(Item stack, Item item)
+        {
+            // The targeted move does not propagate the source's cheat flag.
+            return (!item.m_cheated || stack.m_cheated) && stack.IsSameType(item) &&
+                stack.m_worldLevel == item.m_worldLevel;
         }
     }
 }

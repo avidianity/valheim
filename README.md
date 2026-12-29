@@ -1,25 +1,40 @@
-# Valheim dedicated slots
+# Valheim QoL
 
-Run `.\build.cmd` on 64-bit Windows with .NET Framework 4.8. The script compiles Build.cs with the included C# compiler.
-The build verifies three Thunderstore archives and stages a fresh
-`dist/BepInEx` folder. Move an existing output aside before rebuilding.
+Experimental C# plugin for BepInEx 5 and Harmony. Build with `.\build.cmd` on
+64-bit Windows using .NET Framework 4.8. Set `VALHEIM_DIR` to your Valheim
+directory if Steam is installed outside the default location. The project
+references your installed game and BepInEx assemblies. The only file to deploy
+is `artifacts\ValheimQoL.dll`.
 
-This first version configures [ExtraSlots 1.2.25](https://github.com/shudnal/ExtraSlots)
-with ConditionalConfigSync 1.0.5 and YamlDotNet 16.3.1. Upstream handles inventory
-and saves. The profile enables equipment (including utility and trinket), three
-food slots and three ammo slots. Extra utility slots, general rows and quick slots
-are disabled. The repository license covers our files. Dependencies retain their
-own licenses.
+## Dedicated slots
 
-## Test on disposable characters first
+The inventory adds one slot each for helmet, chest, legs, cape, utility and
+trinket, plus three food and three ammunition slots. Equipping gear moves it
+into place. Sorting leaves existing hotbar stacks alone. Carry weight and
+equipment effects use the game rules. The supported base inventory is 8 by 4.
+Avoid other inventory layout plugins. [ExtraSlots](https://github.com/shudnal/ExtraSlots)
+was a design reference and is incompatible with this plugin.
 
-1. Back up characters and world. Check BepInExPack_Valheim 5.4.2351 on both
-   clients and the dedicated server. Check for duplicate plugins and conflicting
-   inventory mods before merging the staged files into each stopped installation.
-2. Verify both clients can join and see identical slots. Check item weight, full
-   inventory swaps, food use and ammo consumption.
-3. Disconnect, reconnect and recover a tombstone. Verify every item and stack count.
-   Test Auto Mod Sync separately before relying on it to distribute the files.
+## Test before deployment
 
-Empty all special slots and save with the mod active before removing it.
-Saving without ExtraSlots can lose items. Keep a separate backup.
+Back up the world and characters. Use a disposable world and fresh characters
+on a test server. Copy the DLL into BepInEx/plugins on each stopped instance.
+The enabled server checks for matching plugin versions and enabled slots.
+Automatic distribution with Auto Mod Sync has not been verified.
+
+1. Run `tests/check.ps1` after building to check patch signatures against the
+   installed game. Run `codeint check` for code quality.
+2. Connect two clients. Confirm a missing or mismatched client is rejected.
+3. Drag, equip, unequip and swap gear. Check invalid drops, full bags, weight,
+   stack splitting, food use, ammo consumption and controller navigation.
+4. Record every stack, save, reconnect, restart the server and compare counts.
+   Repeat after death, including partial recovery and taking the entire grave.
+5. Test removal on a copy. Recover all graves first. Set `DedicatedSlots = false`
+   in `BepInEx/config/avidianity.ValheimQoL.cfg` on the server and clients.
+   Restart with the plugin still installed, empty the extra cells, save,
+   reconnect and check counts before removing the DLL.
+
+Slot items are serialized separately in character custom data. They will be
+inaccessible without the plugin until recovered. Keep backups. In-game save
+recovery, network timing, UI placement and multiplayer behavior still need
+validation. Do not use on a valued character yet.

@@ -37,6 +37,7 @@ namespace UnityEngine {
         public RectTransform transform { get { return gameObject.transform; } }
     }
     class RectTransform : Component {
+        public Vector3 localScale;
         public Vector2 anchorMin,anchorMax,pivot,anchoredPosition,sizeDelta,offsetMin,offsetMax;
         public void SetParent(RectTransform other,bool keep) {}
     }
@@ -138,6 +139,9 @@ class Player : UnityEngine.Object {
     public void Message(MessageHud.MessageType type,string text) { messages++; }
 }
 class Minimap : UnityEngine.Object {
+    public enum MapMode { None, Small, Large }
+    public MapMode m_mode;
+    public float LargeZoom;
     public static Minimap instance;
     public enum PinType { Icon0,Icon1,Icon2,Icon3,Death,Bed,Icon4,Shout,None }
     public struct Author { public bool IsValid; }
@@ -632,7 +636,7 @@ public static class MapScenario {
         var marker=map.m_pins.Last();
         var sprite=marker.m_icon;
         Check(!marker.m_save && marker.m_type==Minimap.PinType.None && marker.m_pos==positions[0],"Cart became persistent");
-        Check(sprite.texture.pixels.Length==576 && sprite.texture.pixels.Any(x=>x.alpha==0) &&
+        Check(sprite.texture.pixels.Length==256 && sprite.texture.pixels.Any(x=>x.alpha==0) &&
             sprite.texture.pixels.Any(x=>x.alpha==255) && sprite.texture.updates==1,"Broken cart icon");
         positions[0]=new Vector3(33,4,23);
         rpc.Receive("Carts",CartMap.Encode(positions));

@@ -88,8 +88,12 @@ class ZNetView : Component {
     public void InvokeRPC(string request){requests++;}
 }
 class Minimap:Component {
+    public enum MapMode { None, Small, Large }
+    public MapMode m_mode;
+    public float LargeZoom;
     public enum PinType {None}
     public class PinData {
+        public RectTransform m_uiElement;
         public PinType m_type;
         public bool m_save;
         public Sprite m_icon;

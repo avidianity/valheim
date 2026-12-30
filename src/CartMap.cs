@@ -160,6 +160,23 @@ namespace ValheimQoL
             catch (Exception e) { Disable(e); }
         }
 
+        // Valheim creates visible pin transforms here, including after zoom or mode changes.
+        [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "UpdatePins")]
+        private static void SizeMarkers(Minimap __instance)
+        {
+            if (markers.Count == 0 || owner != __instance) return;
+            // LargeZoom increases as the map zooms out. Keep a readable minimum.
+            float scale = __instance.m_mode == Minimap.MapMode.Large
+                ? Math.Max(0.40f, 0.66f - 2f * __instance.LargeZoom)
+                : 0.60f;
+            var target = new Vector3(scale, scale, 1f);
+            foreach (var marker in markers)
+            {
+                var rect = marker.m_uiElement;
+                if (rect && rect.localScale != target) rect.localScale = target;
+            }
+        }
+
         private static bool UpdateMarkers(List<Pin> pins)
         {
             bool changed = markers.Count != positions.Count;

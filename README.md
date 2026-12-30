@@ -22,9 +22,9 @@ Away from these targets F still activates your Forsaken power. Change
 
 ## Cart tracking
 
-![Gold cart marker](docs/cart-icon.png)
+![Black and white cart marker](docs/cart-icon.png)
 
-Cart markers follow carts without saving personal pins. In multiplayer,
+Cart markers shrink as you zoom out on the world map. They follow carts without saving personal pins. In multiplayer,
 shared map subscribers see all tracked carts, including distant ones.
 The server checks for new carts in batches about every five seconds and
 checks for movement and removals about once a second. Stationary carts refresh

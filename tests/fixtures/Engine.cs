@@ -52,6 +52,7 @@ namespace UnityEngine
     class Transform : Component
     {
         public Transform parent;
+        public Vector3 localScale;
         public Vector3 position;
         public int rotation;
         public void SetParent(Transform p,bool world){parent=p;}

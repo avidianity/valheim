@@ -186,7 +186,22 @@ namespace ValheimQoL
             Call(t,"Render",args);
             Check(map.pins.Count==1 && !map.pins[0].m_save && (bool)args[2],"transient cart");
             var pixels=map.pins[0].m_icon.texture.pixels;
-            Check(pixels.Length==576&&pixels.Any(p=>p.alpha==255)&&pixels.Any(p=>p.alpha==0),"sprite pixels");
+            Check(pixels.Length==256&&pixels.Any(p=>p.alpha==255)&&pixels.Any(p=>p.alpha==0),"sprite pixels");
+            Call(t,"SizeMarkers",map); // off-screen
+            var cart=map.pins[0].m_uiElement=new RectTransform();
+            var other=new Minimap.PinData{m_uiElement=new RectTransform{localScale=new Vector3(1,1,1)}};
+            map.pins.Add(other);
+            map.m_mode=Minimap.MapMode.Large;
+            map.LargeZoom=0.01f;Call(t,"SizeMarkers",map);
+            float near=cart.localScale.x;
+            map.LargeZoom=0.1f;Call(t,"SizeMarkers",map);
+            float normal=cart.localScale.x;
+            map.LargeZoom=1f;Call(t,"SizeMarkers",map);Call(t,"SizeMarkers",map);
+            Check(near<1 && near>normal && normal>cart.localScale.x &&
+                cart.localScale.x==0.4f && cart.localScale.y==0.4f,"bounded cart zoom");
+            map.m_mode=Minimap.MapMode.Small;Call(t,"SizeMarkers",map);
+            Check(cart.localScale.x==0.6f && other.m_uiElement.localScale.x==1,"only cart shrinks");
+            map.pins.Remove(other);
             CartMap.Tick(11);Check(MapSync.packets.Count==1,"stationary silence");
             zdo.position.x=9;CartMap.Tick(12);Call(t,"Render",args);
             Check(map.pins[0].m_pos.x==9 && MapSync.packets.Count==2,"moving marker");

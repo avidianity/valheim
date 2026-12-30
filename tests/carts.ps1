@@ -34,7 +34,10 @@ $points.Clear()
 Send-CartSnapshot
 if ($received.Count -ne 0) {throw 'Destroyed cart left a marker'}
 $rows=$mod.GetType('ValheimQoL.CartIcon').GetField('rows',$static).GetValue($null)
-foreach ($row in $rows) {if ($row.Length -ne 24 -or $row -match '[^.#abe]') {throw 'Invalid sprite'}}
+foreach ($row in $rows) {if ($row.Length -ne 16 -or $row -match '[^.#w]') {throw 'Invalid sprite'}}
+$art=$rows -join ''
+$black=($art -replace '[^#]','').Length
+if ($black -eq 0 -or ($art -replace '[^w]','').Length -le $black) {throw 'Expected mostly white with black outlines'}
 $binary=[Mono.Cecil.AssemblyDefinition]::ReadAssembly("$PSScriptRoot\..\artifacts\ValheimQoL.dll")
 try {
     $body=($binary.MainModule.GetType('ValheimQoL.CartMap').Methods | Where-Object Name -eq UpdateMarkers).Body.Instructions

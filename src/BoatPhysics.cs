@@ -15,7 +15,8 @@ namespace ValheimQoL
 
         private sealed class Rescue
         {
-            internal float LastStep, Inverted, Retry;
+            internal double LastStep, Retry;
+            internal float Inverted;
             internal bool Blocked, Failed;
             internal WaterVolume Water;
         }
@@ -83,14 +84,16 @@ namespace ValheimQoL
 
         private static void Reset(Rescue state)
         {
-            state.Inverted = state.Retry = 0f;
+            state.Inverted = 0f;
+            state.Retry = 0d;
             state.Blocked = false;
         }
 
         private static bool RescueReady(Rescue state, float dt)
         {
             // A gap in owner updates must not count as time spent capsized.
-            float now = Time.fixedTime;
+            // A float clock jumps by 31.25 ms after ~3 days of server uptime.
+            double now = Time.fixedTimeAsDouble;
             if (now - state.LastStep > 1.5f * dt) Reset(state);
             state.LastStep = now;
             if (state.Inverted == 0f) Diagnostics.Count(DiagEvent.BoatCapsized);

@@ -77,7 +77,7 @@ namespace ValheimQoL
         {
             bool original=false;
             for(int n=0;n<frames;n++){
-                Time.fixedTime+=0.125f;
+                Time.fixedTimeAsDouble+=(float)args[1];
                 original=(bool)Call(typeof(BoatPhysics),"Protect",args);
             }
             return original;
@@ -107,7 +107,7 @@ namespace ValheimQoL
                 view.data.owner=1;
                 StepShip(args,23);
                 Check(root.rotation.bank==180,"fresh owner waits");
-                Time.fixedTime+=5;
+                Time.fixedTimeAsDouble+=5;
                 StepShip(args,23);
                 Check(root.rotation.bank==180,"unobserved time cannot advance recovery");
                 ship.occupied=true;StepShip(args,1);
@@ -126,6 +126,14 @@ namespace ValheimQoL
                 Physics.obstacle=null;
                 root.rotation.bank=-165;StepShip(args,24);
                 Check(root.rotation.bank==0,"open water");
+                Time.fixedTimeAsDouble=345600d;
+                args[1]=0.02f;
+                root.rotation.bank=180;
+                StepShip(args,149);
+                Check(root.rotation.bank==180,"four-day uptime still waits");
+                StepShip(args,2);
+                Check(root.rotation.bank==0,"four-day uptime recovers at 50 Hz");
+                args[1]=0.125f;
                 root.rotation.bank=175;Physics.fail=true;
                 Check(StepShip(args,24)&&StepShip(args,1),"fault confined to one ship");
                 Physics.fail=false;

@@ -7,7 +7,7 @@ foreach ($dll in 'Mono.Cecil','MonoMod.Utils','0Harmony') {
     [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$core\$dll.dll"))
 }
 $files=@('Plugin','Network','ActionMovement','CartMap','CartIcon','CartHandling','BoatPhysics','MachineFill','QuickDeposit','FuelFromChests','Planting',
-    'SlotSnapshot','Slots','GraveRecovery','InventoryDiagnostics','SlotStorage','SlotUI','DiagRecord' |
+    'SlotSnapshot','Slots','GraveRecovery','InventoryDiagnostics','SlotStorage','SlotUI','DiagRecord','Performance' |
     ForEach-Object { (Resolve-Path "$PSScriptRoot\..\src\$_.cs").Path })
 $files+=@(Get-ChildItem "$PSScriptRoot\fixtures\*.cs" | ForEach-Object FullName)
 $refs=@("/reference:$core\0Harmony.dll",'/nowarn:0649')

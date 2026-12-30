@@ -15,14 +15,15 @@ These options are independent of the gameplay compatibility settings.
 | Level | Info | Off, Error, Warning, Info or Debug. Both sender and receiver apply their own threshold. |
 | Centralized | true | Set false on either side to keep that client's events local. On the host this stops collection from everyone. |
 | UploadSeconds | 30 | Normal batch interval, 2 to 300 seconds. Errors and full batches request earlier delivery. |
-| SummarySeconds | 60 | Aggregate counters, timings and memory samples every 10 to 600 seconds. |
+| SummarySeconds | 60 | Aggregate mod counters, feature timings and session health every 10 to 600 seconds. |
+| PerformanceSamples | true | [Runtime performance](performance.md) summaries every 60 seconds at Info or Debug. Independent of SummarySeconds. |
 | RetentionDays | 14 | Keep 1 to 365 UTC dates, including today. |
 | MaxStorageMB | 100 | Per installation budget in MiB, 1 to 2048. Oldest managed files go first. |
 | CameraSamples | true | First-person frame samples every ten seconds and on exit, including the separate BepInEx log. |
 
 Level Off disables structured logging. Normal BepInEx and game messages have
 separate controls. A successful matching feature handshake and server offer
-are required for uploads. With all five shared features disabled there is no
+are required for uploads. With all seven shared features disabled there is no
 handshake. The client never backfills local history. No chat, player names,
 Steam IDs, map coordinates, labels, raw packets, paths or exception text are
 fields in this diagnostic protocol. Regular game logs and save data can contain

@@ -45,6 +45,7 @@ namespace ValheimQoL
             Diagnostics.ResetMetrics();
             session = __instance;
             role = session.IsServer() ? (ZNet.IsOpenServer() ? 1 : 0) : 2;
+            Performance.Begin();
             Diagnostics.Event(DiagEvent.SessionStart, role, Diagnostics.Features);
         }
 
@@ -99,6 +100,7 @@ namespace ValheimQoL
                 if (peer == null || peer.m_rpc != sender || !Active(peer)) return;
                 // Never forward metrics accumulated in menus, solo or during negotiation.
                 Diagnostics.ResetMetrics();
+                Performance.Begin();
                 server = peer;
                 if (Diagnostics.Allows(DiagEvent.SessionStart))
                     Enqueue(new DiagRecord(DiagEvent.SessionStart, role, Diagnostics.Features, 0, 0, 1));
@@ -254,6 +256,7 @@ namespace ValheimQoL
             if (ReferenceEquals(session, null)) return;
             try
             {
+                Performance.End(true);
                 Diagnostics.FlushMetrics();
                 Diagnostics.Event(DiagEvent.SessionEnd, role, Diagnostics.Features);
                 if (server != null) Send(true);
@@ -263,6 +266,7 @@ namespace ValheimQoL
 
         private static void Clear()
         {
+            Performance.End(false);
             server = null;
             session = null;
             clients.Clear();

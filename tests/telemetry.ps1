@@ -62,6 +62,15 @@ try {
         $total=if ($name -in $warnings.event) {10} else {5}
         Assert-Probe ($row.peer -eq 2 -and $row.count -eq 5 -and $summary.events.$name -eq $total) "Bad routing or summary $name"
     }
+    $report="$PSScriptRoot\..\tools\PerformanceReport.ps1"
+    $first=$rows | Where-Object event -in 'FrameWindow','ClientFps','FixedWindow','PhysicsWindow'
+    $last=$rows | Where-Object event -in 'RuntimeMemory','RuntimeWorld','RuntimeNetwork'
+    $first | ForEach-Object { $_ | ConvertTo-Json -Compress } | Set-Content "$dir\local.123.jsonl"
+    $last | ForEach-Object { $_ | ConvertTo-Json -Compress } | Set-Content "$dir\local.jsonl"
+    $sample=@(& $report -Directory $dir -Stream local)
+    Assert-Probe ($sample.Count -eq 1 -and $sample[0].FPS -eq 0.4 -and $sample[0].P99PhysicsMs -eq 0.003 -and
+        $sample[0].ManagedMiB -eq (4/1024) -and $sample[0].Zones -eq 1) 'Window across rotated segments'
+    Assert-Probe (!( & $report -Directory $dir -Stream local -Session 'other')) 'Session isolation'
     "Verified $($names.Count) event types through compiled packet decoder and dedicated player logs."
 } finally {
     $writer.Dispose()

@@ -29,7 +29,9 @@ namespace ValheimQoL
         CartStabilized, CartHitch, CartWheelCorrection, CartHandoff, CartRecovered, CartUnsupported,
         BoatPopulation, ChestRefuel, RefuelRejected,
         BoatStabilized, BoatCapsized, BoatObstructed, BoatRecovered, BoatPhysicsFailure,
-        BoatRecoveryTiming, BoatQueryFull, ActionSpeedMaintained
+        BoatRecoveryTiming, BoatQueryFull, ActionSpeedMaintained,
+        FrameWindow, ClientFps, FixedWindow, PhysicsWindow, RuntimeMemory, RuntimeWorld,
+        RuntimeNetwork, WorldSave, RuntimeSpike, SpikeContext, SamplerFailure, ScriptWindow, FixedTailWindow
     }
 
     internal struct DiagRecord
@@ -68,6 +70,7 @@ namespace ValheimQoL
                 case DiagEvent.MapStopped:
                 case DiagEvent.MapSaveFailed:
                 case DiagEvent.MapJournalFailed: return 1;
+                case DiagEvent.SamplerFailure:
                 case DiagEvent.VersionMismatch:
                 case DiagEvent.SlotBackup:
                 case DiagEvent.SlotLayoutFallback:

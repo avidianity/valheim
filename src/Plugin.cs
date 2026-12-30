@@ -8,7 +8,8 @@ namespace ValheimQoL
     [BepInIncompatibility("shudnal.ExtraSlots")]
     public sealed class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.4.10";
+        internal const string Version = "0.5.0";
+        internal static bool PerformanceSamples;
         internal static bool BoatHandling;
         internal static bool RemoveActionSlowdown;
         internal static bool CartHandling;
@@ -70,6 +71,8 @@ namespace ValheimQoL
             FirstPersonKey = Config.Bind("Camera", "FirstPersonKey", KeyCode.F6, "Toggle first person.").Value;
             BuildRadius = Mathf.Clamp(Config.Bind("Camera", "BuildRadius", 10f,
                 "Camera travel in meters (1 to 20). Does not extend build reach.").Value, 1f, 20f);
+            PerformanceSamples = Config.Bind("Diagnostics", "PerformanceSamples", true,
+                "Collect bounded runtime summaries and spike context in active worlds.").Value;
             Diagnostics.Start(Config);
             var harmony = new Harmony(Id);
             try { harmony.PatchAll(typeof(Plugin).Assembly); }
@@ -81,6 +84,8 @@ namespace ValheimQoL
                 harmony.UnpatchSelf();
                 throw;
             }
+            if (PerformanceSamples && Diagnostics.Allows(DiagEvent.FrameWindow))
+                StartCoroutine(Performance.AfterPhysics());
             Diagnostics.Event(DiagEvent.Startup, Diagnostics.Features);
             Log.LogInfo("Ready " + Version + " removeActionSlowdown=" + RemoveActionSlowdown +
                 " boats=" + BoatHandling + " carts=" + CartHandling + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
@@ -95,6 +100,7 @@ namespace ValheimQoL
 
         private void LateUpdate()
         {
+            Performance.LateUpdate();
             Diagnostics.Tick(Time.unscaledTime);
             CartMap.Tick(Time.unscaledTime);
             if (SharedMap)

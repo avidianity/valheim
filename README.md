@@ -83,7 +83,7 @@ without a valid update. The limits are 512 carts and 512 boats per world.
 
 ## Shared map
 
-Install 0.4.10 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.5.0 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -243,6 +243,12 @@ informed our head tracking and local equipment handling.
 Both features are implemented independently in this project.
 
 ### Dedicated server and local diagnostics
+
+Version 0.5.0 records frame and fixed-step distributions, client FPS and
+1% lows, memory, GC activity, network rates, loaded world counts and server
+save timings. The sampler keeps twelve snapshots and uses the existing
+rotating logs. Set `[Diagnostics] PerformanceSamples = false` to disable it.
+See [performance reports](docs/performance.md) for the reader and benchmarks.
 
 By default a compatible multiplayer host receives numeric mod events from
 connected clients. Tell players before joining. Set `Centralized = false` under

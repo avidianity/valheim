@@ -46,6 +46,10 @@ namespace ValheimQoL {
         internal ZNetPeer GetServerPeer() { return peers.Count == 0 ? null : peers[0]; }
     }
     static class FeatureHandshake { internal static bool Matches(ZRpc rpc) { return rpc.matched; } }
+    static class Performance {
+        internal static void Begin() {}
+        internal static void End(bool flush) {}
+    }
     static class Diagnostics {
         internal static bool Enabled = true, Central = true;
         internal static bool Info = true;

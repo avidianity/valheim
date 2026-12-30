@@ -36,6 +36,11 @@ class ZNet : Component {
     public enum ConnectionStatus {ErrorVersion}
     public static ZNet instance=new ZNet();
     public bool host=true,dedicated;
+    public float SaveStartTime=10,SaveThreadStartTime=11,SaveDoneTime=13;
+    public List<ZNetPeer> GetPeers(){return new List<ZNetPeer>();}
+    public void GetNetStats(out float l,out float r,out int ping,out float sent,out float received){
+        l=r=1;ping=22;sent=42;received=81;
+    }
     public ZRpc upstream;
     public bool IsDedicated(){return dedicated;}
     public bool IsServer(){return host;}
@@ -43,6 +48,7 @@ class ZNet : Component {
 }
 class ZNetScene : Component {
     public static ZNetScene instance;
+    public int NrOfInstances(){return 45;}
     public Dictionary<string,GameObject> prefabs=new Dictionary<string,GameObject>();
     public GameObject GetPrefab(string key){GameObject obj;return prefabs.TryGetValue(key,out obj)?obj:null;}
 }
@@ -72,6 +78,7 @@ class ZDO {
 }
 class ZDOMan {
     public static ZDOMan instance=new ZDOMan();
+    public int NrOfObjects(){return 1024;}
     public List<ZDO> carts=new List<ZDO>();
     public bool fail;
     public void ForceSendZDO(long sender,ZDOID id){}

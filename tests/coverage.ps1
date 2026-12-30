@@ -10,12 +10,13 @@ $work = Join-Path $report 'work'
 $worker = "$PSScriptRoot\coverage\Worker.ps1"
 $ps = "$PSHOME\powershell.exe"
 if (!(Test-Path $ps)) { $ps="$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" }
-foreach ($folder in 'symbols','artifacts','tests\fixtures','src') {
+foreach ($folder in 'symbols','artifacts','tests\fixtures','src','tools') {
     [void][IO.Directory]::CreateDirectory("$work\$folder")
 }
 Copy-Item "$PSScriptRoot\*.ps1" "$work\tests" -Force
 Copy-Item "$PSScriptRoot\fixtures\*.cs" "$work\tests\fixtures" -Force
 Copy-Item "$root\src\*.cs" "$work\src" -Force
+Copy-Item "$root\tools\PerformanceReport.ps1" "$work\tools" -Force
 function Invoke-CoverageWorker([string]$Case) {
     & $ps -NoProfile -ExecutionPolicy Bypass -File $worker $Case $work
     if ($LASTEXITCODE) { throw "Coverage failed for $Case" }

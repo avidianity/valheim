@@ -118,8 +118,9 @@ namespace UnityEngine
         {return new Sprite {texture=t};}
     }
     enum KeyCode { None,F,B,F6 }
+    class WaitForFixedUpdate {}
     static class Application { public static bool isBatchMode; }
-    static class Time { public static float time,unscaledTime; public static double fixedTimeAsDouble; public static int frameCount; }
+    static class Time { public static float time,unscaledTime; public static double fixedTimeAsDouble,realtimeSinceStartupAsDouble; public static int frameCount; }
     static class Mathf
     {
         public static bool Approximately(float a,float b){return Math.Abs(a-b)<0.00001;}
@@ -150,6 +151,7 @@ namespace BepInEx
         }
     }
     public class BaseUnityPlugin {
+        public void StartCoroutine(System.Collections.IEnumerator coroutine){coroutine.MoveNext();}
         public Logging.ManualLogSource Logger=new Logging.ManualLogSource();
         public Config Config=new Config();
     }
@@ -173,7 +175,9 @@ namespace ValheimQoL
         public static bool Enabled=true;
         public static int Features=1;
         public static readonly List<DiagEvent> events=new List<DiagEvent>();
-        public static void Event(DiagEvent e,params int[] values){events.Add(e);}
+        public static readonly Dictionary<DiagEvent,int[]> samples=new Dictionary<DiagEvent,int[]>();
+        public static bool Allows(DiagEvent e){return Enabled;}
+        public static void Event(DiagEvent e,params int[] values){events.Add(e);samples[e]=values;}
         public static void Count(DiagEvent e,int n=1){if(n>0)events.Add(e);}
         public static void Elapsed(DiagEvent e,long start){events.Add(e);}
         public static long StartTimer(){return 1;}

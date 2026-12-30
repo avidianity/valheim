@@ -16,6 +16,9 @@ namespace ValheimQoL
         private static readonly Func<Container, long, bool> CheckAccess =
             (Func<Container, long, bool>)Delegate.CreateDelegate(typeof(Func<Container, long, bool>),
                 AccessTools.Method(typeof(Container), "CheckAccess"));
+        private static readonly Action<Container> RefreshStorage =
+            (Action<Container>)Delegate.CreateDelegate(typeof(Action<Container>),
+                AccessTools.Method(typeof(Container), "CheckForChanges"));
         private static int consumedFrame = -1;
         private static Component pending;
         private static float until;
@@ -23,7 +26,40 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(Container), "Awake")]
         private static void Chest(Container __instance, ZNetView ___m_nview)
         {
-            if (BuildChests.IsChest(__instance)) Register(__instance, ___m_nview);
+            if (Storage(__instance)) Register(__instance, ___m_nview);
+        }
+
+        // Cargo shares the vehicle's network view. A child named piece_chest
+        // alone does not identify an ordinary chest or an authorized vehicle.
+        private static bool Storage(Container chest)
+        {
+            if (!chest) return false;
+            var root = chest.m_rootObjectOverride;
+            if (root)
+            {
+                switch (Utils.GetPrefabName(root.gameObject))
+                {
+                    case "Cart":
+                    case "Sled":
+                        return chest.m_wagon && chest.m_wagon.m_container == chest &&
+                            chest.m_wagon.gameObject == root.gameObject;
+                    case "Karve":
+                    case "VikingShip":
+                    case "VikingShip_Ashlands":
+                        var ship = root.GetComponent<Ship>();
+                        return ship && chest.GetComponentInParent<Ship>() == ship;
+                    default: return false;
+                }
+            }
+            if (BuildChests.IsChest(chest)) return true;
+            switch (Utils.GetPrefabName(chest.gameObject))
+            {
+                case "piece_pot1": case "piece_pot2": case "piece_pot3":
+                case "piece_pot1_red": case "piece_pot2_red": case "piece_pot3_red":
+                case "piece_pot1_cracked": case "piece_pot2_cracked": case "piece_pot3_cracked":
+                case "piece_gift1": case "piece_gift2": case "piece_gift3": return true;
+                default: return false;
+            }
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Smelter), "Awake")]
@@ -62,7 +98,14 @@ namespace ValheimQoL
 
         private static bool Accessible(Container chest, ZNetView view, Player player)
         {
-            var piece = chest.GetComponent<Piece>();
+            if (chest.m_rootObjectOverride && chest.m_rootObjectOverride != view) return false;
+            if (chest.m_wagon && chest.m_wagon.InUse()) return false;
+            if (chest.m_rootObjectOverride && !chest.m_wagon)
+            {
+                var ship = view.GetComponent<Ship>();
+                if (!ship || (ship.m_shipControlls && ship.m_shipControlls.HaveValidUser())) return false;
+            }
+            var piece = view.GetComponent<Piece>();
             return piece && piece.IsPlacedByPlayer() && !chest.IsInUse() && chest.GetInventory() != null &&
                 view.GetZDO().GetInt(ZDOVars.s_inUse, 0) == 0 && CheckAccess(chest, player.GetPlayerID());
         }
@@ -79,15 +122,22 @@ namespace ValheimQoL
             var use = hovered.GetComponentInParent<Interactable>();
             var input = use as Switch;
             if (input && MachineAt(input)) return input;
-            var chest = use as Container;
-            return BuildChests.IsChest(chest) ? chest : null;
+            var cart = use as Vagon;
+            var chest = cart ? cart.m_container : use as Container;
+            return Storage(chest) ? chest : null;
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Container), "GetHoverText")]
         private static void ChestHint(Container __instance, ref string __result)
         {
-            if (Plugin.DepositKey != KeyCode.None && BuildChests.IsChest(__instance) && FeatureHandshake.CompatibleWorld)
+            if (Plugin.DepositKey != KeyCode.None && Storage(__instance) && FeatureHandshake.CompatibleWorld)
                 __result += Hint("Stack materials");
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Vagon), "GetHoverText")]
+        private static void CartHint(Vagon __instance, ref string __result)
+        {
+            ChestHint(__instance.m_container, ref __result);
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Switch), "GetHoverText")]
@@ -159,7 +209,8 @@ namespace ValheimQoL
             var chest = root as Container;
             int moved = chest ? DepositChest(player, chest, view) :
                 MachineFill.Load(player.GetInventory(), (Smelter)root, (Switch)input, view);
-            Diagnostics.Event(DiagEvent.QuickDeposit, chest ? 0 : 1, moved);
+            int kind = !chest ? 1 : chest.m_wagon ? 2 : chest.m_rootObjectOverride ? 3 : 0;
+            Diagnostics.Event(DiagEvent.QuickDeposit, kind, moved);
             Diagnostics.Elapsed(DiagEvent.DepositTiming, timer);
             player.Message(MessageHud.MessageType.TopLeft, moved > 0 ? "Deposited " + moved : "No matching items or space");
         }
@@ -178,6 +229,14 @@ namespace ValheimQoL
             {
                 var chest = input as Container;
                 if (!chest || ChestState.Current(chest, view.GetZDO().DataRevision)) return true;
+                // Movement and ownership changes can advance the revision before
+                // the next scheduled container refresh. Never re-enter a load.
+                if (!ChestState.IsLoading(chest))
+                {
+                    RefreshStorage(chest);
+                    if (chest && view && view.IsValid() && view.IsOwner() &&
+                        ChestState.Current(chest, view.GetZDO().DataRevision) && Allowed(chest, view, player)) return true;
+                }
             }
             else if (pressed) view.InvokeRPC(Request);
             if (pressed) Diagnostics.Count(DiagEvent.DepositWaiting);

@@ -77,7 +77,7 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 | CraftFailure, CraftTiming | Exceptions during crafting and duration of station completion attempts |
 | RepairAll | Items repaired, worn items considered |
 | RepairFailure | Button setup or display 1, repair action 2 |
-| QuickDeposit | Target (chest 0, machine 1), number of items moved |
+| QuickDeposit | Target (stationary storage 0, machine 1, cart or sled 2, boat hold 3), number of items moved |
 | ChestStored, FuelLoaded, InputLoaded | Total units deposited into chests, machine fuel and machine inputs respectively |
 | ChestRefuel, RefuelRejected | Chest fuel accepted by fires and lights, and rejected units returned to storage |
 | DepositBlocked, DepositWaiting, DepositCancelled | Access unavailable, ownership or inventory refresh pending, pending target changed or lost |

@@ -155,6 +155,63 @@ namespace ValheimQoL
             Check(c.inventory.CountItems("Wood",-1,true)==10 && bag.NrOfItems()==1,"deferred deposit exactly once");
             Press(go);Check(player.message.Contains("No matching"),"repeat deposit");
             Hook("Reset");
+            foreach(string name in new[]{"Cart","Sled","Karve","VikingShip","VikingShip_Ashlands"})
+                Cargo(name);
+            foreach(string name in new[]{"piece_pot1","piece_pot2_cracked","piece_pot3_red","piece_gift1"}){
+                var store=new GameObject(name);
+                store.AddComponent<Piece>();
+                var pot=store.AddComponent<Container>();
+                pot.m_nview=store.AddComponent<ZNetView>();
+                Hook("Chest",pot,pot.m_nview);
+                player.inventory=new Inventory();
+                Add(player.inventory,"Wood",0,1,4);Add(pot.inventory,"Wood",0,0,1);
+                pot.m_nview.data.DataRevision=2;Press(store);
+                Check(pot.loads==1 && pot.inventory.CountItems("Wood",-1,true)==5,"refresh "+name);
+            }
+            var loot=new GameObject("TreasureChest_meadows");
+            loot.AddComponent<Container>();Press(loot);
+            Check((bool)Hook("Power",player),"loot keeps normal power key");
+        }
+
+        static void Cargo(string name){
+            var root=new GameObject(name);
+            var view=root.AddComponent<ZNetView>();root.AddComponent<Piece>();
+            var hold=new GameObject("Container");hold.transform.parent=root.transform;
+            var c=hold.AddComponent<Container>();c.m_rootObjectOverride=c.m_nview=view;
+            var wagon=name=="Cart"||name=="Sled";
+            var hint=new object[]{null,"Use"};
+            if(wagon){
+                var cart=c.m_wagon=root.AddComponent<Vagon>();
+                cart.m_container=c;hint[0]=cart;Hook("CartHint",hint);
+                Check(Hook("Target",root)==c,"cart handle");
+                cart.attached=true;
+            }else{
+                var ship=root.AddComponent<Ship>();ship.m_shipControlls=root.AddComponent<ShipControlls>();
+                ship.m_shipControlls.busy=true;
+                hint[0]=c;Hook("ChestHint",hint);
+            }
+            Check(((string)hint[1]).Contains("Stack materials"),"cargo hint");
+            Hook("Chest",c,view);
+            var bag=player.inventory=new Inventory();
+            Add(bag,"Wood",0,1,7);Add(bag,"Stone",1,1,3);Add(c.inventory,"Wood",0,0,1);
+            view.grant(2);Press(hold);
+            Check(view.IsOwner() && bag.NrOfItems()==2 && !(bool)Hook("Power",player),"busy vehicle");
+            if(wagon)c.m_wagon.attached=false;else root.GetComponent<Ship>().m_shipControlls.busy=false;
+            c.allowed=false;Press(hold);c.allowed=true;
+            Check(bag.NrOfItems()==2,"access denied");
+            view.grant(2);Press(hold);
+            Check(view.requests==1 && view.data.owner==2,"request cargo");
+            view.data.owner=1;view.data.DataRevision=3;c.loading=true;
+            Press(hold,false);
+            Check(c.loads==0 && bag.NrOfItems()==2,"no recursive load");
+            c.loading=false;c.updateVisual=true;Press(wagon?root:hold,false);
+            Check(c.loads==1 && bag.NrOfItems()==2,"wait for use visual revision");
+            Press(wagon?root:hold,false);
+            Check(c.loads==2 && bag.NrOfItems()==1 && c.inventory.CountItems("Wood",-1,true)==8,"cargo handoff "+name);
+            Check(Diagnostics.samples[DiagEvent.QuickDeposit][0]==(wagon?2:3),"cargo telemetry");
+            var unsafeRoot=new GameObject("incinerator");
+            c.m_rootObjectOverride=unsafeRoot.AddComponent<ZNetView>();
+            Check(Hook("Target",hold)==null,"unrelated shared view");
         }
         static void Machines(){
             var go=new GameObject("Furnace");

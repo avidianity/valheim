@@ -64,8 +64,13 @@ partial class Floating
     public static float level;
     public static float GetWaterLevel(Vector3 p,ref WaterVolume v){return level;}
 }
+class ShipControlls:Component {
+    public bool busy;
+    public bool HaveValidUser(){return busy;}
+}
 class Ship:Component
 {
+    public ShipControlls m_shipControlls;
     public enum Speed {Stop,Full}
     public bool occupied;
     public bool HasPlayerOnboard(){return occupied;}

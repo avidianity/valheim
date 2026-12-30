@@ -38,8 +38,11 @@ namespace UnityEngine
         public SoftJointLimitSpring linearLimitSpring;
     }
 }
-class Vagon : Component
+class Vagon : Component,Interactable
 {
+    public Container m_container;
+    public bool attached;
+    public bool InUse(){return attached||m_container.busy;}
     public float m_spring=100,m_springDamping=10;
     public Rigidbody[] m_wheels;
 }

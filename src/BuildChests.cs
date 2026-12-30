@@ -302,11 +302,16 @@ namespace ValheimQoL
         private static readonly System.Reflection.FieldInfo Loading = typeof(Container).GetField("m_loading", Fields);
         private static readonly System.Reflection.FieldInfo Revision = typeof(Container).GetField("m_lastRevision", Fields);
 
+        internal static bool IsLoading(Container chest)
+        {
+            return Loading == null || (bool)Loading.GetValue(chest);
+        }
+
         internal static bool Current(Container chest, uint revision)
         {
             // Container.Load updates m_lastRevision before decoding, and
             // OnContainerChanged suppresses saves while m_loading is true.
-            return Loading != null && Revision != null && !(bool)Loading.GetValue(chest) &&
+            return Revision != null && !IsLoading(chest) &&
                 (uint)Revision.GetValue(chest) == revision;
         }
     }

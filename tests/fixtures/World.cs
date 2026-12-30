@@ -142,7 +142,16 @@ class Switch:Component,Interactable {}
 class Container:Component,Interactable {
     public Inventory inventory=new Inventory();
     public ZNetView m_nview;
-    public bool busy,accessError,allowed=true;
+    public ZNetView m_rootObjectOverride;
+    public Vagon m_wagon;
+    public bool busy,accessError,allowed=true,loading;
+    public int loads;
+    public bool updateVisual;
+    void CheckForChanges(){
+        loads++;
+        m_nview.data.DataRevision=updateVisual?1u:0u;
+        updateVisual=false;
+    }
     public bool IsInUse(){return busy;}
     public Inventory GetInventory(){return inventory;}
     bool CheckAccess(long id){
@@ -188,7 +197,7 @@ namespace ValheimQoL {
             return !c.busy && c.allowed && c.m_nview.IsOwner() && ChestState.Current(c,c.m_nview.data.DataRevision);
         }
         public static void InvalidateMenus(){}
-        public static bool IsChest(Container c){return c;}
+        public static bool IsChest(Container c){return c && c.gameObject.name=="Chest";}
         public static Player Requester(long sender){return Player.m_localPlayer;}
         public static bool WardAccess(Player p,Vector3 pos){return true;}
     }
@@ -197,5 +206,8 @@ namespace ValheimQoL {
         public bool reserved;
         public bool Keep(Inventory bag,long owner,long sender,float now){return reserved;}
     }
-    static class ChestState {public static bool Current(Container chest,uint revision){return revision==0;}}
+    static class ChestState {
+        public static bool IsLoading(Container chest){return chest.loading;}
+        public static bool Current(Container chest,uint revision){return !chest.loading && revision==0;}
+    }
 }

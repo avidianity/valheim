@@ -8,7 +8,7 @@ namespace ValheimQoL
     [BepInIncompatibility("shudnal.ExtraSlots")]
     public sealed class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.4.9";
+        internal const string Version = "0.4.10";
         internal static bool BoatHandling;
         internal static bool RemoveActionSlowdown;
         internal static bool CartHandling;

@@ -35,14 +35,16 @@ namespace UnityEngine
     {
         public Vector3 torque;
         public void AddTorque(Vector3 t,ForceMode mode){torque=t;}
-        public T[] GetComponentsInChildren<T>() where T:class {return new[]{gameObject.GetComponent<T>()};}
+        public void GetComponentsInChildren<T>(bool inactive,System.Collections.Generic.List<T> result) where T:class {
+            result.Clear();result.Add(gameObject.GetComponent<T>());
+        }
     }
     static class Physics
     {
         public static Collider obstacle;
         public static bool saturated,fail;
         public static int OverlapSphereNonAlloc(Vector3 p,float r,Collider[] dst,int layers,QueryTriggerInteraction mode){
-            if(fail)throw new InvalidOperationException();
+            if(fail){dst[0]=new GameObject("partial").AddComponent<Collider>();throw new InvalidOperationException();}
             if(saturated)return dst.Length;
             if(!obstacle)return 0;
             dst[0]=obstacle;return 1;
@@ -123,6 +125,11 @@ namespace ValheimQoL
                 StepShip(args,8);
                 Check(root.rotation.bank==0 && root.position.y==0.25f && root.linearVelocity==Vector3.zero &&
                     (Ship.Speed)args[4]==Ship.Speed.Stop && (float)args[5]==0,"other arc and stop");
+                root.rotation.bank=180;
+                Physics.obstacle.name="dock";
+                Physics.obstacle.bounds=new Bounds{center=Vector3.right*10,extents=Vector3.right};
+                StepShip(args,24);
+                Check(root.rotation.bank==0,"distant candidate skipped");
                 Physics.obstacle=null;
                 root.rotation.bank=-165;StepShip(args,24);
                 Check(root.rotation.bank==0,"open water");
@@ -137,6 +144,14 @@ namespace ValheimQoL
                 root.rotation.bank=175;Physics.fail=true;
                 Check(StepShip(args,24)&&StepShip(args,1),"fault confined to one ship");
                 Physics.fail=false;
+                foreach(var field in new[]{"parts","hull","obstacles"}){
+                    var buffer=(System.Collections.IList)HarmonyLib.AccessTools.Field(typeof(BoatPhysics),field).GetValue(null);
+                    Check(buffer.Count==0,"release "+field+" after failed recovery");
+                }
+                var hits=(Collider[])HarmonyLib.AccessTools.Field(typeof(BoatPhysics),"nearby").GetValue(null);
+                Check(Array.TrueForAll(hits,c=>ReferenceEquals(c,null)),"release partial query on exception");
+                Check(Diagnostics.events.Contains(DiagEvent.BoatQueryFull) &&
+                    Diagnostics.events.Contains(DiagEvent.BoatRecoveryTiming),"recovery metrics");
             }
         }
     }

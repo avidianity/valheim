@@ -57,6 +57,7 @@ namespace ValheimQoL
             player.swimming=true;Check(Slow(player,anim),"swim");player.swimming=false;
             anim.current.shortNameHash=123;
             Check(Slow(player,anim) && !Slow(player,anim,false),"unknown action unchanged");
+            Check(Diagnostics.events.FindAll(e=>e==DiagEvent.ActionSpeedMaintained).Count==15,"count assisted checks only");
         }
     }
 }

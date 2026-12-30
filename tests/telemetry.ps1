@@ -13,15 +13,32 @@ try {
         'DepositCancelled','DepositTiming','ChestStored','FuelLoaded','InputLoaded','CartScanTiming',
         'CartPopulation','BoatPopulation','CartSent','CartReceived','CartRendered','CartExpired','CartInvalid',
         'CartSendFailed','CartFailure','MeleeTiming','MeleeRaised','MeleeLowered','MeleeFallback',
-        'ChestRefuel','RefuelRejected','BoatStabilized','BoatCapsized','BoatObstructed','BoatRecovered','BoatPhysicsFailure')
-    $packet=[ZPackage]::new()
-    $packet.Write([int]$names.Count)
+        'ChestRefuel','RefuelRejected','BoatStabilized','BoatCapsized','BoatObstructed','BoatRecovered','BoatPhysicsFailure',
+        'BoatRecoveryTiming','BoatQueryFull','ActionSpeedMaintained')
     foreach ($name in $names) {
-        $code=[Enum]::Parse($events,$name)
-        Assert-Probe (Invoke-Diagnostic Allows $code) "Missing at Info level $name"
-        foreach ($word in @([int]$code,4,3,2,1,5)) { $packet.Write([int]$word) }
+        Assert-Probe (Invoke-Diagnostic Allows ([Enum]::Parse($events,$name))) "Missing at Info level $name"
     }
-    $records=$decode.Invoke($null,@([ZPackage]::new($packet.GetArray())))
+    # Exercise every transferable event in real wire-sized batches.
+    $localOnly=@('Unknown','UploadSent','UploadReceived','UploadDropped','PacketRejected',
+        'PeerJoined','PeerLeft','DiagnosticConnectionFailure')
+    foreach ($name in $localOnly) {
+        $packet=[ZPackage]::new()
+        $code=[Enum]::Parse($events,$name)
+        foreach ($word in @(1,[int]$code,0,0,0,0,1)) { $packet.Write([int]$word) }
+        Assert-Probe ($null -eq $decode.Invoke($null,@([ZPackage]::new($packet.GetArray())))) "Accepted local code $name"
+    }
+    $names=@([Enum]::GetNames($events) | Where-Object { $_ -notin $localOnly })
+    Set-Detail Debug
+    $records=@(for ($i=0; $i -lt $names.Count; $i+=32) {
+        $packet=[ZPackage]::new()
+        $size=[Math]::Min(32,$names.Count-$i)
+        $packet.Write([int]$size)
+        for ($j=0; $j -lt $size; ++$j) {
+            $code=[Enum]::Parse($events,$names[$i+$j])
+            foreach ($word in @([int]$code,4,3,2,1,5)) { $packet.Write([int]$word) }
+        }
+        $decode.Invoke($null,@([ZPackage]::new($packet.GetArray())))
+    })
     Assert-Probe ($records.Count -eq $names.Count) 'Incomplete decoded batch'
     foreach ($record in $records) { Invoke-Diagnostic Remote 2 $record }
     Set-Detail Warning
@@ -35,7 +52,10 @@ try {
     $summary=Get-Content "$dir\summary.json" -Raw | ConvertFrom-Json
     Assert-Probe (!(Test-Path "$dir\player-04.jsonl")) 'Off still recorded data'
     Assert-Probe (($rows.event -join ',') -eq ($names -join ',')) 'Lost or misrouted event'
-    Assert-Probe (($warnings.event -join ',') -eq 'DepositFailure,DepositTimeout,CartExpired,CartInvalid,CartSendFailed,CartFailure,BoatPhysicsFailure') 'Wrong severity'
+    $critical=@('DepositFailure','DepositTimeout','CartExpired','CartInvalid','CartSendFailed','CartFailure','BoatPhysicsFailure')
+    foreach ($name in $critical) { Assert-Probe ($name -in $warnings.event) "Missing warning $name" }
+    $expected=@($rows | Where-Object { $_.level -in 'error','warn' })
+    Assert-Probe (($warnings.event -join ',') -eq ($expected.event -join ',')) 'Wrong severity'
     Assert-Probe ($summary.records -eq ($rows.Count+$warnings.Count) -and !$summary.dropped) 'Writer loss'
     foreach ($row in $rows) {
         $name=$row.event

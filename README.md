@@ -83,7 +83,7 @@ without a valid update. The limits are 512 carts and 512 boats per world.
 
 ## Shared map
 
-Install 0.4.9 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.4.10 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.

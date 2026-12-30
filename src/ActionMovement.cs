@@ -41,7 +41,9 @@ namespace ValheimQoL
                 !___m_animator || __instance.IsSwimming() || __instance.InAttack() ||
                 __instance.IsBlocking() || __instance.IsDrawingBow()) return;
 
-            if (EverydayAction(___m_animator)) __result = false;
+            if (!EverydayAction(___m_animator)) return;
+            __result = false;
+            Diagnostics.Count(DiagEvent.ActionSpeedMaintained);
         }
     }
 }

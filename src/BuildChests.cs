@@ -215,6 +215,17 @@ namespace ValheimQoL
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "OnDestroy")]
+        internal static void ClearWorld()
+        {
+            EndIntent();
+            Storage.Clear();
+            Open.Clear();
+            Cached.Clear();
+            Remote.Clear();
+            SkippedStale = false;
+            InvalidateMenus();
+        }
+
         internal static void EndIntent() { Intent.Clear(); }
 
         internal static bool PrepareChest(Container chest, Player player, CraftingStation station)

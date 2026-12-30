@@ -254,7 +254,11 @@ namespace ValheimQoL {
             var excluded=new Container{m_privacy=Container.PrivacySetting.Private};
             Register(excluded);
             Check(excluded.view.handlers.Count==0,"private chest registration");
-            Check(BuildChests.Nearby(p,false).Count==1,"nearby chest");
+            var scan=BuildChests.Nearby(p,false);
+            Check(scan.Count==1,"nearby chest");
+            BuildChests.ClearWorld();
+            Check(scan.Count==0 && BuildChests.Nearby(p,false).Count==0,"release world chest references");
+            chest.view.handlers.Clear();Register(chest);
             chest.view.data.busy=1;Call(access,"UseChanged",chest.view);
             Check(BuildChests.Nearby(p,false).Count==0,"open chest");
             chest.view.data.busy=0;Call(access,"UseChanged",chest.view);

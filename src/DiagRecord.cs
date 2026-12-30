@@ -28,7 +28,8 @@ namespace ValheimQoL
         MeleeFallback, DiagnosticConnectionFailure,
         CartStabilized, CartHitch, CartWheelCorrection, CartHandoff, CartRecovered, CartUnsupported,
         BoatPopulation, ChestRefuel, RefuelRejected,
-        BoatStabilized, BoatCapsized, BoatObstructed, BoatRecovered, BoatPhysicsFailure
+        BoatStabilized, BoatCapsized, BoatObstructed, BoatRecovered, BoatPhysicsFailure,
+        BoatRecoveryTiming, BoatQueryFull, ActionSpeedMaintained
     }
 
     internal struct DiagRecord

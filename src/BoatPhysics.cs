@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 using UnityEngine;
@@ -12,6 +13,31 @@ namespace ValheimQoL
         private const float TiltLimit = 0.81915205f; // cos(35 degrees)
         private static readonly ConditionalWeakTable<Ship, Rescue> states = new ConditionalWeakTable<Ship, Rescue>();
         private static readonly Collider[] nearby = new Collider[128];
+        // Main-thread scratch space. Snapshot transforms once for both arcs.
+        private static readonly List<Collider> parts = new List<Collider>(32);
+        private static readonly List<Shape> hull = new List<Shape>(32);
+        private static readonly List<Shape> obstacles = new List<Shape>(128);
+
+        private struct Shape
+        {
+            internal readonly Collider Collider;
+            internal readonly Vector3 Position, Center;
+            internal readonly float Radius;
+            internal readonly Quaternion Rotation;
+            internal readonly int Layer;
+
+            internal Shape(Collider collider, Vector3 origin)
+            {
+                Collider = collider;
+                var transform = collider.transform;
+                var bounds = collider.bounds;
+                Center = bounds.center - origin;
+                Radius = bounds.extents.magnitude;
+                Position = transform.position - origin;
+                Rotation = transform.rotation;
+                Layer = collider.gameObject.layer;
+            }
+        }
 
         private sealed class Rescue
         {
@@ -118,6 +144,13 @@ namespace ValheimQoL
 
         private static bool Recover(Ship ship, Rigidbody body, ZNetView view, Rescue state)
         {
+            long start = Diagnostics.StartTimer();
+            try { return TryRecover(ship, body, view, state); }
+            finally { Diagnostics.Elapsed(DiagEvent.BoatRecoveryTiming, start); }
+        }
+
+        private static bool TryRecover(Ship ship, Rigidbody body, ZNetView view, Rescue state)
+        {
             if (ship.HasPlayerOnboard()) return Blocked(state);
             WaterVolume volume = null;
             float water = Floating.GetWaterLevel(body.position, ref volume);
@@ -152,31 +185,42 @@ namespace ValheimQoL
         // inverted boats pay for the geometry queries, at most once a second.
         private static bool Clear(Rigidbody body, Vector3 target, Quaternion upright)
         {
-            var parts = body.GetComponentsInChildren<Collider>();
-            float radius = 0f;
-            foreach (var part in parts)
-            {
-                if (!Solid(part, body)) continue;
-                var bounds = part.bounds;
-                radius = Math.Max(radius, Vector3.Distance(bounds.center, body.position) + bounds.extents.magnitude);
-            }
-            if (!(radius > 0f)) return false;
-            int count = Physics.OverlapSphereNonAlloc(body.position, radius + 1.3f, nearby, ~0, QueryTriggerInteraction.Ignore);
             try
             {
-                if (count == nearby.Length) return false;
-                int obstacles = 0;
+                var origin = body.position;
+                body.GetComponentsInChildren<Collider>(false, parts);
+                float radius = 0f;
+                foreach (var part in parts)
+                {
+                    if (!Solid(part, body)) continue;
+                    var shape = new Shape(part, origin);
+                    hull.Add(shape);
+                    radius = Math.Max(radius, shape.Center.magnitude + shape.Radius);
+                }
+                if (!(radius > 0f)) return false;
+                int count = Physics.OverlapSphereNonAlloc(origin, radius + 1.3f, nearby, ~0, QueryTriggerInteraction.Ignore);
+                if (count == nearby.Length)
+                {
+                    Diagnostics.Count(DiagEvent.BoatQueryFull);
+                    return false;
+                }
                 for (int i = 0; i < count; ++i)
-                    if (nearby[i].attachedRigidbody != body) nearby[obstacles++] = nearby[i];
-                if (obstacles == 0) return true;
+                    if (nearby[i].attachedRigidbody != body) obstacles.Add(new Shape(nearby[i], Vector3.zero));
+                if (obstacles.Count == 0) return true;
                 Vector3 axis;
                 float angle;
                 (upright * Quaternion.Inverse(body.rotation)).ToAngleAxis(out angle, out axis);
                 if (angle > 180f) angle -= 360f;
-                return ClearArc(body, parts, target, axis, angle, obstacles) ||
-                    ClearArc(body, parts, target, axis, angle - Math.Sign(angle) * 360f, obstacles);
+                return ClearArc(origin, target, axis, angle) ||
+                    ClearArc(origin, target, axis, angle - Math.Sign(angle) * 360f);
             }
-            finally { Array.Clear(nearby, 0, count); }
+            finally
+            {
+                parts.Clear();
+                hull.Clear();
+                obstacles.Clear();
+                Array.Clear(nearby, 0, nearby.Length);
+            }
         }
 
         private static bool Solid(Collider part, Rigidbody body)
@@ -184,34 +228,38 @@ namespace ValheimQoL
             return part.enabled && !part.isTrigger && part.attachedRigidbody == body;
         }
 
-        private static bool ClearArc(Rigidbody body, Collider[] parts, Vector3 target, Vector3 axis, float angle, int count)
+        private static bool ClearArc(Vector3 origin, Vector3 target, Vector3 axis, float angle)
         {
             int steps = (int)Math.Ceiling(Math.Abs(angle) / 4f);
             for (int step = steps; step > 0; --step)
             {
                 float t = (float)step / steps;
                 var turn = Quaternion.AngleAxis(angle * t, axis);
-                var center = Vector3.Lerp(body.position, target, t);
-                foreach (var part in parts)
+                var center = Vector3.Lerp(origin, target, t);
+                foreach (var part in hull)
                 {
-                    if (!Solid(part, body)) continue;
-                    var pos = center + turn * (part.transform.position - body.position);
-                    if (Overlaps(part, pos, turn * part.transform.rotation, count)) return false;
+                    if (Overlaps(part, center, turn)) return false;
                 }
             }
             return steps > 0;
         }
 
-        private static bool Overlaps(Collider part, Vector3 pos, Quaternion rotation, int count)
+        private static bool Overlaps(Shape part, Vector3 origin, Quaternion turn)
         {
-            for (int i = 0; i < count; ++i)
+            var center = origin + turn * part.Center;
+            var pos = origin + turn * part.Position;
+            var rotation = turn * part.Rotation;
+            foreach (var other in obstacles)
             {
-                var other = nearby[i];
-                if (Physics.GetIgnoreLayerCollision(part.gameObject.layer, other.gameObject.layer)) continue;
+                // The bounds diagonal encloses the collider at every rotation.
+                // Leave a margin for transform precision near the world edge.
+                float reach = part.Radius + other.Radius + 0.05f;
+                if ((center - other.Center).sqrMagnitude > reach * reach) continue;
+                if (Physics.GetIgnoreLayerCollision(part.Layer, other.Layer)) continue;
                 Vector3 direction;
                 float distance;
-                if (Physics.ComputePenetration(part, pos, rotation, other, other.transform.position,
-                    other.transform.rotation, out direction, out distance)) return true;
+                if (Physics.ComputePenetration(part.Collider, pos, rotation, other.Collider, other.Position,
+                    other.Rotation, out direction, out distance)) return true;
             }
             return false;
         }

@@ -204,6 +204,13 @@ namespace ValheimQoL
             if(wagon)c.m_wagon.attached=false;else root.GetComponent<Ship>().m_shipControlls.busy=false;
             c.allowed=false;Press(hold);c.allowed=true;
             Check(bag.NrOfItems()==2,"access denied");
+            c.loading=true;view.grant(2);c.loading=false;
+            Check(view.IsOwner(),"never surrender cargo mid-load");
+            var saved=view.data;view.data=null;
+            int failures=Seen(DiagEvent.DepositFailure);
+            Press(hold);
+            Check(player.message=="Storage unavailable" && Seen(DiagEvent.DepositFailure)==failures,"unloaded view");
+            view.data=saved;
             view.grant(2);Press(hold);
             Check(view.requests==1 && view.data.owner==2,"request cargo");
             view.data.owner=1;view.data.DataRevision=3;c.loading=true;

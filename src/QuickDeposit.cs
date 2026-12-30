@@ -81,8 +81,9 @@ namespace ValheimQoL
             var player = BuildChests.Requester(sender);
             if (!Allowed(target, view, player)) return;
             var zdo = view.GetZDO();
-            if (target is Container && BuildIntent.Current.Keep(((Container)target).GetInventory(),
-                zdo.GetOwner(), sender, Time.unscaledTime)) return;
+            var chest = target as Container;
+            if (chest && (ChestState.IsLoading(chest) || BuildIntent.Current.Keep(chest.GetInventory(),
+                zdo.GetOwner(), sender, Time.unscaledTime))) return;
             ZDOMan.instance.ForceSendZDO(sender, zdo.m_uid);
             zdo.SetOwner(sender);
         }
@@ -198,7 +199,7 @@ namespace ValheimQoL
         {
             Component root = input is Switch ? (Component)MachineAt((Switch)input) : input;
             var view = (ZNetView)(root is Container ? ChestView : MachineView).GetValue(root);
-            if (!view || !view.HasOwner() || !Allowed(root, view, player))
+            if (!view || !view.IsValid() || !view.HasOwner() || !Allowed(root, view, player))
             {
                 Diagnostics.Count(DiagEvent.DepositBlocked);
                 player.Message(MessageHud.MessageType.TopLeft, "Storage unavailable");
@@ -260,7 +261,7 @@ namespace ValheimQoL
             var inventory = chest.GetInventory();
             return Stack(player.GetInventory(), inventory, () =>
                 chest && view && view.IsValid() && view.IsOwner() && inventory == chest.GetInventory() &&
-                Accessible(chest, view, player) && ChestState.Current(chest, view.GetZDO().DataRevision));
+                Allowed(chest, view, player) && ChestState.Current(chest, view.GetZDO().DataRevision));
         }
 
         internal static int Stack(Inventory bag, Inventory chest, Func<bool> writable)

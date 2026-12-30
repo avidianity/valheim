@@ -14,7 +14,8 @@ class ZoneSystem : Component {
 namespace UnityEngine.Profiling {
     static class Profiler {
         public static int used=120;
-        public static long GetMonoUsedSizeLong(){return used*1024;}
+        public static int reads;
+        public static long GetMonoUsedSizeLong(){++reads;if(used<0)throw new Exception();return used*1024;}
         public static long GetTotalAllocatedMemoryLong(){return 300*1024;}
         public static long GetTotalReservedMemoryLong(){return 400*1024;}
     }
@@ -91,7 +92,9 @@ namespace ValheimQoL {
             ZNet.instance.host=true;
             Call(t,"AfterSave",save);Frame(216);
             Check(Seen(DiagEvent.WorldSave)==1,"old worker cannot report into new world");
+            int reads=Profiler.reads;
             Frame(275);
+            Check(Profiler.reads==reads+1,"one snapshot for coincident spike and summary");
             int snapshots=Seen(DiagEvent.RuntimeMemory);
             Performance.End(true);
             Check(Seen(DiagEvent.RuntimeMemory)==snapshots,"no duplicate shutdown snapshot");
@@ -100,7 +103,12 @@ namespace ValheimQoL {
             ProfilerRecorder.fail=2;Performance.End(false);
             Check(data[DiagEvent.SamplerFailure][0]==2,"dispose fault");
             ProfilerRecorder.fail=3;Performance.Begin();Frame(400);Frame(401);Frame(420);
-            Check(data[DiagEvent.SamplerFailure][0]==3 && Seen(DiagEvent.SamplerFailure)==3,"sampler fault contained");
+            Check(data[DiagEvent.SamplerFailure][0]==4 && Seen(DiagEvent.SamplerFailure)==3,"one marker failure");
+            Frame(460);
+            Check(Seen(DiagEvent.RuntimeMemory)==snapshots+1,"continue without optional marker");
+            Profiler.used=-1;Frame(465);Frame(470);
+            Check(data[DiagEvent.SamplerFailure][0]==3 && Seen(DiagEvent.SamplerFailure)==4,"sampler fault contained");
+            Profiler.used=120;
             ProfilerRecorder.fail=0;
             Application.isBatchMode=false;
         }

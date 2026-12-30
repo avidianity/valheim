@@ -256,8 +256,9 @@ namespace ValheimQoL
             if (ReferenceEquals(session, null)) return;
             try
             {
-                Performance.End(true);
                 Diagnostics.FlushMetrics();
+                // Keep the final performance window together at the end of a bounded upload.
+                Performance.End(true);
                 Diagnostics.Event(DiagEvent.SessionEnd, role, Diagnostics.Features);
                 if (server != null) Send(true);
             }

@@ -61,7 +61,7 @@ disk writes, stack traces or world-wide object searches.
 | WorldSave | Combined preparation and worker ms, preparation ms, worker ms. Completion is not a success signal |
 | RuntimeSpike | Frame and longest observed fixed interval in microseconds, change in Mono KiB and instance count since the oldest available snapshot |
 | SpikeContext | Actual lookback in ms, collection delta, ping ms, current character count |
-| SamplerFailure | Stage 1 for recorder setup, 2 for release or 3 for a sampling fault that suspends sampling until the next session |
+| SamplerFailure | Stage 1 for recorder setup, 2 for release, 3 for a session-ending sampler fault or 4 for a physics marker read failure. Stage 4 disables only native physics timing for that session. |
 
 FPS uses the reciprocal of mean frame duration. The 1% low uses the reciprocal
 of the mean duration of the slowest 1% of intervals, rounded up to a whole

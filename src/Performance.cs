@@ -186,7 +186,7 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(ZNet), "SaveWorldThread")]
         private static void AfterSave(SaveClock __state)
         {
-            if ((__state.Generation & 1) == 0) return;
+            if ((__state.Generation & 1) == 0 || __state.Generation != Volatile.Read(ref generation)) return;
             int ms = Micros(Stopwatch.GetTimestamp() - __state.Start) / 1000;
             Interlocked.Exchange(ref completedSave, ((long)__state.Generation << 32) | (uint)ms);
         }
@@ -225,25 +225,38 @@ namespace ValheimQoL
                 worstFrame = Math.Max(worstFrame, us);
                 if (recording)
                 {
-                    long ns = simulation.LastValue;
-                    if (ns > 0) physics.Add((int)Math.Min(int.MaxValue, ns / 1000));
+                    try
+                    {
+                        long ns = simulation.LastValue;
+                        if (ns > 0) physics.Add((int)Math.Min(int.MaxValue, ns / 1000));
+                    }
+                    catch (Exception)
+                    {
+                        recording = false;
+                        Diagnostics.Event(DiagEvent.SamplerFailure, 4);
+                    }
                 }
             }
             last = now;
             if (Interlocked.Read(ref completedSave) != 0) DrainSave();
             bool spike = (worstFrame >= 100000 || worstTick >= 20000) && now >= nextSpike;
-            if (spike)
+            bool due = now >= nextSample || now >= nextReport;
+            if (spike || due)
             {
-                nextSpike = now + 15;
-                CaptureSpike(now);
+                var sample = Read(now);
+                if (spike)
+                {
+                    nextSpike = now + 15;
+                    CaptureSpike(sample);
+                }
+                if (due)
+                {
+                    nextSample = now + Period;
+                    history[cursor] = sample;
+                    cursor = (cursor + 1) % history.Length;
+                }
             }
             worstFrame = worstTick = 0;
-            if (now >= nextSample || now >= nextReport)
-            {
-                nextSample = now + Period;
-                history[cursor] = Read(now);
-                cursor = (cursor + 1) % history.Length;
-            }
             if (now >= nextReport)
             {
                 nextReport = now + Window;
@@ -276,9 +289,9 @@ namespace ValheimQoL
             return sample;
         }
 
-        private static void CaptureSpike(double now)
+        private static void CaptureSpike(Snapshot current)
         {
-            var current = Read(now);
+            double now = current.At;
             var first = current;
             foreach (var s in history)
                 if (s.At > 0 && s.At >= now - Window && s.At < first.At) first = s;

@@ -8,7 +8,7 @@ namespace ValheimQoL
     [HarmonyPatch]
     internal static class QuickDeposit
     {
-        private const string Request = "ValheimQoL.DepositAccess";
+        internal const string Request = "ValheimQoL.DepositAccess";
         // Use the exact view selected by vanilla Awake, including parent
         // smelter views and containers with a root override.
         private static readonly System.Reflection.FieldInfo ChestView = AccessTools.Field(typeof(Container), "m_nview");
@@ -32,7 +32,7 @@ namespace ValheimQoL
             Register(__instance, ___m_nview);
         }
 
-        private static void Register(Component target, ZNetView view)
+        internal static void Register(Component target, ZNetView view)
         {
             if (view && view.IsValid()) view.Register(Request, sender => Grant(target, view, sender));
         }
@@ -51,7 +51,7 @@ namespace ValheimQoL
             zdo.SetOwner(sender);
         }
 
-        private static bool Allowed(Component target, ZNetView view, Player player)
+        internal static bool Allowed(Component target, ZNetView view, Player player)
         {
             if (!player || player.IsDead() || player.IsTeleporting() || player.GetPlayerID() == 0) return false;
             var pos = target.transform.position;
@@ -138,7 +138,7 @@ namespace ValheimQoL
             Deposit(player, input, pressed);
         }
 
-        private static bool CanDeposit()
+        internal static bool CanDeposit()
         {
             return !InventoryGui.IsVisible() && !BuildCamera.Active && Plugin.CameraInputAllowed() &&
                 FeatureHandshake.CompatibleWorld;

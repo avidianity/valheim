@@ -12,7 +12,8 @@ try {
     $names=@('QuickDeposit','DepositFailure','DepositBlocked','DepositWaiting','DepositTimeout',
         'DepositCancelled','DepositTiming','ChestStored','FuelLoaded','InputLoaded','CartScanTiming',
         'CartPopulation','BoatPopulation','CartSent','CartReceived','CartRendered','CartExpired','CartInvalid',
-        'CartSendFailed','CartFailure','MeleeTiming','MeleeRaised','MeleeLowered','MeleeFallback')
+        'CartSendFailed','CartFailure','MeleeTiming','MeleeRaised','MeleeLowered','MeleeFallback',
+        'ChestRefuel','RefuelRejected')
     $packet=[ZPackage]::new()
     $packet.Write([int]$names.Count)
     foreach ($name in $names) {

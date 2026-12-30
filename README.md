@@ -6,6 +6,16 @@ directory if Steam is installed outside the default location. The project
 references your installed game and BepInEx assemblies. The only file to deploy
 is `artifacts\ValheimQoL.dll`.
 
+## Refuel from chests
+
+Use **E** as usual on player-built torches, braziers and fires. If your pack
+has no matching fuel, each refill takes one item from a closed, accessible
+public chest in a workbench area shared by you and the chest. This uses
+`[Building] UseWorkbenchChests`. A Standing Wood Torch takes Resin and a
+campfire takes Wood. Lights with an on/off switch keep their normal controls.
+Keep aiming at the fire while waiting for multiplayer access. Looking away
+cancels the request. The mod never refuels unattended fires.
+
 ## Quick deposit
 
 Aim at a player-built chest and tap **F** to transfer as many matching materials
@@ -54,7 +64,7 @@ without a valid update. The limits are 512 carts and 512 boats per world.
 
 ## Shared map
 
-Install 0.4.7 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.4.8 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.

@@ -64,6 +64,7 @@ class Inventory {
     public int CountItems(string id,int quality,bool all){return items.Where(i=>id==null||i.m_shared.m_name==id).Sum(i=>i.m_stack);}
     public bool ContainsItem(Item item){return items.Contains(item);}
     public bool ContainsItemByName(string id){return items.Any(i=>i.m_shared.m_name==id);}
+    public bool HaveItem(string name,bool world){return ContainsItemByName(name);}
     public int GetEmptySlots(){return width*height-items.Count;}
     public bool AddItem(Item item){items.Add(item);return true;}
     public bool RemoveItem(Item item,int n){

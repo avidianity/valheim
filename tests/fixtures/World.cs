@@ -47,9 +47,11 @@ class ZNetScene : Component {
     public GameObject GetPrefab(string key){GameObject obj;return prefabs.TryGetValue(key,out obj)?obj:null;}
 }
 struct ZDOID { public int id; }
-class ZDOVars { public static int s_inUse=1,s_cheatedQueued=2; }
+class ZDOVars { public static int s_inUse=1,s_cheatedQueued=2,s_fuel=3; }
 class ZDO {
     public long owner=1;
+    public float fuel;
+    public float GetFloat(int key,float d){return fuel;}
     public int inUse;
     public bool cheated;
     public uint DataRevision;
@@ -85,6 +87,7 @@ class ZNetView : Component {
     public bool IsValid(){return data!=null;}
     public bool IsOwner(){return data.owner==1;}
     public bool HasOwner(){return data.owner!=0;}
+    public void ClaimOwnership(){data.owner=1;}
     public void Register(string request,Action<long> callback){grant=callback;}
     public void InvokeRPC(string request){requests++;}
 }
@@ -168,6 +171,12 @@ namespace ValheimQoL {
     }
     static class DiagnosticWire {public static void Register(ZNet net,ZNetPeer peer){}}
     static class BuildChests {
+        public static readonly List<Container> nearby=new List<Container>();
+        public static List<Container> Nearby(Player player,bool paying){return nearby;}
+        public static bool PrepareChest(Container c,Player player,object station){
+            return !c.busy && c.allowed && c.m_nview.IsOwner() && ChestState.Current(c,c.m_nview.data.DataRevision);
+        }
+        public static void InvalidateMenus(){}
         public static bool IsChest(Container c){return c;}
         public static Player Requester(long sender){return Player.m_localPlayer;}
         public static bool WardAccess(Player p,Vector3 pos){return true;}

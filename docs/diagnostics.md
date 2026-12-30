@@ -78,6 +78,7 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 | RepairFailure | Button setup or display 1, repair action 2 |
 | QuickDeposit | Target (chest 0, machine 1), number of items moved |
 | ChestStored, FuelLoaded, InputLoaded | Total units deposited into chests, machine fuel and machine inputs respectively |
+| ChestRefuel, RefuelRejected | Chest fuel accepted by fires and lights, and rejected units returned to storage |
 | DepositBlocked, DepositWaiting, DepositCancelled | Access unavailable, ownership or inventory refresh pending, pending target changed or lost |
 | DepositTiming, DepositTimeout | Transfer execution timing excluding waits, count of access timeouts |
 | DepositFailure | Requested and accepted counts on refund, zeros on exception |

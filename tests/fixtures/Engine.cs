@@ -117,7 +117,7 @@ namespace UnityEngine
     }
     enum KeyCode { None,F,B,F6 }
     static class Application { public static bool isBatchMode; }
-    static class Time { public static float unscaledTime; public static int frameCount; }
+    static class Time { public static float time,unscaledTime; public static int frameCount; }
     static class Mathf
     {
         public static bool Approximately(float a,float b){return Math.Abs(a-b)<0.00001;}

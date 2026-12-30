@@ -1,0 +1,97 @@
+using System;
+using UnityEngine;
+
+class Fireplace : Component
+{
+    public bool m_canRefill=true,m_infiniteFuel,m_canTurnOff,reject,fail;
+    public float m_maxFuel=4,m_holdRepeatInterval=0.2f;
+    public ItemDrop m_fuelItem;
+    private void RPC_AddFuel(long sender)
+    {
+        if (fail) throw new InvalidOperationException();
+        var view=GetComponent<ZNetView>();
+        if (!reject && view.IsOwner() && view.data.fuel<m_maxFuel) view.data.fuel++;
+    }
+}
+
+namespace ValheimQoL
+{
+    public static partial class WorldTests
+    {
+        static bool UseFire(Fireplace fire,bool held=false,bool alt=false)
+        {
+            object[] args={fire,player,held,alt,fire.GetComponent<ZNetView>(),0f,false};
+            bool vanilla=(bool)Call(typeof(FuelFromChests),"Interact",args);
+            return vanilla;
+        }
+
+        static void Refuel()
+        {
+            var type=typeof(FuelFromChests);
+            var go=new GameObject("torch");
+            go.AddComponent<Piece>();
+            var fire=go.AddComponent<Fireplace>();
+            var view=go.AddComponent<ZNetView>();
+            Call(type,"Register",fire,view);
+            var box=new GameObject("chest");
+            var chest=box.AddComponent<Container>();
+            var owner=chest.m_nview=box.AddComponent<ZNetView>();
+            var bag=chest.inventory;
+            var resin=Add(bag,"Resin",0,0,5);
+            fire.m_fuelItem=resin.m_dropPrefab.GetComponent<ItemDrop>();
+            player.hover=go;
+            Check(UseFire(fire),"no storage uses vanilla");
+            BuildChests.nearby.Add(chest);
+            resin.m_equipped=true;
+            Check(UseFire(fire) && resin.m_stack==5,"no usable fuel");
+            resin.m_equipped=false;
+            var carried=Add(player.inventory,"Resin",1,2,1);
+            Check(UseFire(fire) && resin.m_stack==5,"backpack first");
+            player.inventory.RemoveItem(carried,1);
+            Check(UseFire(fire,true),"held repeat gating");
+            Check(!UseFire(fire) && resin.m_stack==4 && view.data.fuel==1,"one item per interaction");
+            fire.m_canTurnOff=true;
+            Check(UseFire(fire) && resin.m_stack==4,"toggle preserved");
+            Check(!UseFire(fire,false,true) && resin.m_stack==3,"alternate refill");
+            fire.m_canTurnOff=false;
+            view.data.fuel=3.1f;
+            Check(UseFire(fire) && resin.m_stack==3,"rounded full");
+            view.data.fuel=0;
+            fire.m_infiniteFuel=true;
+            Check(UseFire(fire),"infinite fire");
+            fire.m_infiniteFuel=false;
+            owner.data.owner=2;view.data.owner=2;
+            Check(!UseFire(fire) && view.requests==1,"wait for owners");
+            Check(!UseFire(fire) && view.requests==1,"duplicate request");
+            Call(type,"Retry",player);
+            owner.data.owner=1;view.data.owner=1;owner.data.DataRevision=1;
+            Call(type,"Retry",player);
+            Check(resin.m_stack==3,"stale revision");
+            owner.data.DataRevision=0;
+            Call(type,"Retry",player);Call(type,"Retry",player);
+            Check(resin.m_stack==2 && view.data.fuel==1,"one deferred debit");
+            owner.data.DataRevision=2;
+            UseFire(fire);
+            chest.busy=true;owner.data.DataRevision=0;
+            Call(type,"Retry",player);
+            Check(resin.m_stack==2 && view.data.fuel==1,"newly busy chest");
+            chest.busy=false;
+            owner.data.owner=2;
+            UseFire(fire);player.hover=null;Call(type,"Retry",player);
+            player.hover=go;UseFire(fire);Time.unscaledTime+=3;Call(type,"Retry",player);
+            owner.data.owner=1;Call(type,"Retry",player);
+            Check(resin.m_stack==2,"look away or timeout");
+            fire.reject=true;view.data.owner=0;
+            UseFire(fire);
+            Check(bag.CountItems("Resin",-1,true)==2 && view.data.fuel==1,"refund on rejection");
+            fire.fail=true;UseFire(fire);
+            Check(bag.CountItems("Resin",-1,true)==2 && view.data.fuel==1,"refund on handler exception");
+            owner.data.owner=2;
+            UseFire(fire);
+            owner.data.owner=1;
+            Call(type,"Retry",player);
+            Check(bag.CountItems("Resin",-1,true)==2 && view.data.fuel==1,"refund after transfer exception");
+            BuildChests.nearby.Clear();player.hover=null;
+        }
+    }
+}

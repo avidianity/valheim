@@ -48,7 +48,7 @@ namespace ValheimQoL
             Harmony.fail=false;
             AccessTools.Method(typeof(Plugin),"Awake").Invoke(plugin,null);
             Check(Plugin.EnabledSlots && Plugin.CanUseCamera(player) && Plugin.BuildRadius==10,"defaults");
-            Handshake(); Plants(); Deposits(); Machines(); Carts(); CartPhysics();
+            Movement(); Handshake(); Plants(); Deposits(); Machines(); Carts(); CartPhysics();
             InventoryTests(plugin);
             foreach(var key in new[]{"OnApplicationQuit","OnDestroy"}) AccessTools.Method(typeof(Plugin),key).Invoke(plugin,null);
             Check(!Diagnostics.Enabled,"diagnostics shutdown");

@@ -121,7 +121,15 @@ foreach ($method in $plugin.Types.Methods) {
                 continue
             }
             $expected = switch -Regex ($key) {
-                '^___(.+)$' { ($type.Fields | Where-Object Name -eq $Matches[1]).FieldType }
+                '^___(.+)$' {
+                    $declaring = $type
+                    while ($declaring) {
+                        $field = $declaring.Fields | Where-Object Name -eq $Matches[1]
+                        if ($field) { $field.FieldType; break }
+                        if (!$declaring.BaseType) { break }
+                        $declaring = $gameTypes.GetType($declaring.BaseType.FullName)
+                    }
+                }
                 '^__(\d+)$' { $target.Parameters[[int]$Matches[1]].ParameterType }
                 '^__instance$' { $type }
                 '^__result$' { $target.ReturnType }

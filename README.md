@@ -51,7 +51,7 @@ Tracking also works locally in solo worlds.
 
 ## Shared map
 
-Install 0.4.5 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.4.6 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -96,6 +96,15 @@ conflicts and disk recovery. Verify two connected clients, private markers,
 a late join, server restart and world switching before live deployment.
 [ServerSideMap](https://github.com/Mydayyy/Valheim-ServerSideMap) informed
 the chunked map transfer and server-managed pins.
+
+## Movement during actions
+
+Keep jogging or sprinting while opening doors, picking up items, eating,
+or switching weapons and armor. This applies to the local player's shared
+interaction animation, so other uses of that animation also keep their speed.
+Action durations, intentional walking, stamina costs, encumbrance and equipped
+item speed modifiers still apply. Set `[Movement] RemoveActionSlowdown = false`
+and restart the client to restore the original movement rules.
 
 ## Melee on slopes
 

@@ -117,6 +117,10 @@ class Player:Humanoid {
     public bool IsTeleporting(){return false;}
     public bool InCutscene(){return false;}
     public bool InAttack(){return attacking;}
+    public bool swimming,blocking,drawing;
+    public bool IsSwimming(){return swimming;}
+    public bool IsBlocking(){return blocking;}
+    public bool IsDrawingBow(){return drawing;}
     public bool InDodge(){return false;}
     public bool TakeInput(){return !dead;}
     public bool IsItemEquiped(Item item){return item.m_equipped;}

@@ -154,6 +154,11 @@ namespace ValheimQoL
             Press(go);view.data.owner=1;Press(go,false);
             Check(c.inventory.CountItems("Wood",-1,true)==10 && bag.NrOfItems()==1,"deferred deposit exactly once");
             Press(go);Check(player.message.Contains("No matching"),"repeat deposit");
+            Add(c.inventory,"TrophyDeer",4,0,7,Kind.Trophy).m_shared.m_maxStackSize=20;
+            Add(bag,"TrophyDeer",2,3,1,Kind.Trophy);
+            Press(go);
+            Check(player.message=="Deposited 1" && c.inventory.CountItems("TrophyDeer",-1,true)==8 &&
+                bag.CountItems("TrophyDeer",-1,true)==0,"F deposits one matching deer trophy");
             Hook("Reset");
             foreach(string name in new[]{"Cart","Sled","Karve","VikingShip","VikingShip_Ashlands"})
                 Cargo(name);

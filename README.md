@@ -19,9 +19,9 @@ cancels the request. The mod never refuels unattended fires.
 ## Quick deposit
 
 Aim at a chest, pot, gift box, cart, sled or boat storage hatch and tap **F**
-to transfer as many matching materials as fit. Cart and sled handles work too.
+to transfer as many matching materials and trophies as fit. Cart and sled handles work too.
 Unhitch the cart or release the helm first. Only player-built storage is eligible.
-Put one of each desired material in empty storage first. Equipment,
+Put one of each desired material or trophy in empty storage first. Equipment,
 food, ammunition and dedicated slots stay with you. The chest must be closed
 and accessible. Keep looking at the target during a multiplayer handoff.
 Looking away cancels a pending deposit.
@@ -85,7 +85,7 @@ without a valid update. The limits are 512 carts and 512 boats per world.
 
 ## Shared map
 
-Install 0.5.1 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.5.2 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.

@@ -8,7 +8,7 @@ namespace ValheimQoL
     [BepInIncompatibility("shudnal.ExtraSlots")]
     public sealed class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.5.1";
+        internal const string Version = "0.5.2";
         internal static bool PerformanceSamples;
         internal static bool BoatHandling;
         internal static bool RemoveActionSlowdown;
@@ -50,7 +50,7 @@ namespace ValheimQoL
             CartHandling = Config.Bind("Carts", "ImprovedHandling", true,
                 "Stabilize vanilla carts and keep their wheels aligned. Match on all peers.").Value;
             DepositKey = Config.Bind("Interaction", "DepositKey", KeyCode.F,
-                "Stack matching materials or fill the machine input under the crosshair. None disables.").Value;
+                "Stack matching materials and trophies or fill the machine input under the crosshair. None disables.").Value;
             VerticalMelee = Config.Bind("Combat", "VerticalMelee", true,
                 "Aim local melee swings up and down slopes with the crosshair.").Value;
             CameraDiagnostics = Config.Bind("Diagnostics", "CameraSamples", true,

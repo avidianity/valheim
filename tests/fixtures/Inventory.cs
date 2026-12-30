@@ -22,7 +22,7 @@ class ObjectDB {
 class ItemDrop : Component {
     public ItemData m_itemData=new ItemData();
     public class ItemData {
-        public enum ItemType {Helmet,Chest,Legs,Shoulder,Utility,Trinket,Material,Consumable,Ammo,AmmoNonEquipable}
+        public enum ItemType {Helmet,Chest,Legs,Shoulder,Utility,Trinket,Material,Consumable,Ammo,AmmoNonEquipable,Trophy}
         public class SharedData {
             public string m_name;
             public ItemType m_itemType=ItemType.Material;

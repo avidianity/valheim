@@ -81,6 +81,20 @@ foreach ($scenario in 'AccessLost','StackRemoved') {
         throw "Unsafe second transfer on $scenario"
     }
 }
+foreach ($width in 1,5) {
+    $bag=[Inventory]::new('Pack',$null,8,6)
+    $box=[Inventory]::new('Chest',$null,$width,1)
+    $deer=New-Stack TrophyDeer 1 3 Trophy
+    $stored=New-Stack TrophyDeer 7 0 Trophy
+    $deer.m_shared.m_maxStackSize=$stored.m_shared.m_maxStackSize=20
+    $bag.GetAllItems().Add($deer)
+    $bag.GetAllItems().Add((New-Stack TrophyBoar 2 2 Trophy))
+    $bag.GetAllItems().Add((New-Stack TrophyDeer 2 4 Trophy))
+    $box.GetAllItems().Add($stored)
+    if ($stack.Invoke($null,@($bag,$box,$writable)) -ne 1 -or $stored.m_stack -ne 8 -or
+        $bag.CountItems('TrophyDeer',-1,$true) -ne 2 -or $bag.CountItems('TrophyBoar',-1,$true) -ne 2 -or
+        $stack.Invoke($null,@($bag,$box,$writable)) -ne 0) {throw "Deer trophy deposit failed for width $width"}
+}
 $refund=$machine.GetMethod('Refund',$static)
 foreach ($case in @(@(10,0),@(10,4),@(6,2))) {
     $pack=[Inventory]::new('Pack',$null,1,1)

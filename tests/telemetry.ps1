@@ -11,7 +11,7 @@ try {
     $decode=$wire.GetMethod('Decode',$static)
     $names=@('QuickDeposit','DepositFailure','DepositBlocked','DepositWaiting','DepositTimeout',
         'DepositCancelled','DepositTiming','ChestStored','FuelLoaded','InputLoaded','CartScanTiming',
-        'CartPopulation','CartSent','CartReceived','CartRendered','CartExpired','CartInvalid',
+        'CartPopulation','BoatPopulation','CartSent','CartReceived','CartRendered','CartExpired','CartInvalid',
         'CartSendFailed','CartFailure','MeleeTiming','MeleeRaised','MeleeLowered','MeleeFallback')
     $packet=[ZPackage]::new()
     $packet.Write([int]$names.Count)

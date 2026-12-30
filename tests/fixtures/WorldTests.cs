@@ -48,7 +48,7 @@ namespace ValheimQoL
             Harmony.fail=false;
             AccessTools.Method(typeof(Plugin),"Awake").Invoke(plugin,null);
             Check(Plugin.EnabledSlots && Plugin.CanUseCamera(player) && Plugin.BuildRadius==10,"defaults");
-            Movement(); Handshake(); Plants(); Deposits(); Machines(); Carts(); CartPhysics();
+            Movement(); Handshake(); Plants(); Deposits(); Machines(); Carts(); Boats(); CartPhysics();
             InventoryTests(plugin);
             foreach(var key in new[]{"OnApplicationQuit","OnDestroy"}) AccessTools.Method(typeof(Plugin),key).Invoke(plugin,null);
             Check(!Diagnostics.Enabled,"diagnostics shutdown");
@@ -181,6 +181,35 @@ namespace ValheimQoL
             bag.m_onChanged=null;view.data.owner=1;
             Press(input);Press(input);
             Check(machine.queue.Count==10&&bag.CountItems("Tin",-1,true)==4,"mixed ore no duplication");
+        }
+        static void Boats(){
+            var t=typeof(CartMap);
+            var objects=ZDOMan.instance.carts;
+            MapSync.packets.Clear();
+            int n=0;
+            foreach(var name in new[]{"Cart","Raft","Karve","VikingShip","VikingShip_Ashlands","Rock"})
+                objects.Add(new ZDO{prefab=name,m_uid=new ZDOID{id=++n},position=new Vector3(n,0,2)});
+            var map=new Minimap();
+            var args=new object[]{map,map.pins,false};
+            for(int step=0;step<5;step++) CartMap.Tick(100+step);
+            Call(t,"Render",args);
+            var boat=map.pins[1].m_icon;
+            Check(map.pins.Count==5 && !map.pins.Any(p=>p.m_save) &&
+                map.pins[0].m_icon!=boat && map.pins.Skip(1).All(p=>p.m_icon==boat),"four boat types and one cart");
+            byte[] snapshot=MapSync.packets.Last();
+            objects[2].position.x=20;
+            CartMap.Tick(105);Call(t,"Render",args);
+            Check(map.pins.Count==5 && map.pins[2].m_pos.x==20,"Karve moved");
+            objects.Clear();CartMap.Tick(106);Call(t,"Render",args);
+            Check(map.pins.Count==0,"destroyed boats removed");
+            CartMap.Receive(new ZPackage(snapshot),107);Call(t,"Render",args);
+            Check(map.pins.Count==5 && map.pins[2].m_icon==boat && map.pins[2].m_pos.x==3,"mixed snapshot roundtrip");
+            var same=map.pins.Select(p=>p.m_pos).ToList();
+            CartMap.Receive(new ZPackage(CartMap.Encode(same,0).GetArray()),108);Call(t,"Render",args);
+            Check(map.pins.Count==5 && map.pins.All(p=>p.m_icon==boat),"same position changed type");
+            CartMap.ClearPositions();Call(t,"Render",args);
+            Check(map.pins.Count==0,"boat disconnect cleanup");
+            Call(t,"Reset");
         }
         static void Carts(){
             var t=typeof(CartMap);

@@ -626,9 +626,9 @@ public static class MapScenario {
     static void CartClient(Minimap map,ZRpc rpc,ZRpc other) {
         int before=map.m_pins.Count;
         var positions=new List<Vector3> { new Vector3(20,3,16) };
-        other.Receive("Carts",CartMap.Encode(positions));
+        other.Receive("Carts",CartMap.Encode(positions,positions.Count));
         Check(!Render(map) && map.m_pins.Count==before,"Foreign sender placed a cart");
-        rpc.Receive("Carts",CartMap.Encode(positions));
+        rpc.Receive("Carts",CartMap.Encode(positions,positions.Count));
         Application.isBatchMode=true;
         Check(!Render(map),"Headless render");
         Application.isBatchMode=false;
@@ -639,7 +639,7 @@ public static class MapScenario {
         Check(sprite.texture.pixels.Length==256 && sprite.texture.pixels.Any(x=>x.alpha==0) &&
             sprite.texture.pixels.Any(x=>x.alpha==255) && sprite.texture.updates==1,"Broken cart icon");
         positions[0]=new Vector3(33,4,23);
-        rpc.Receive("Carts",CartMap.Encode(positions));
+        rpc.Receive("Carts",CartMap.Encode(positions,positions.Count));
         Check(Render(map) && map.m_pins.Last()==marker && marker.m_pos==positions[0],"Cart duplicated on movement");
         var invalid=new ZPackage();
         invalid.Write(513);
@@ -655,7 +655,7 @@ public static class MapScenario {
         Diagnostics.events.Clear();
         Texture2D.unavailable=true;
         try {
-            rpc.Receive("Carts",CartMap.Encode(positions));
+            rpc.Receive("Carts",CartMap.Encode(positions,positions.Count));
             Check(!Render(map) && Diagnostics.events.Contains(DiagEvent.CartFailure) && MapSync.Ready,
                 "Graphics failure stopped shared map or escaped the cart renderer");
         } finally { Texture2D.unavailable=false; }

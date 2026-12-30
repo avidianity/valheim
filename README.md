@@ -37,21 +37,24 @@ Design references include [Tenemo's hitch and wheel fixes](https://github.com/Te
 and [Passenger Cart](https://github.com/bobisme/valheim-mods/tree/main/mods/PassengerCart).
 Our implementation keeps the wheels dynamic and uses the stock cart's mass and joints.
 
-## Cart tracking
+## Cart and boat tracking
 
 ![Black and white cart marker](docs/cart-icon.png)
+![Black and white boat marker](docs/boat-icon.png)
 
-Cart markers shrink as you zoom out on the world map. They follow carts without saving personal pins. In multiplayer,
-shared map subscribers see all tracked carts, including distant ones.
-The server checks for new carts in batches about every five seconds and
-checks for movement and removals about once a second. Stationary carts refresh
-every ten seconds. Clients hide markers after 30 seconds without a valid
-update. The limit is 512 carts.
-Tracking also works locally in solo worlds.
+Carts and boats appear on the minimap and world map. A sailboat marks a Raft,
+Karve, Longship or Drakkar. Both icons shrink as you zoom out. These markers
+follow vehicles without saving personal pins. Tracking works in solo worlds
+and for shared map subscribers in multiplayer, including distant vehicles.
+
+The server discovers vehicles in batches, waiting five seconds between scan
+cycles. It checks movement and removals about once a second and refreshes
+stationary markers every ten seconds. Clients hide markers after 30 seconds
+without a valid update. The limits are 512 carts and 512 boats per world.
 
 ## Shared map
 
-Install 0.4.6 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.4.7 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.

@@ -61,7 +61,8 @@ class ZDO {
     public void SetOwner(long sender){owner=sender;}
     public bool IsValid(){return true;}
     public Vector3 GetPosition(){return position;}
-    public int GetPrefab(){return "Cart".GetStableHashCode();}
+    public string prefab="Cart";
+    public int GetPrefab(){return prefab.GetStableHashCode();}
 }
 class ZDOMan {
     public static ZDOMan instance=new ZDOMan();
@@ -70,7 +71,7 @@ class ZDOMan {
     public void ForceSendZDO(long sender,ZDOID id){}
     public bool GetAllZDOsWithPrefabIterative(string prefab,List<ZDO> found,ref int cursor){
         if(fail)throw new IOException();
-        found.AddRange(carts);return true;
+        found.AddRange(carts.Where(z=>z.prefab==prefab));return true;
     }
     public ZDO GetZDO(ZDOID id){return carts.FirstOrDefault(x=>x.m_uid.id==id.id);}
 }

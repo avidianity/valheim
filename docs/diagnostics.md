@@ -83,21 +83,21 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 | DepositFailure | Requested and accepted counts on refund, zeros on exception |
 | MeleeTiming | Eligible melee direction calculations, including pitch selection |
 | MeleeRaised, MeleeLowered, MeleeFallback | Upward and downward corrections, fallback to look direction when camera is missing or raycast buffer fills. These counts do not establish hits. |
-| CartPopulation | Previous and new tracked counts when the number changes, including initial discovery |
+| CartPopulation, BoatPopulation | Previous and new tracked counts for carts and boats respectively, including initial discovery |
 | CartScanTiming | Time per incremental server discovery step |
 | CartStabilized, CartUnsupported | Stock cart setups and skipped setups with incompatible wheel or chassis components |
 | CartHitch, CartHandoff | Owner hitch adjustments and transfers from remote simulation to local control |
 | CartWheelCorrection | Remote simulation steps that corrected wheel displacement of 10 cm or more |
 | CartRecovered | Owner recoveries following a native terrain lift |
-| CartSent, CartReceived, CartRendered | Snapshots submitted per recipient, valid snapshots received, client marker list updates |
+| CartSent, CartReceived, CartRendered | Combined cart and boat snapshots submitted per recipient, valid snapshots received, client marker list updates |
 | CartExpired, CartInvalid, CartSendFailed | Expired nonempty marker sets, invalid positions or snapshots, failed sends per peer |
-| CartFailure | Cart tracking stopped for the session |
+| CartFailure | Cart and boat tracking stopped for the session |
 | MapOpened, MapBackup | Pixels |
 | MapConnected | Subscriber count on host, zero on client |
 | MapStopped, MapJournalFailed | Open/load 1 or tick/save 2 respectively |
 | MapSaved, MapSaveFailed | Queued pin receipts |
 | PinImport | Selected personal pins |
-| MapBytesSent, MapBytesReceived | Count in bytes for area, pin and cart payloads, excluding RPC framing and control messages |
+| MapBytesSent, MapBytesReceived | Count in bytes for area, pin and vehicle payloads, excluding RPC framing and control messages |
 
 Other events count occurrences. MapBacklog counts proposals deferred at the
 receipt limit. PinApplied counts accepted edits before disk confirmation.

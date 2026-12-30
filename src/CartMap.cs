@@ -14,16 +14,27 @@ namespace ValheimQoL
     {
         internal const string Channel = "ValheimQoL.Map.Carts";
         private const int Limit = 512;
-        private static readonly int prefab = "Cart".GetStableHashCode();
+        private sealed class Vehicle
+        {
+            internal readonly string Name;
+            internal readonly int Prefab;
+            internal readonly HashSet<ZDOID> Ids = new HashSet<ZDOID>();
+            internal Vehicle(string name) { Name = name; Prefab = name.GetStableHashCode(); }
+        }
+
+        // The first group is always carts. All subsequent groups share the boat sprite.
+        private static readonly Vehicle[] vehicles = {
+            new Vehicle("Cart"), new Vehicle("Raft"), new Vehicle("Karve"),
+            new Vehicle("VikingShip"), new Vehicle("VikingShip_Ashlands")
+        };
         private static readonly List<ZDO> scan = new List<ZDO>();
-        private static readonly HashSet<ZDOID> carts = new HashSet<ZDOID>();
         private static readonly List<Vector3> positions = new List<Vector3>();
         private static readonly List<Vector3> pending = new List<Vector3>();
         private static readonly List<Pin> markers = new List<Pin>();
-        private static int cursor;
+        private static int cursor, group, cartCount;
         private static float nextScan, nextSend, heartbeat, expires;
         private static bool refresh, failed;
-        private static Sprite icon;
+        private static Sprite icon, boatIcon;
         private static Minimap owner;
 
         internal static void Tick(float now)
@@ -52,16 +63,24 @@ namespace ValheimQoL
         private static void Publish(float now)
         {
             pending.Clear();
-            foreach (var id in carts)
+            Append(vehicles[0], Limit);
+            int carts = pending.Count;
+            for (int i = 1; i < vehicles.Length; ++i) Append(vehicles[i], carts + Limit);
+            bool changed = Commit(carts);
+            if (!MapSync.HasSubscribers || (!changed && now < heartbeat)) return;
+            MapSync.SendCarts(Encode(positions, cartCount));
+            heartbeat = now + 10f;
+        }
+
+        private static void Append(Vehicle vehicle, int end)
+        {
+            foreach (var id in vehicle.Ids)
             {
+                if (pending.Count >= end) break;
                 var zdo = ZDOMan.instance.GetZDO(id);
-                if (zdo != null && zdo.IsValid() && zdo.GetPrefab() == prefab && !Collect(zdo.GetPosition()))
+                if (zdo != null && zdo.IsValid() && zdo.GetPrefab() == vehicle.Prefab && !Collect(zdo.GetPosition()))
                     Diagnostics.Count(DiagEvent.CartInvalid);
             }
-            bool changed = Commit();
-            if (!MapSync.HasSubscribers || (!changed && now < heartbeat)) return;
-            MapSync.SendCarts(Encode(positions));
-            heartbeat = now + 10f;
         }
 
         private static bool Collect(Vector3 point)
@@ -71,14 +90,16 @@ namespace ValheimQoL
             return true;
         }
 
-        private static bool Commit()
+        private static bool Commit(int carts)
         {
-            bool changed = positions.Count != pending.Count;
+            bool changed = cartCount != carts || positions.Count != pending.Count;
             for (int i = 0; !changed && i < pending.Count; ++i)
                 changed = positions[i] != pending[i];
             if (!changed) return false;
-            if (positions.Count != pending.Count)
-                Diagnostics.Event(DiagEvent.CartPopulation, positions.Count, pending.Count);
+            if (cartCount != carts) Diagnostics.Event(DiagEvent.CartPopulation, cartCount, carts);
+            int boats = positions.Count - cartCount;
+            if (boats != pending.Count - carts) Diagnostics.Event(DiagEvent.BoatPopulation, boats, pending.Count - carts);
+            cartCount = carts;
             positions.Clear();
             positions.AddRange(pending);
             refresh = true;
@@ -94,37 +115,41 @@ namespace ValheimQoL
 
         private static void Scan(float now)
         {
-            // Valheim limits each step to a slice of the loaded world data.
-            if (!ZDOMan.instance.GetAllZDOsWithPrefabIterative("Cart", scan, ref cursor)) return;
-            carts.Clear();
-            foreach (var cart in scan)
+            // Keep one native scan slice per frame and retain other groups during discovery.
+            var vehicle = vehicles[group];
+            if (!ZDOMan.instance.GetAllZDOsWithPrefabIterative(vehicle.Name, scan, ref cursor)) return;
+            vehicle.Ids.Clear();
+            foreach (var zdo in scan)
             {
-                if (cart != null && cart.IsValid() && cart.GetPrefab() == prefab) carts.Add(cart.m_uid);
-                if (carts.Count == Limit) break;
+                if (zdo != null && zdo.IsValid() && zdo.GetPrefab() == vehicle.Prefab) vehicle.Ids.Add(zdo.m_uid);
+                if (vehicle.Ids.Count == Limit) break;
             }
             scan.Clear();
             cursor = 0;
-            nextScan = now + 5f;
-            nextSend = 0;
+            group = (group + 1) % vehicles.Length;
+            if (group == 0) nextScan = now + 5f;
         }
 
-        internal static ZPackage Encode(List<Vector3> points)
+        internal static ZPackage Encode(List<Vector3> points, int carts)
         {
             var packet = new ZPackage();
-            packet.Write(points.Count);
+            packet.Write(carts);
+            packet.Write(points.Count - carts);
             foreach (var point in points) MapWire.WritePosition(packet, point);
             return packet;
         }
 
         internal static void Receive(ZPackage packet, float now)
         {
-            int count = packet.ReadInt();
-            if (count < 0 || count > Limit || packet.Size() != 4 + count * 12)
-                throw new InvalidDataException("Invalid cart count");
+            if (packet.Size() < 8) throw new InvalidDataException("Missing vehicle counts");
+            int carts = packet.ReadInt();
+            int boats = packet.ReadInt();
+            if (carts < 0 || carts > Limit || boats < 0 || boats > Limit || packet.Size() != 8 + (carts + boats) * 12)
+                throw new InvalidDataException("Invalid vehicle counts");
             pending.Clear();
-            for (int i = 0; i < count; ++i)
-                if (!Collect(packet.ReadVector3())) throw new InvalidDataException("Invalid cart position");
-            Commit();
+            for (int i = 0; i < carts + boats; ++i)
+                if (!Collect(packet.ReadVector3())) throw new InvalidDataException("Invalid vehicle position");
+            Commit(carts);
             Diagnostics.Count(DiagEvent.CartReceived);
             expires = now + 30f;
         }
@@ -136,7 +161,7 @@ namespace ValheimQoL
             ClearPositions();
         }
 
-        internal static void ClearPositions() { expires = 0; positions.Clear(); refresh = true; }
+        internal static void ClearPositions() { expires = 0; cartCount = 0; positions.Clear(); refresh = true; }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "ClearPins")]
         private static void Cleared() { markers.Clear(); refresh = true; }
@@ -177,8 +202,15 @@ namespace ValheimQoL
             }
         }
 
+        private static void EnsureIcons()
+        {
+            if (cartCount > 0 && !icon) icon = CartIcon.Create(false);
+            if (positions.Count > cartCount && !boatIcon) boatIcon = CartIcon.Create(true);
+        }
+
         private static bool UpdateMarkers(List<Pin> pins)
         {
+            EnsureIcons();
             bool changed = markers.Count != positions.Count;
             while (markers.Count > positions.Count)
             {
@@ -188,13 +220,19 @@ namespace ValheimQoL
             }
             for (int i = 0; i < positions.Count; ++i)
             {
-                if (i == markers.Count)
+                var sprite = i >= cartCount ? boatIcon : icon;
+                if (i == markers.Count || markers[i].m_icon != sprite)
                 {
-                    if (!icon) icon = CartIcon.Create();
                     var pin = new Pin { m_type = Minimap.PinType.None, m_save = false,
-                        m_icon = icon, m_name = "", m_pos = positions[i] };
+                        m_icon = sprite, m_name = "", m_pos = positions[i] };
                     pins.Add(pin);
-                    markers.Add(pin);
+                    if (i == markers.Count) markers.Add(pin);
+                    else
+                    {
+                        owner.RemovePin(markers[i]);
+                        markers[i] = pin;
+                    }
+                    changed = true;
                 }
                 else if (markers[i].m_pos != positions[i])
                 {
@@ -209,7 +247,7 @@ namespace ValheimQoL
         {
             failed = true;
             Diagnostics.Event(DiagEvent.CartFailure);
-            Plugin.Log.LogError("Cart tracking stopped for this session: " + e);
+            Plugin.Log.LogError("Cart and boat tracking stopped for this session: " + e);
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "OnDestroy")]
@@ -221,13 +259,19 @@ namespace ValheimQoL
                 UnityEngine.Object.Destroy(icon);
             }
             icon = null;
+            if (boatIcon)
+            {
+                UnityEngine.Object.Destroy(boatIcon.texture);
+                UnityEngine.Object.Destroy(boatIcon);
+            }
+            boatIcon = null;
             owner = null;
             markers.Clear();
             positions.Clear();
             pending.Clear();
-            carts.Clear();
+            foreach (var vehicle in vehicles) vehicle.Ids.Clear();
             scan.Clear();
-            cursor = 0;
+            cursor = group = cartCount = 0;
             nextScan = nextSend = heartbeat = expires = 0;
             refresh = failed = false;
         }

@@ -22,8 +22,28 @@ namespace ValheimQoL
             "....##....##....",
             "................"
         };
-        internal static Sprite Create()
+        private static readonly string[] boatRows = {
+            ".......##.......",
+            "......#ww#......",
+            ".....#www#......",
+            "....#wwww##.....",
+            "...#wwwww#w#....",
+            "..#wwwwww#ww#...",
+            ".#wwwwwww#www#..",
+            "#wwwwwwww#wwww#.",
+            "################",
+            ".......##.......",
+            "################",
+            "#wwwwwwwwwwwwww#",
+            ".#wwwwwwwwwwww#.",
+            "..#wwwwwwwwww#..",
+            "...##########...",
+            "................"
+        };
+
+        internal static Sprite Create(bool boat)
         {
+            var rows = boat ? boatRows : CartIcon.rows;
             int side = rows.Length;
             var pixels = new Color32[side * side];
             for (int y = 0; y < rows.Length; ++y)

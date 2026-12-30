@@ -25,7 +25,8 @@ namespace ValheimQoL
         DepositBlocked, DepositWaiting, DepositTimeout, DepositCancelled, DepositTiming,
         ChestStored, FuelLoaded, InputLoaded, CartScanTiming, CartPopulation, CartSent, CartReceived,
         CartRendered, CartExpired, CartInvalid, CartSendFailed, MeleeTiming, MeleeRaised, MeleeLowered,
-        MeleeFallback, DiagnosticConnectionFailure
+        MeleeFallback, DiagnosticConnectionFailure,
+        CartStabilized, CartHitch, CartWheelCorrection, CartHandoff, CartRecovered, CartUnsupported
     }
 
     internal struct DiagRecord

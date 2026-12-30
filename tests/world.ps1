@@ -6,7 +6,7 @@ $core="$game\BepInEx\core"
 foreach ($dll in 'Mono.Cecil','MonoMod.Utils','0Harmony') {
     [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$core\$dll.dll"))
 }
-$files=@('Plugin','Network','CartMap','CartIcon','MachineFill','QuickDeposit','Planting',
+$files=@('Plugin','Network','CartMap','CartIcon','CartHandling','MachineFill','QuickDeposit','Planting',
     'SlotSnapshot','Slots','GraveRecovery','InventoryDiagnostics','SlotStorage','SlotUI','DiagRecord' |
     ForEach-Object { (Resolve-Path "$PSScriptRoot\..\src\$_.cs").Path })
 $files+=@(Get-ChildItem "$PSScriptRoot\fixtures\*.cs" | ForEach-Object FullName)

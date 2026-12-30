@@ -8,7 +8,8 @@ namespace ValheimQoL
     [BepInIncompatibility("shudnal.ExtraSlots")]
     public sealed class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.4.3";
+        internal const string Version = "0.4.4";
+        internal static bool CartHandling;
         private const string Id = "avidianity.ValheimQoL";
         internal static bool EnabledSlots, PlantingEnabled, SharedMap, ChestBuilding, ChestCrafting;
         internal static bool BuildToggleAllowed, FirstPersonEnabled, VerticalMelee;
@@ -39,6 +40,8 @@ namespace ValheimQoL
         private void Awake()
         {
             Log = Logger;
+            CartHandling = Config.Bind("Carts", "ImprovedHandling", true,
+                "Stabilize vanilla carts and keep their wheels aligned. Match on all peers.").Value;
             DepositKey = Config.Bind("Interaction", "DepositKey", KeyCode.F,
                 "Stack matching materials or fill the machine input under the crosshair. None disables.").Value;
             VerticalMelee = Config.Bind("Combat", "VerticalMelee", true,
@@ -73,7 +76,7 @@ namespace ValheimQoL
                 throw;
             }
             Diagnostics.Event(DiagEvent.Startup, Diagnostics.Features);
-            Log.LogInfo("Ready " + Version + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
+            Log.LogInfo("Ready " + Version + " carts=" + CartHandling + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
                 " verticalMelee=" + VerticalMelee + " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
                 " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap + " chestBuilding=" + ChestBuilding + " chestCrafting=" + ChestCrafting);
         }

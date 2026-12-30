@@ -6,8 +6,8 @@ namespace ValheimQoL
     [HarmonyPatch]
     internal static class FeatureHandshake
     {
-        // Camera settings are local. Only features that affect saved data need to match.
-        private static bool Required { get { return Plugin.EnabledSlots || Plugin.PlantingEnabled || Plugin.SharedMap || Plugin.ChestBuilding || Plugin.ChestCrafting; } }
+        // Cart simulation can move between peers as network ownership changes.
+        private static bool Required { get { return Plugin.EnabledSlots || Plugin.PlantingEnabled || Plugin.SharedMap || Plugin.ChestBuilding || Plugin.ChestCrafting || Plugin.CartHandling; } }
         // Feature settings are startup-only. Cache after configuration is loaded
         // because the build menu checks compatibility for every visible piece.
         private static string protocol;
@@ -17,7 +17,7 @@ namespace ValheimQoL
             {
                 if (protocol == null)
                     protocol = Plugin.Version + ":" + Plugin.EnabledSlots + ":" + Plugin.PlantingEnabled +
-                        ":" + Plugin.SharedMap + ":" + Plugin.ChestBuilding + ":" + Plugin.ChestCrafting;
+                        ":" + Plugin.SharedMap + ":" + Plugin.ChestBuilding + ":" + Plugin.ChestCrafting + ":" + Plugin.CartHandling;
                 return protocol;
             }
         }
@@ -84,7 +84,7 @@ namespace ValheimQoL
             if (!Required || !__instance.IsServer()) return true;
             if (Matches(__0)) { Diagnostics.Event(DiagEvent.Handshake); return true; }
             Diagnostics.Event(DiagEvent.VersionMismatch);
-            ZLog.LogWarning("ValheimQoL requires matching version:slots:planting:map:building:crafting " + Protocol);
+            ZLog.LogWarning("ValheimQoL requires matching version:slots:planting:map:building:crafting:carts " + Protocol);
             __0.Invoke("Error", (int)ZNet.ConnectionStatus.ErrorVersion);
             return false;
         }

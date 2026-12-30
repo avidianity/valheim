@@ -41,7 +41,7 @@ namespace BepInEx.Configuration {
 namespace ValheimQoL {
     static class Plugin {
         internal static bool EnabledSlots,PlantingEnabled,SharedMap,ChestBuilding,FirstPersonEnabled,
-            BuildToggleAllowed,ChestCrafting,VerticalMelee;
+            BuildToggleAllowed,ChestCrafting,VerticalMelee,CartHandling;
         internal static UnityEngine.KeyCode DepositKey;
         internal static LogSink Log = new LogSink();
     }
@@ -82,6 +82,7 @@ namespace ValheimQoL {
             var config=new ConfigFile();
             Plugin.EnabledSlots=Plugin.PlantingEnabled=Plugin.SharedMap=Plugin.ChestBuilding=true;
             Plugin.FirstPersonEnabled=Plugin.BuildToggleAllowed=Plugin.ChestCrafting=Plugin.VerticalMelee=true;
+            Plugin.CartHandling=true;
             Plugin.DepositKey=UnityEngine.KeyCode.F;
             UnityEngine.Application.isBatchMode=true;
             Diagnostics.Start(config);
@@ -90,7 +91,7 @@ namespace ValheimQoL {
                 Diagnostics.UploadSeconds==30 && store.days==14 && store.budget==100 &&
                 store.path==Path.Combine("isolated","logs","ValheimQoL"),"startup settings");
             Diagnostics.Event(DiagEvent.Startup,Diagnostics.Features);
-            Check(store.peer==0 && store.last.A==511,"dedicated role and feature bits");
+            Check(store.peer==0 && store.last.A==1023,"dedicated role and feature bits");
             DiagnosticWire.broken=true;
             Diagnostics.Event(DiagEvent.CartPopulation,1,2);
             DiagnosticWire.broken=false;
@@ -113,6 +114,7 @@ namespace ValheimQoL {
             UnityEngine.Application.isBatchMode=false;
             Plugin.EnabledSlots=Plugin.PlantingEnabled=Plugin.SharedMap=Plugin.ChestBuilding=false;
             Plugin.FirstPersonEnabled=Plugin.BuildToggleAllowed=Plugin.ChestCrafting=false;
+            Plugin.CartHandling=false;
             Plugin.DepositKey=UnityEngine.KeyCode.None;
             Diagnostics.Start(new ConfigFile());
             store=DiagnosticStore.current;

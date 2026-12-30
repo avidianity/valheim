@@ -66,7 +66,7 @@ namespace UnityEngine
         public static Vector2 operator +(Vector2 a,Vector2 b){return new Vector2(a.x+b.x,a.y+b.y);}
         public static Vector2 operator *(float k,Vector2 v){return new Vector2(v.x*k,v.y*k);}
     }
-    struct Vector3
+    partial struct Vector3
     {
         public float x,y,z;
         public Vector3(float a,float b,float c){x=a;y=b;z=c;}

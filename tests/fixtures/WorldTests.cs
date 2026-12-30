@@ -48,7 +48,7 @@ namespace ValheimQoL
             Harmony.fail=false;
             AccessTools.Method(typeof(Plugin),"Awake").Invoke(plugin,null);
             Check(Plugin.EnabledSlots && Plugin.CanUseCamera(player) && Plugin.BuildRadius==10,"defaults");
-            Handshake(); Plants(); Deposits(); Machines(); Carts();
+            Handshake(); Plants(); Deposits(); Machines(); Carts(); CartPhysics();
             InventoryTests(plugin);
             foreach(var key in new[]{"OnApplicationQuit","OnDestroy"}) AccessTools.Method(typeof(Plugin),key).Invoke(plugin,null);
             Check(!Diagnostics.Enabled,"diagnostics shutdown");
@@ -71,6 +71,11 @@ namespace ValheimQoL
             ZNet.instance=server;
             a.m_rpc.callbacks[b.m_rpc.last](a.m_rpc,(string)b.m_rpc.payload);
             Check((bool)Call(t,"CheckVersion",server,a.m_rpc),"matched client");
+            var mismatch=new ZNetPeer();
+            Call(t,"Register",server,mismatch);
+            Check(protocol.EndsWith(":True"),"cart handling enabled");
+            mismatch.m_rpc.callbacks[b.m_rpc.last](mismatch.m_rpc,protocol.Substring(0,protocol.Length-4)+"False");
+            Check(!(bool)Call(t,"CheckVersion",server,mismatch.m_rpc),"cart handling mismatch rejected");
             var vanilla=new ZRpc();
             Check(!(bool)Call(t,"CheckVersion",server,vanilla)&&vanilla.last=="Error","version rejection");
         }

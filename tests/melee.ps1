@@ -6,9 +6,9 @@ $tilt = $aim.GetMethod('Tilt',$flags)
 $consider = $aim.GetMethod('Consider',$flags)
 $supported = $aim.GetMethod('Supported',$flags)
 $forward = [UnityEngine.Vector3]::new(0,0,1)
-foreach ($angle in -89,-60,-35,-5,0,5,35,60,89) {
+foreach ($angle in -90,-89,-76,-75,-70,-60,-35,-5,0,5,35,60,70,75,76,89,90) {
     $y = [single][Math]::Sin($angle * [Math]::PI / 180)
-    $expected = [Math]::Max(-0.8660254,[Math]::Min(0.8660254,$y))
+    $expected = [Math]::Sin([Math]::Max(-75,[Math]::Min(75,$angle)) * [Math]::PI / 180)
     foreach ($yaw in 0,45,90,180,265) {
         $a = $yaw * [Math]::PI / 180
         $v = [UnityEngine.Vector3]::new([Math]::Sin($a),0,[Math]::Cos($a))

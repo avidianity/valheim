@@ -8,7 +8,7 @@ namespace ValheimQoL
     [BepInIncompatibility("shudnal.ExtraSlots")]
     public sealed class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.4.4";
+        internal const string Version = "0.4.5";
         internal static bool CartHandling;
         private const string Id = "avidianity.ValheimQoL";
         internal static bool EnabledSlots, PlantingEnabled, SharedMap, ChestBuilding, ChestCrafting;

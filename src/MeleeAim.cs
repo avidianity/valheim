@@ -27,13 +27,14 @@ namespace ValheimQoL
             }
         }
 
-        // Preserve the swing's horizontal bearing and unit length. Bound pitch
-        // to 60 degrees so even a steep look retains a forward component.
+        private const float MaxVertical = 0.9659258f; // sin(75 degrees)
+
+        // Preserve the swing's horizontal bearing and unit length in both directions.
         internal static Vector3 Tilt(Vector3 original, float vertical)
         {
             float horizontal = original.x * original.x + original.z * original.z;
             if (!(horizontal > 0.0001f) || float.IsNaN(vertical) || float.IsInfinity(vertical)) return original;
-            float y = Math.Max(-0.8660254f, Math.Min(0.8660254f, vertical));
+            float y = Math.Max(-MaxVertical, Math.Min(MaxVertical, vertical));
             float scale = (float)Math.Sqrt((1f - y * y) / horizontal);
             return new Vector3(original.x * scale, y, original.z * scale);
         }

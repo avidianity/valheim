@@ -51,7 +51,7 @@ Tracking also works locally in solo worlds.
 
 ## Shared map
 
-Install 0.4.4 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.4.5 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -99,7 +99,7 @@ the chunked map transfer and server-managed pins.
 
 ## Melee on slopes
 
-Aim the crosshair higher or lower to tilt a melee swing up to 60 degrees.
+Aim the crosshair to tilt a melee swing up to 75 degrees uphill or downhill.
 The local player keeps the normal facing direction, swing origin, reach,
 damage and collision checks. The character animation may still look level.
 Throws, area attacks, full spins, mining and harvesting keep their usual aim.

@@ -439,6 +439,16 @@ Assert-Point (Get-Swing) 0 -0.6 0.8
 [Offline.Utils]::camera=$camera
 [Offline.Physics]::scene=@((New-Hit 0.25 3 $null),(New-Hit 0 1 $player.transform),(New-Hit 1.75 2 $null),(New-Hit 1 4 $null))
 Assert-Point (Get-Swing) 0 0.6 0.8
+# Steep crosshair targets above and below the swing origin, within 2 m.
+foreach ($sign in -1,1) {
+    $steep=New-Hit (1+1.5*$sign) 2 $null
+    $steep.point=[UnityEngine.Vector3]::new(0,(1+1.5*$sign),0.5)
+    [Offline.Physics]::scene=@($steep)
+    Assert-Point (Get-Swing) 0 ($sign*0.9486833) 0.3162278
+    $steep.point=[UnityEngine.Vector3]::new(0,(1+1.5*$sign),0.25)
+    [Offline.Physics]::scene=@($steep)
+    Assert-Point (Get-Swing) 0 ($sign*0.9659258) 0.258819
+}
 [Offline.Physics]::scene=[Offline.RaycastHit[]]::new(24)
 Assert-Point (Get-Swing) 0 -0.6 0.8
 $attack.m_attackAngle=360

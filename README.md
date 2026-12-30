@@ -47,6 +47,25 @@ Design references include [Tenemo's hitch and wheel fixes](https://github.com/Te
 and [Passenger Cart](https://github.com/bobisme/valheim-mods/tree/main/mods/PassengerCart).
 Our implementation keeps the wheels dynamic and uses the stock cart's mass and joints.
 
+## Boat handling
+
+`[Boats] ImprovedHandling` defaults to `true`. Match the setting on the server
+and both clients. The Raft, Karve, Longship and Drakkar get progressively
+stronger righting forces when the deck tilts more than 35 degrees. At smaller
+angles Valheim handles movement normally.
+
+After three seconds upside down, an empty boat tries to right itself in place
+with the same heading. It stops sailing and can rise up to 1.25 m. The hull
+and cargo remain the same objects. Only the network owner applies corrections.
+
+**If your boat stays overturned, step clear.** The mod waits while anyone is
+on board, water data is unavailable or the hull and mast lack clearance.
+It retries once per second. A boat pinned under a dock may need you to clear
+the obstruction. Upside-down damage pauses during this wait. Enemies,
+collisions, water impacts and Ashlands damage can still destroy the boat.
+This feature does not anchor boats or change sailing speed settings.
+See the [boat physics test results and limitations](docs/boat-physics.md).
+
 ## Cart and boat tracking
 
 ![Black and white cart marker](docs/cart-icon.png)
@@ -64,7 +83,7 @@ without a valid update. The limits are 512 carts and 512 boats per world.
 
 ## Shared map
 
-Install 0.4.8 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.4.9 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -311,7 +330,7 @@ Keep instrumented files under `artifacts/coverage` out of game installations.
 Back up the world and characters. Use a disposable world and fresh characters
 on a test server. Copy the DLL into BepInEx/plugins on each stopped instance.
 Servers running shared features require the same plugin version and matching
-dedicated slot, planting, workbench chest, station chest, cart handling and
+dedicated slot, planting, workbench chest, station chest, cart handling, boat handling and
 shared map settings on clients.
 AutoModSync 2.6.1 updated an older DLL and installed a missing DLL on a
 previously trusted Windows client during local dedicated-server tests.
@@ -366,7 +385,7 @@ backup is loaded automatically. Rollback discards progress since the checkpoint.
    in `BepInEx/config/avidianity.ValheimQoL.cfg` on the server and clients.
    Restart with the plugin still installed, empty the extra cells, save,
    reconnect and check counts before removing the DLL. If planting, both chest features,
-   cart handling and map sharing are also off, use a closed solo world for this step. With all six
+   cart handling, boat handling and map sharing are also off, use a closed solo world for this step. With all seven
    features disabled the server does not perform a compatibility handshake.
 
 Leave one ordinary backpack cell free before upgrading an item in a dedicated

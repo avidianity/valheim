@@ -30,6 +30,7 @@ namespace UnityEngine
 
     class GameObject : Object
     {
+        public int layer;
         readonly List<Component> parts=new List<Component>();
         public RectTransform transform;
         public bool activeSelf=true;
@@ -54,7 +55,8 @@ namespace UnityEngine
         public Transform parent;
         public Vector3 localScale;
         public Vector3 position;
-        public int rotation;
+        public Quaternion rotation;
+        public void SetPositionAndRotation(Vector3 p,Quaternion r){position=p;rotation=r;}
         public void SetParent(Transform p,bool world){parent=p;}
         public Transform Find(string name){return gameObject.transform;}
     }
@@ -117,7 +119,7 @@ namespace UnityEngine
     }
     enum KeyCode { None,F,B,F6 }
     static class Application { public static bool isBatchMode; }
-    static class Time { public static float time,unscaledTime; public static int frameCount; }
+    static class Time { public static float time,unscaledTime,fixedTime; public static int frameCount; }
     static class Mathf
     {
         public static bool Approximately(float a,float b){return Math.Abs(a-b)<0.00001;}

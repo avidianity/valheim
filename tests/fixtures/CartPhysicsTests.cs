@@ -12,15 +12,18 @@ namespace UnityEngine
         public static Vector3 operator +(Vector3 a,Vector3 b){return new Vector3(a.x+b.x,a.y+b.y,a.z+b.z);}
         public static Vector3 operator -(Vector3 a,Vector3 b){return new Vector3(a.x-b.x,a.y-b.y,a.z-b.z);}
     }
-    struct Quaternion
+    partial struct Quaternion
     {
         public bool reversed;
-        public static Quaternion Inverse(Quaternion q){return q;}
+        public float bank;
+        public static Quaternion Inverse(Quaternion q){q.bank=-q.bank;return q;}
         public static Vector3 operator *(Quaternion q,Vector3 v){
-            return q.reversed?new Vector3(-v.x,v.y,-v.z):v;
+            if(q.reversed)return new Vector3(-v.x,v.y,-v.z);
+            double a=q.bank*Math.PI/180;
+            return new Vector3((float)(v.x*Math.Cos(a)-v.y*Math.Sin(a)),(float)(v.x*Math.Sin(a)+v.y*Math.Cos(a)),v.z);
         }
     }
-    class Rigidbody : Component
+    partial class Rigidbody : Component
     {
         public bool useGravity=true,isKinematic;
         public Vector3 centerOfMass,position,linearVelocity,angularVelocity;
@@ -40,7 +43,7 @@ class Vagon : Component
     public float m_spring=100,m_springDamping=10;
     public Rigidbody[] m_wheels;
 }
-class Floating : Component {}
+partial class Floating : Component {}
 
 namespace ValheimQoL
 {

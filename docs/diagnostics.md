@@ -51,7 +51,7 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 
 | Event | Values in order |
 | --- | --- |
-| Startup | Configured feature bits added together for slots 1, planting 2, map 4, chest building 8, first person 16, build camera 32, chest crafting 64, vertical melee 128, quick deposit 256 and cart handling 512 |
+| Startup | Configured feature bits added together for slots 1, planting 2, map 4, chest building 8, first person 16, build camera 32, chest crafting 64, vertical melee 128, quick deposit 256, cart handling 512 and boat handling 1024 |
 | SessionStart, SessionEnd | Role (solo 0, host 1, client 2), feature bits |
 | SessionHealth | Managed heap MiB, cumulative generation-zero collections |
 | PeerJoined, PeerLeft | Connection number |
@@ -90,6 +90,9 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 | CartHitch, CartHandoff | Owner hitch adjustments and transfers from remote simulation to local control |
 | CartWheelCorrection | Remote simulation steps that corrected wheel displacement of 10 cm or more |
 | CartRecovered | Owner recoveries following a native terrain lift |
+| BoatStabilized | Physics steps applying tilt correction beyond 35° |
+| BoatCapsized, BoatObstructed, BoatRecovered | Start of inversion, first deferred attempt per incident and successful owner recovery |
+| BoatPhysicsFailure | Exception during a physics update. The affected ship falls back to vanilla until reloaded. |
 | CartSent, CartReceived, CartRendered | Combined cart and boat snapshots submitted per recipient, valid snapshots received, client marker list updates |
 | CartExpired, CartInvalid, CartSendFailed | Expired nonempty marker sets, invalid positions or snapshots, failed sends per peer |
 | CartFailure | Cart and boat tracking stopped for the session |

@@ -8,7 +8,8 @@ namespace ValheimQoL
     [BepInIncompatibility("shudnal.ExtraSlots")]
     public sealed class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.4.8";
+        internal const string Version = "0.4.9";
+        internal static bool BoatHandling;
         internal static bool RemoveActionSlowdown;
         internal static bool CartHandling;
         private const string Id = "avidianity.ValheimQoL";
@@ -41,6 +42,8 @@ namespace ValheimQoL
         private void Awake()
         {
             Log = Logger;
+            BoatHandling = Config.Bind("Boats", "ImprovedHandling", true,
+                "Stabilize and recover capsized vanilla boats. Match on all peers.").Value;
             RemoveActionSlowdown = Config.Bind("Movement", "RemoveActionSlowdown", true,
                 "Keep your movement speed during interactions, eating and equipment changes.").Value;
             CartHandling = Config.Bind("Carts", "ImprovedHandling", true,
@@ -80,7 +83,7 @@ namespace ValheimQoL
             }
             Diagnostics.Event(DiagEvent.Startup, Diagnostics.Features);
             Log.LogInfo("Ready " + Version + " removeActionSlowdown=" + RemoveActionSlowdown +
-                " carts=" + CartHandling + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
+                " boats=" + BoatHandling + " carts=" + CartHandling + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
                 " verticalMelee=" + VerticalMelee + " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
                 " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap + " chestBuilding=" + ChestBuilding + " chestCrafting=" + ChestCrafting);
         }

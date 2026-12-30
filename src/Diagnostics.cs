@@ -67,7 +67,8 @@ namespace ValheimQoL
                 (Plugin.SharedMap ? 4 : 0) | (Plugin.ChestBuilding ? 8 : 0) |
                 (Plugin.FirstPersonEnabled ? 16 : 0) | (Plugin.BuildToggleAllowed ? 32 : 0) |
                 (Plugin.ChestCrafting ? 64 : 0) | (Plugin.VerticalMelee ? 128 : 0) |
-                (Plugin.DepositKey != UnityEngine.KeyCode.None ? 256 : 0) | (Plugin.CartHandling ? 512 : 0);
+                (Plugin.DepositKey != UnityEngine.KeyCode.None ? 256 : 0) | (Plugin.CartHandling ? 512 : 0) |
+                (Plugin.BoatHandling ? 1024 : 0);
         }
 
         internal static bool Allows(DiagEvent code)

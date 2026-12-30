@@ -47,10 +47,14 @@ class ZNetScene : Component {
     public GameObject GetPrefab(string key){GameObject obj;return prefabs.TryGetValue(key,out obj)?obj:null;}
 }
 struct ZDOID { public int id; }
-class ZDOVars { public static int s_inUse=1,s_cheatedQueued=2,s_fuel=3; }
+class ZDOVars { public static int s_inUse=1,s_cheatedQueued=2,s_fuel=3,s_forward=4,s_rudder=5; }
 class ZDO {
     public long owner=1;
     public float fuel;
+    public void SetPosition(Vector3 p){position=p;}
+    public void SetRotation(Quaternion r){}
+    public void Set(int key,int x){}
+    public void Set(int key,float x){}
     public float GetFloat(int key,float d){return fuel;}
     public int inUse;
     public bool cheated;
@@ -144,7 +148,7 @@ class Smelter:Component {
     public int m_maxOre=10,m_maxFuel=20;
     public Switch m_addWoodSwitch,m_addOreSwitch;
     public ItemDrop m_fuelItem;
-    public class Effect { public int played; public void Create(Vector3 pos,int rotation){played++;} }
+    public class Effect { public int played; public void Create(Vector3 pos,Quaternion rotation){played++;} }
     public Effect m_fuelAddedEffects=new Effect(),m_oreAddedEffects=new Effect();
     public class Conversion {public ItemDrop m_from;}
     public List<Conversion> m_conversion=new List<Conversion>();

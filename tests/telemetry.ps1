@@ -13,7 +13,7 @@ try {
         'DepositCancelled','DepositTiming','ChestStored','FuelLoaded','InputLoaded','CartScanTiming',
         'CartPopulation','BoatPopulation','CartSent','CartReceived','CartRendered','CartExpired','CartInvalid',
         'CartSendFailed','CartFailure','MeleeTiming','MeleeRaised','MeleeLowered','MeleeFallback',
-        'ChestRefuel','RefuelRejected')
+        'ChestRefuel','RefuelRejected','BoatStabilized','BoatCapsized','BoatObstructed','BoatRecovered','BoatPhysicsFailure')
     $packet=[ZPackage]::new()
     $packet.Write([int]$names.Count)
     foreach ($name in $names) {
@@ -35,7 +35,7 @@ try {
     $summary=Get-Content "$dir\summary.json" -Raw | ConvertFrom-Json
     Assert-Probe (!(Test-Path "$dir\player-04.jsonl")) 'Off still recorded data'
     Assert-Probe (($rows.event -join ',') -eq ($names -join ',')) 'Lost or misrouted event'
-    Assert-Probe (($warnings.event -join ',') -eq 'DepositFailure,DepositTimeout,CartExpired,CartInvalid,CartSendFailed,CartFailure') 'Wrong severity'
+    Assert-Probe (($warnings.event -join ',') -eq 'DepositFailure,DepositTimeout,CartExpired,CartInvalid,CartSendFailed,CartFailure,BoatPhysicsFailure') 'Wrong severity'
     Assert-Probe ($summary.records -eq ($rows.Count+$warnings.Count) -and !$summary.dropped) 'Writer loss'
     foreach ($row in $rows) {
         $name=$row.event

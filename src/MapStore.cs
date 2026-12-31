@@ -26,6 +26,10 @@ namespace ValheimQoL
         private readonly string path;
         private readonly int pixels;
         private readonly Dictionary<string, SharedPin> records = new Dictionary<string, SharedPin>();
+        private readonly byte[] guidBuffer = new byte[16];
+        private readonly byte[] labelBuffer = new byte[255];
+        private MemoryStream saveBuffer;
+        private BinaryWriter saveWriter;
         private int live;
         private bool recovered;
         internal readonly byte[] Area;
@@ -262,42 +266,78 @@ namespace ValheimQoL
             }
         }
 
+        private static int HexNibble(char c)
+        {
+            return c <= '9' ? c - '0' : c - 'a' + 10;
+        }
+
+        private static byte HexByte(string hex, int index)
+        {
+            return (byte)((HexNibble(hex[index]) << 4) | HexNibble(hex[index + 1]));
+        }
+
+        private static void WriteGuidBytes(string id, byte[] target)
+        {
+            target[3] = HexByte(id, 0);
+            target[2] = HexByte(id, 2);
+            target[1] = HexByte(id, 4);
+            target[0] = HexByte(id, 6);
+            target[5] = HexByte(id, 8);
+            target[4] = HexByte(id, 10);
+            target[7] = HexByte(id, 12);
+            target[6] = HexByte(id, 14);
+            for (int i = 8; i < 16; i++) target[i] = HexByte(id, i * 2);
+        }
+
         internal void Save()
         {
             if (!Dirty) return;
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             string temp = path + ".tmp";
-            using (var buffer = new MemoryStream(Area.Length + 44 + records.Count * 48))
-            using (var writer = new BinaryWriter(buffer, Utf8))
+            int capacity = Area.Length + 44 + records.Count * 48;
+            if (saveWriter == null)
+            {
+                var buffer = new MemoryStream(Math.Max(capacity, Area.Length + 65536));
+                var writer = new BinaryWriter(buffer, Utf8);
+                saveBuffer = buffer;
+                saveWriter = writer;
+            }
+            else
+            {
+                saveBuffer.SetLength(0);
+                if (saveBuffer.Capacity < capacity)
+                    saveBuffer.Capacity = Math.Max(capacity, saveBuffer.Capacity + 65536);
+            }
             using (var sha = SHA256.Create())
             {
-                buffer.Position = 32;
-                writer.Write(Magic);
-                writer.Write(pixels);
-                writer.Write(records.Count);
-                writer.Write(Area);
+                saveBuffer.Position = 32;
+                saveWriter.Write(Magic);
+                saveWriter.Write(pixels);
+                saveWriter.Write(records.Count);
+                saveWriter.Write(Area);
                 foreach (var pin in records.Values)
                 {
-                    writer.Write(new Guid(pin.Id).ToByteArray());
-                    writer.Write(pin.Revision);
-                    writer.Write(pin.Type);
-                    writer.Write(pin.Position.x);
-                    writer.Write(pin.Position.y);
-                    writer.Write(pin.Position.z);
-                    writer.Write(pin.Checked);
-                    writer.Write(pin.Deleted);
-                    byte[] label = Utf8.GetBytes(pin.Name);
-                    writer.Write((byte)label.Length);
-                    writer.Write(label);
+                    WriteGuidBytes(pin.Id, guidBuffer);
+                    saveWriter.Write(guidBuffer, 0, 16);
+                    saveWriter.Write(pin.Revision);
+                    saveWriter.Write(pin.Type);
+                    saveWriter.Write(pin.Position.x);
+                    saveWriter.Write(pin.Position.y);
+                    saveWriter.Write(pin.Position.z);
+                    saveWriter.Write(pin.Checked);
+                    saveWriter.Write(pin.Deleted);
+                    int labelLen = Utf8.GetBytes(pin.Name, 0, pin.Name.Length, labelBuffer, 0);
+                    saveWriter.Write((byte)labelLen);
+                    saveWriter.Write(labelBuffer, 0, labelLen);
                 }
-                writer.Flush();
-                byte[] checksum = sha.ComputeHash(buffer.GetBuffer(), 32, (int)buffer.Length - 32);
-                buffer.Position = 0;
-                writer.Write(checksum);
-                writer.Flush();
+                saveWriter.Flush();
+                byte[] checksum = sha.ComputeHash(saveBuffer.GetBuffer(), 32, (int)saveBuffer.Length - 32);
+                saveBuffer.Position = 0;
+                saveWriter.Write(checksum);
+                saveWriter.Flush();
                 using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
-                    file.Write(buffer.GetBuffer(), 0, (int)buffer.Length);
+                    file.Write(saveBuffer.GetBuffer(), 0, (int)saveBuffer.Length);
                     file.Flush(true);
                 }
             }

@@ -113,7 +113,7 @@ namespace ValheimQoL
         {
             Performance.LateUpdate();
             Diagnostics.Tick(Time.unscaledTimeAsDouble);
-            CartMap.Tick(Time.unscaledTime);
+            CartMap.Tick(Time.unscaledTimeAsDouble);
             if (SharedMap)
             {
                 long start = Diagnostics.StartTimer();

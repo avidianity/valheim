@@ -96,6 +96,8 @@ namespace ValheimQoL
             return false;
         }
 
+        internal bool UsesChests { get { return draws.Count > 0; } }
+
         internal bool Uses(Inventory inventory)
         {
             foreach (var draw in draws)

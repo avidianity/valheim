@@ -449,3 +449,67 @@ foreach($n in 1000,4096) {
 Assert-Map ($already.Invoke($null,@($shown))) 'missing exact duplicate'
 $shown.m_pos=[UnityEngine.Vector3]::new($a.Position.x,($a.Position.y+1),$a.Position.z)
 Assert-Map (!$already.Invoke($null,@($shown))) 'merged markers with different heights'
+
+# Verify reusable save buffer, binary GUID layout, UTF-8 labels, and reload round-trip.
+$rtDir=Join-Path $env:TEMP ('qol-map-rt-'+[guid]::NewGuid().ToString('N'))
+$rtFile=Join-Path $rtDir 'roundtrip.map'
+try {
+    $rtStore=$ctor.Invoke(@($rtFile.ToString(),64))
+    $pinsProp=$storeType.GetProperty('Pins',$instance)
+    $specs=@(
+        @{ Id='0123456789abcdef0123456789abcdef'; Name='Base'; Type=0; X=10.5; Y=2.25; Z=-4.5; Checked=$false },
+        @{ Id='fedcba9876543210a1b2c3d4e5f60718'; Name="Outpost $([char]0x00C6)$([char]0x00D8)$([char]0x00C5)"; Type=2; X=-100.0; Y=15.0; Z=320.75; Checked=$true },
+        @{ Id='00112233445566778899aabbccddeeff'; Name='Mine #3'; Type=6; X=0.0; Y=-12.5; Z=512.0; Checked=$false }
+    )
+    $p0=[Activator]::CreateInstance($pinType,$true)
+    $p0.Id=$specs[0].Id; $p0.Name=$specs[0].Name; $p0.Type=$specs[0].Type
+    $p0.Position=[UnityEngine.Vector3]::new($specs[0].X,$specs[0].Y,$specs[0].Z); $p0.Checked=$specs[0].Checked
+    $r0=$edit.Invoke($rtStore,@($p0))
+    $save.Invoke($rtStore,$null)
+    $firstBuf=$storeType.GetField('saveBuffer',$instance).GetValue($rtStore)
+    Assert-Map ($null -ne $firstBuf) 'save buffer not allocated'
+    foreach ($s in $specs[1..2]) {
+        $p=[Activator]::CreateInstance($pinType,$true)
+        $p.Id=$s.Id; $p.Name=$s.Name; $p.Type=$s.Type
+        $p.Position=[UnityEngine.Vector3]::new($s.X,$s.Y,$s.Z); $p.Checked=$s.Checked
+        $null=$edit.Invoke($rtStore,@($p))
+    }
+    $save.Invoke($rtStore,$null)
+    Assert-Map ([object]::ReferenceEquals($firstBuf,$storeType.GetField('saveBuffer',$instance).GetValue($rtStore))) 'save buffer not reused across growth'
+    $r0.Checked=$true
+    $specs[0].Checked=$true
+    $null=$edit.Invoke($rtStore,@($r0))
+    $save.Invoke($rtStore,$null)
+    Assert-Map ([object]::ReferenceEquals($firstBuf,$storeType.GetField('saveBuffer',$instance).GetValue($rtStore))) 'save buffer not reused on steady save'
+
+    $expectedById=@{}
+    foreach ($s in $specs) { $expectedById[$s.Id]=[guid]::new($s.Id).ToByteArray() }
+    $bytes=[IO.File]::ReadAllBytes($rtFile)
+    $offset=44 + 8
+    $seenGuids=@{}
+    for ($i=0; $i -lt $specs.Count; $i++) {
+        $rawGuid=[byte[]]::new(16)
+        [Array]::Copy($bytes,$offset,$rawGuid,0,16)
+        $parsedId=[guid]::new($rawGuid).ToString('N')
+        Assert-Map ($expectedById.ContainsKey($parsedId)) "unexpected GUID bytes parsed as $parsedId"
+        Assert-Map ([Convert]::ToBase64String($rawGuid) -ceq [Convert]::ToBase64String($expectedById[$parsedId])) "GUID bytes mismatch for $parsedId"
+        $seenGuids[$parsedId]=$true
+        $labelLen=$bytes[$offset + 38]
+        $offset += 39 + $labelLen
+    }
+    Assert-Map ($offset -eq $bytes.Length -and $seenGuids.Count -eq $specs.Count) 'unexpected binary record layout'
+
+    $reloaded=$ctor.Invoke(@($rtFile.ToString(),64))
+    $loadedPins=@{}
+    foreach ($lp in $pinsProp.GetValue($reloaded,$null)) { $loadedPins[$lp.Id]=$lp }
+    Assert-Map ($loadedPins.Count -eq $specs.Count) 'reloaded pin count mismatch'
+    foreach ($s in $specs) {
+        $lp=$loadedPins[$s.Id]
+        Assert-Map ($null -ne $lp) "missing reloaded pin $($s.Id)"
+        Assert-Map ($lp.Name -ceq $s.Name -and $lp.Type -eq $s.Type -and $lp.Checked -eq $s.Checked) "reloaded pin fields mismatch for $($s.Id)"
+        Assert-Map ($lp.Position.x -eq $s.X -and $lp.Position.y -eq $s.Y -and $lp.Position.z -eq $s.Z) "reloaded pin position mismatch for $($s.Id)"
+    }
+    'Passed MapStore reusable save buffer, binary GUID layout and multi-pin round-trip checks.'
+} finally {
+    if (Test-Path $rtDir) { [IO.Directory]::Delete($rtDir,$true) }
+}

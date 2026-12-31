@@ -252,6 +252,13 @@ class ZDO {
     public Vector3 GetPosition() { return pos; }
     public bool IsValid() { return true; }
 }
+class ZNetView : UnityEngine.Object {
+    public ZDO zdo;
+    public bool IsValid() { return zdo != null && zdo.IsValid(); }
+    public ZDO GetZDO() { return zdo; }
+}
+class Vagon : UnityEngine.Object {}
+class Ship : UnityEngine.Object {}
 class ZDOMan {
     public static ZDOMan instance=new ZDOMan();
     public bool loading;

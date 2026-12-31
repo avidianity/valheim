@@ -110,6 +110,7 @@ namespace ValheimQoL
     internal static class CraftFromChests
     {
         private static readonly CraftStock stock = new CraftStock();
+        private static readonly List<Inventory> sources = new List<Inventory>();
         private static CraftingStation cached;
         private static float expires;
         private static bool paymentView;
@@ -154,6 +155,7 @@ namespace ValheimQoL
         {
             ResetWait();
             cached = null;
+            sources.Clear();
             Invalidate();
         }
 
@@ -351,16 +353,21 @@ namespace ValheimQoL
         {
             if (plan == null) return false;
             var bag = player.GetInventory();
-            var sources = new List<Inventory>();
-            if (plan.Plan(bag, sources)) return true;
-            foreach (var chest in chests) sources.Add(chest.GetInventory());
-            if (!plan.Plan(bag, sources)) return false;
-            if (!BuildFromChests.PrepareSources(chests, player, plan, sources, station))
+            sources.Clear();
+            bool planned;
+            try
+            {
+                foreach (var chest in chests) sources.Add(chest.GetInventory());
+                planned = plan.Plan(bag, sources);
+            }
+            finally { sources.Clear(); }
+            if (!planned) return false;
+            if (!plan.UsesChests) return true;
+            if (!BuildFromChests.PrepareSources(chests, player, plan, station))
             {
                 waiting = true;
                 return false;
             }
-            if (!plan.Plan(bag, sources)) return false;
             active = plan;
             return true;
         }

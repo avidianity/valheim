@@ -390,12 +390,44 @@ namespace ValheimQoL
             objects[2].position.x=20;
             CartMap.Tick(105);Call(t,"Render",args);
             Check(map.pins.Count==5 && map.pins[2].m_pos.x==20,"Karve moved");
-            objects.Clear();CartMap.Tick(106);Call(t,"Render",args);
+            // Newly spawned vehicles appear within 1 second via Awake hook without waiting for the 30s rescan.
+            var awakeCart=new ZDO{prefab="Cart",m_uid=new ZDOID{id=50},position=new Vector3(50,0,2)};
+            var awakeBoat=new ZDO{prefab="Karve",m_uid=new ZDOID{id=51},position=new Vector3(51,0,2)};
+            var rock=new ZDO{prefab="Rock",m_uid=new ZDOID{id=52},position=new Vector3(52,0,2)};
+            objects.Add(awakeCart);objects.Add(awakeBoat);objects.Add(rock);
+            var cartView=new ZNetView{data=awakeCart};
+            var boatView=new ZNetView{data=awakeBoat};
+            ZNet.instance.host=false;
+            Call(t,"TrackVehicle",cartView);
+            ZNet.instance.host=true;
+            Call(t,"TrackVehicle",new object[]{null});
+            Call(t,"TrackVehicle",new ZNetView{data=null});
+            Call(t,"TrackVehicle",new ZNetView{data=rock});
+            CartMap.Tick(106);Call(t,"Render",args);
+            Check(map.pins.Count==5,"Awake guards blocked non-server, invalid, and non-vehicle registrations");
+            Call(t,"TrackVehicle",cartView);
+            Call(t,"TrackVehicle",boatView);
+            CartMap.Tick(107);Call(t,"Render",args);
+            Check(map.pins.Count==7,"Awake immediately registered cart and boat within 1s");
+            // Periodic full rescan waits 30 seconds after the last completed cycle (104 -> 134).
+            var unhooked=new ZDO{prefab="Cart",m_uid=new ZDOID{id=53},position=new Vector3(53,0,2)};
+            objects.Add(unhooked);
+            CartMap.Tick(118.0);Call(t,"Render",args);
+            Check(map.pins.Count==7,"Rescan did not run before 15s cooldown");
+            CartMap.Tick(119.0);Call(t,"Render",args);
+            Check(map.pins.Count==8,"Rescan ran after 15s cooldown");
+            // Limit guard on Awake registration (512 per vehicle group).
+            for(int id=100;id<620;id++)
+                Call(t,"TrackVehicle",new ZNetView{data=new ZDO{prefab="Raft",m_uid=new ZDOID{id=id}}});
+            var vehicles=(Array)t.GetField("vehicles",BindingFlags.NonPublic|BindingFlags.Static).GetValue(null);
+            var raftIds=(HashSet<ZDOID>)vehicles.GetValue(1).GetType().GetField("Ids",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(vehicles.GetValue(1));
+            Check(raftIds.Count==512,"Awake registration respected per-group Limit");
+            objects.Clear();CartMap.Tick(135);Call(t,"Render",args);
             Check(map.pins.Count==0,"destroyed boats removed");
-            CartMap.Receive(new ZPackage(snapshot),107);Call(t,"Render",args);
+            CartMap.Receive(new ZPackage(snapshot),136);Call(t,"Render",args);
             Check(map.pins.Count==5 && map.pins[2].m_icon==boat && map.pins[2].m_pos.x==3,"mixed snapshot roundtrip");
             var same=map.pins.Select(p=>p.m_pos).ToList();
-            CartMap.Receive(new ZPackage(CartMap.Encode(same,0).GetArray()),108);Call(t,"Render",args);
+            CartMap.Receive(new ZPackage(CartMap.Encode(same,0).GetArray()),137);Call(t,"Render",args);
             Check(map.pins.Count==5 && map.pins.All(p=>p.m_icon==boat),"same position changed type");
             CartMap.ClearPositions();Call(t,"Render",args);
             Check(map.pins.Count==0,"boat disconnect cleanup");

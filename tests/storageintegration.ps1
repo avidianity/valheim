@@ -100,6 +100,7 @@ namespace ValheimQoL {
         }
     }
     class Inventory {
+        public Action m_onChanged;
         readonly List<ItemDrop.ItemData> items=new List<ItemDrop.ItemData>();
         public ItemDrop.ItemData Put(string name,int n){
             var data=new ItemDrop(name,n).m_itemData;items.Add(data);return data;
@@ -115,8 +116,9 @@ namespace ValheimQoL {
         }
         public void RemoveItem(string name,int n,int quality,bool world){
             foreach(var i in Matches(name,quality,world)){
-                int used=Math.Min(n,i.m_stack);i.m_stack-=used;n-=used;if(n==0)return;
+                int used=Math.Min(n,i.m_stack);i.m_stack-=used;n-=used;if(n==0)break;
             }
+            if(m_onChanged!=null)m_onChanged();
         }
         public ItemDrop.ItemData GetItem(string name,int quality,bool prefab){
             foreach(var i in Matches(name,quality,true))return i;return null;
@@ -358,6 +360,21 @@ namespace ValheimQoL {
             piece.m_resources=new[]{new Piece.Requirement("Wood",int.MaxValue),new Piece.Requirement("Wood",1)};
             try {Call(build,"AuthorizeBuild",p,piece);throw new Exception("overflow accepted");}
             catch(TargetInvocationException e){Check(e.InnerException is OverflowException,"wrong planning exception");}
+            // Multi-material debit from the same chest invokes m_onChanged only once, even when interleaved with another chest.
+            int saves=0,otherSaves=0;
+            var otherBag=new Inventory();
+            chest.bag.m_onChanged=()=>saves++;
+            otherBag.m_onChanged=()=>otherSaves++;
+            chest.bag.Put("Wood",2);otherBag.Put("Flint",1);chest.bag.Put("Stone",3);
+            BuildFromChests.Debit(new List<BuildPayment.Draw>{
+                new BuildPayment.Draw{Source=chest.bag,Name="Wood",Amount=2,Quality=-1},
+                new BuildPayment.Draw{Source=otherBag,Name="Flint",Amount=1,Quality=-1},
+                new BuildPayment.Draw{Source=chest.bag,Name="Stone",Amount=3,Quality=-1}
+            });
+            Check(saves==1&&otherSaves==1&&chest.bag.m_onChanged!=null&&
+                chest.bag.CountItems("Wood")==0&&otherBag.CountItems("Flint")==0&&chest.bag.CountItems("Stone")==0,
+                "multi-material debit did not coalesce container saves");
+            chest.bag.m_onChanged=null;
             // A concurrent removal after planning must surface a mismatch.
             BuildFromChests.Debit(new List<BuildPayment.Draw>{
                 new BuildPayment.Draw{Source=chest.bag,Name="Wood",Amount=1,Quality=-1}

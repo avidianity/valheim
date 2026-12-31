@@ -11,6 +11,7 @@ namespace ValheimQoL
     {
         private static PieceTable hammer, cultivator;
         private static readonly Dictionary<string, int> available = new Dictionary<string, int>();
+        private static readonly List<Inventory> sources = new List<Inventory>();
         private static float nextCount;
         private static bool cachedPlanting;
         private struct CheckState
@@ -27,6 +28,7 @@ namespace ValheimQoL
         {
             hammer = cultivator = null;
             available.Clear();
+            sources.Clear();
             nextCount = 0;
             cachedPlanting = false;
         }
@@ -226,18 +228,23 @@ namespace ValheimQoL
                 if (resource.m_resItem && !resource.m_upgraderResource)
                     payment.Require(resource.m_resItem.m_itemData.m_shared.m_name, resource.GetAmount(0));
 
-            var sources = new List<Inventory>();
+            sources.Clear();
             var bag = player.GetInventory();
             if (payment.Plan(bag, sources)) return true;
             var chests = BuildChests.Nearby(player, true, null, planting);
-            foreach (var chest in chests) sources.Add(chest.GetInventory());
-            if (!payment.Plan(bag, sources))
+            bool planned;
+            try
+            {
+                foreach (var chest in chests) sources.Add(chest.GetInventory());
+                planned = payment.Plan(bag, sources);
+            }
+            finally { sources.Clear(); }
+            if (!planned)
                 return BuildChests.SkippedStale
                     ? Reject(player, WaitMessage(planting), DiagEvent.ChestWaiting)
                     : Reject(player, "$msg_missingrequirement", DiagEvent.BuildMissing);
-            if (!PrepareSources(chests, player, payment, sources, null, planting))
+            if (!PrepareSources(chests, player, payment, null, planting))
                 return Reject(player, WaitMessage(planting), DiagEvent.ChestWaiting);
-            if (!payment.Plan(bag, sources)) return Reject(player, "$msg_missingrequirement", DiagEvent.BuildMissing);
             payment.Requirements = piece.m_resources;
             plan = payment;
             return true;
@@ -248,17 +255,15 @@ namespace ValheimQoL
             return planting ? "Waiting for chest access. Try planting again." : "Waiting for chest access. Try building again.";
         }
 
-        internal static bool PrepareSources(List<Container> chests, Player player, BuildPayment payment, List<Inventory> sources,
+        internal static bool PrepareSources(List<Container> chests, Player player, BuildPayment payment,
             CraftingStation station = null, bool planting = false)
         {
             bool ready = true;
             BuildChests.RegisterIntent(chests, payment);
-            sources.Clear();
             foreach (Container chest in chests)
             {
                 if (!payment.Uses(chest.GetInventory())) continue;
-                if (BuildChests.PrepareChest(chest, player, station, planting)) sources.Add(chest.GetInventory());
-                else ready = false;
+                if (!BuildChests.PrepareChest(chest, player, station, planting)) ready = false;
             }
             return ready;
         }
@@ -287,17 +292,55 @@ namespace ValheimQoL
 
         internal static void Debit(List<BuildPayment.Draw> charges)
         {
-            foreach (var draw in charges)
+            HashSet<Inventory> deferred = null;
+            try
             {
-                int before = Measure(draw);
-                draw.Source.RemoveItem(draw.Name, draw.Amount, draw.Quality, true);
-                Diagnostics.Count(DiagEvent.ChestDebit);
-                if (before < 0) continue;
-                int after = Measure(draw);
-                if (after >= 0 && before - after != draw.Amount)
-                    Diagnostics.Event(DiagEvent.ChestMismatch, draw.Amount, before - after);
+                for (int i = 0; i < charges.Count; i++)
+                {
+                    var draw = charges[i];
+                    bool defer = HasLaterDraw(charges, i);
+                    if (defer) (deferred ?? (deferred = new HashSet<Inventory>())).Add(draw.Source);
+                    int before = Measure(draw);
+                    Remove(draw, defer);
+                    if (!defer && deferred != null) deferred.Remove(draw.Source);
+                    Diagnostics.Count(DiagEvent.ChestDebit);
+                    if (before < 0) continue;
+                    int after = Measure(draw);
+                    if (after >= 0 && before - after != draw.Amount)
+                        Diagnostics.Event(DiagEvent.ChestMismatch, draw.Amount, before - after);
+                }
             }
-            BuildChests.InvalidateMenus();
+            finally
+            {
+                if (deferred != null)
+                    foreach (var source in deferred)
+                        try { if (source.m_onChanged != null) source.m_onChanged(); }
+                        catch (Exception) { }
+                BuildChests.InvalidateMenus();
+            }
+        }
+
+        private static bool HasLaterDraw(List<BuildPayment.Draw> charges, int index)
+        {
+            var source = charges[index].Source;
+            for (int i = index + 1; i < charges.Count; i++)
+                if (charges[i].Source == source) return true;
+            return false;
+        }
+
+        // Defer Inventory.m_onChanged (Container.Save + ZDO serialization) until
+        // the final draw from each chest in a multi-material debit.
+        private static void Remove(BuildPayment.Draw draw, bool deferChanged)
+        {
+            if (!deferChanged)
+            {
+                draw.Source.RemoveItem(draw.Name, draw.Amount, draw.Quality, true);
+                return;
+            }
+            var onChanged = draw.Source.m_onChanged;
+            draw.Source.m_onChanged = null;
+            try { draw.Source.RemoveItem(draw.Name, draw.Amount, draw.Quality, true); }
+            finally { draw.Source.m_onChanged = onChanged; }
         }
 
         // RemoveItem returns void. Mirror its stack filter without invoking

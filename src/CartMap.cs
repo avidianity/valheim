@@ -32,12 +32,12 @@ namespace ValheimQoL
         private static readonly List<Vector3> pending = new List<Vector3>();
         private static readonly List<Pin> markers = new List<Pin>();
         private static int cursor, group, cartCount;
-        private static float nextScan, nextSend, heartbeat, expires;
+        private static double nextScan, nextSend, heartbeat, expires;
         private static bool refresh, failed;
         private static Sprite icon, boatIcon;
         private static Minimap owner;
 
-        internal static void Tick(float now)
+        internal static void Tick(double now)
         {
             var net = ZNet.instance;
             if (failed || !net) return;
@@ -52,7 +52,7 @@ namespace ValheimQoL
             {
                 if (now >= nextScan) Discover(now);
                 if (now < nextSend) return;
-                nextSend = now + 1f;
+                nextSend = now + 1.0;
                 Publish(now);
             }
             catch (Exception e) { Disable(e); }
@@ -60,7 +60,22 @@ namespace ValheimQoL
 
         internal static void SubscriberJoined() { heartbeat = 0; }
 
-        private static void Publish(float now)
+        [HarmonyPostfix, HarmonyPatch(typeof(Vagon), "Awake"), HarmonyPatch(typeof(Ship), "Awake")]
+        private static void TrackVehicle(ZNetView ___m_nview)
+        {
+            if (failed || !ZNet.instance || !ZNet.instance.IsServer() || !___m_nview || !___m_nview.IsValid()) return;
+            var zdo = ___m_nview.GetZDO();
+            int prefab = zdo.GetPrefab();
+            for (int i = 0; i < vehicles.Length; ++i)
+            {
+                if (vehicles[i].Prefab != prefab) continue;
+                if (vehicles[i].Ids.Count < Limit) vehicles[i].Ids.Add(zdo.m_uid);
+                if (i == group && cursor > 0) scan.Add(zdo);
+                return;
+            }
+        }
+
+        private static void Publish(double now)
         {
             pending.Clear();
             Append(vehicles[0], Limit);
@@ -69,7 +84,7 @@ namespace ValheimQoL
             bool changed = Commit(carts);
             if (!MapSync.HasSubscribers || (!changed && now < heartbeat)) return;
             MapSync.SendCarts(Encode(positions, cartCount));
-            heartbeat = now + 10f;
+            heartbeat = now + 10.0;
         }
 
         private static void Append(Vehicle vehicle, int end)
@@ -106,14 +121,14 @@ namespace ValheimQoL
             return true;
         }
 
-        private static void Discover(float now)
+        private static void Discover(double now)
         {
             long start = Diagnostics.StartTimer();
             try { Scan(now); }
             finally { Diagnostics.Elapsed(DiagEvent.CartScanTiming, start); }
         }
 
-        private static void Scan(float now)
+        private static void Scan(double now)
         {
             // Keep one native scan slice per frame and retain other groups during discovery.
             var vehicle = vehicles[group];
@@ -127,7 +142,7 @@ namespace ValheimQoL
             scan.Clear();
             cursor = 0;
             group = (group + 1) % vehicles.Length;
-            if (group == 0) nextScan = now + 5f;
+            if (group == 0) nextScan = now + 15.0;
         }
 
         internal static ZPackage Encode(List<Vector3> points, int carts)
@@ -139,7 +154,7 @@ namespace ValheimQoL
             return packet;
         }
 
-        internal static void Receive(ZPackage packet, float now)
+        internal static void Receive(ZPackage packet, double now)
         {
             if (packet.Size() < 8) throw new InvalidDataException("Missing vehicle counts");
             int carts = packet.ReadInt();
@@ -151,10 +166,10 @@ namespace ValheimQoL
                 if (!Collect(packet.ReadVector3())) throw new InvalidDataException("Invalid vehicle position");
             Commit(carts);
             Diagnostics.Count(DiagEvent.CartReceived);
-            expires = now + 30f;
+            expires = now + 30.0;
         }
 
-        private static void Expire(float now)
+        private static void Expire(double now)
         {
             if (expires <= 0 || now < expires) return;
             if (positions.Count > 0) Diagnostics.Count(DiagEvent.CartExpired);

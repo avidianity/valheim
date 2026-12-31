@@ -240,7 +240,7 @@ namespace ValheimQoL
             if (!Ready || sender != upstream || !local) return;
             try
             {
-                CartMap.Receive(data, Time.unscaledTime);
+                CartMap.Receive(data, Time.unscaledTimeAsDouble);
                 Diagnostics.Count(DiagEvent.MapBytesReceived, data.Size());
             }
             catch (Exception e) { Diagnostics.Count(DiagEvent.CartInvalid); Warn(e); }

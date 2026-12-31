@@ -16,11 +16,12 @@ namespace ValheimQoL
         private struct CheckState
         {
             internal bool Entered;
+            internal bool Previewing;
             internal Inventory Bag;
             internal bool Planting;
         }
         [ThreadStatic] private static CheckState checking;
-        internal static bool Checking { get { return checking.Bag != null; } }
+        internal static bool Checking { get { return checking.Bag != null || checking.Previewing; } }
 
         internal static void ClearWorld()
         {
@@ -83,8 +84,8 @@ namespace ValheimQoL
             Player player = Player.m_localPlayer;
             bool planting;
             checking = ActiveTool(player, out planting)
-                ? new CheckState { Bag = player.GetInventory(), Planting = planting }
-                : default(CheckState);
+                ? new CheckState { Previewing = true, Bag = player.GetInventory(), Planting = planting }
+                : new CheckState { Previewing = true };
         }
 
         [HarmonyFinalizer, HarmonyPatch(typeof(Hud), "SetupPieceInfo")]

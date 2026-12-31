@@ -486,6 +486,11 @@ namespace ValheimQoL {
             p.station=bench;
             Check(Count()==10,"split resources");
             var tip=new UITooltip();var row=new Transform{component=tip};
+            object[] preview={null};
+            Call(build,"Preview",preview);
+            Check((int)Call(craft,"DisplayCount",p.bag,"Bronze",1,true,row)==4&&tip.m_text=="Bronze",
+                "build HUD preview bypassed crafting double-count");
+            Call(build,"EndPreview",preview[0]);
             Check((int)Call(craft,"DisplayCount",p.bag,"Bronze",1,true,row)==10&&
                 tip.m_text.Contains("Carried 4 + nearby chests 6 = 10"),"tooltip");
             bronze.m_stack=5;Call(access,"ContentsChanged",chest.view);

@@ -253,29 +253,36 @@ namespace ValheimQoL
             DateTime date;
             if (!DateTime.TryParseExact(dir.Name, "yyyy-MM-dd", Invariant, DateTimeStyles.None, out date)
                 || (dir.Attributes & FileAttributes.ReparsePoint) != 0) return;
-            FileInfo[] entries;
-            try { entries = dir.GetFiles(); }
-            catch (IOException) { return; }
-            catch (UnauthorizedAccessException) { return; }
+            var entries = TryGetFiles(dir);
+            if (entries == null) return;
+            bool expired = (day - date).Days >= days;
             foreach (var file in entries.Where(IsLogFile))
             {
-                if ((day - date).Days >= days)
-                {
-                    try { file.Delete(); }
-                    catch (IOException) { used += file.Length; }
-                    catch (UnauthorizedAccessException) { used += file.Length; }
-                }
+                if (expired) TryDeleteExpired(file);
                 else { files.Add(file); used += file.Length; }
             }
-            if (date < day)
-            {
-                try
-                {
-                    if (!dir.EnumerateFileSystemInfos().Any()) dir.Delete();
-                }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
+            if (date < day) TryDeleteEmptyDir(dir);
+        }
+
+        private static FileInfo[] TryGetFiles(DirectoryInfo dir)
+        {
+            try { return dir.GetFiles(); }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+        }
+
+        private void TryDeleteExpired(FileInfo file)
+        {
+            try { file.Delete(); }
+            catch (IOException) { used += file.Length; }
+            catch (UnauthorizedAccessException) { used += file.Length; }
+        }
+
+        private static void TryDeleteEmptyDir(DirectoryInfo dir)
+        {
+            try { if (!dir.EnumerateFileSystemInfos().Any()) dir.Delete(); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
 
         private static bool IsLogFile(FileInfo file)

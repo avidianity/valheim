@@ -37,7 +37,7 @@ foreach ($data in @([byte[]]($payload + 0),[byte[]]::new(513))) {
 $invalid = @{
     Id = @('',$point.Id.ToUpperInvariant(),('0'*32),('x'*32))
     Revision = @(-1)
-    Name = @(' !mine','wood>','<b>',('new'+[char]10+'line'),('z'*65))
+    Name = @(' !mine','wood>','<b>','$trader',('new'+[char]10+'line'),('z'*65))
     Type = @(-1,4,5,7,8,17)
     Position = @([UnityEngine.Vector3]::new([single]::NaN,0,0),[UnityEngine.Vector3]::new(0,-10001,0),
         [UnityEngine.Vector3]::new(12001,0,0),[UnityEngine.Vector3]::new(0,0,-12001))

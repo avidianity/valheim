@@ -152,7 +152,7 @@ namespace ValheimQoL
             catch (Exception)
             {
                 End(false);
-                Diagnostics.Event(DiagEvent.SamplerFailure, 4);
+                Diagnostics.Event(DiagEvent.SamplerFailure, 6);
             }
         }
 

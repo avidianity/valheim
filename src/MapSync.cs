@@ -90,31 +90,37 @@ namespace ValheimQoL
 
         private static void ReportOpened(int pixels)
         {
-            Diagnostics.Event(store.Dirty ? DiagEvent.MapBackup : DiagEvent.MapOpened, pixels);
+            Diagnostics.Event(store.Recovered ? DiagEvent.MapBackup : DiagEvent.MapOpened, pixels);
             Plugin.Log.LogInfo("Opened shared map with " + pixels + " pixels.");
-            if (store.Dirty) Plugin.Log.LogWarning("Recovered shared map from backup.");
+            if (store.Recovered) Plugin.Log.LogWarning("Recovered shared map from backup.");
         }
 
         private static readonly Dictionary<ZNetPeer, int> waiting = new Dictionary<ZNetPeer, int>();
 
+        private static bool CanSubscribe(ZNetPeer peer, out ZRpc rpc)
+        {
+            rpc = peer != null ? peer.m_rpc : null;
+            return rpc != null && rpc.IsConnected() && peer.IsReady() &&
+                FeatureHandshake.Matches(rpc) && !clients.ContainsKey(rpc);
+        }
+
+        private static bool TrySendBegin(ZRpc rpc, int pixels)
+        {
+            try { rpc.Invoke(Begin, pixels); return true; }
+            catch (Exception e) { Warn(e); return false; }
+        }
+
         private static void Subscribe(ZNetPeer peer, int pixels)
         {
-            if (peer == null) return;
-            var rpc = peer.m_rpc;
-            if (rpc == null || !rpc.IsConnected() || !peer.IsReady() || !FeatureHandshake.Matches(rpc) || clients.ContainsKey(rpc)) return;
+            ZRpc rpc;
+            if (!CanSubscribe(peer, out rpc)) return;
             if (receipts.Count != 0)
             {
                 waiting[peer] = pixels;
                 return;
             }
-            if (!Open(pixels))
-            {
-                try { rpc.Invoke(Begin, 0); }
-                catch (Exception e) { Warn(e); }
-                return;
-            }
-            try { rpc.Invoke(Begin, pixels); }
-            catch (Exception e) { Warn(e); return; }
+            if (!Open(pixels)) { TrySendBegin(rpc, 0); return; }
+            if (!TrySendBegin(rpc, pixels)) return;
             clients.Add(rpc, new Subscriber(store));
             Diagnostics.Event(DiagEvent.MapConnected, clients.Count);
             Plugin.Log.LogInfo("Shared map participants connected: " + clients.Count);
@@ -254,13 +260,18 @@ namespace ValheimQoL
             if (!store.Merge(offset, bits)) return;
             if (Ready && sender != null) MapExploration.Apply(local, offset, bits);
             if (clients.Count == 0) return;
-            var packet = MapWire.Area(offset, bits);
+            Broadcast(sender, Area, MapWire.Area(offset, bits), null);
+        }
+
+        private static void Broadcast(ZRpc skip, string method, ZPackage packet, string supersedeId)
+        {
             List<ZRpc> failed = null;
-            foreach (var rpc in clients.Keys)
+            foreach (var pair in clients)
             {
-                if (rpc == sender) continue;
-                try { SendPayload(rpc, Area, packet); }
-                catch (Exception e) { Warn(e); (failed ?? (failed = new List<ZRpc>())).Add(rpc); }
+                if (pair.Key == skip) continue;
+                if (supersedeId != null) pair.Value.Supersede(supersedeId);
+                try { SendPayload(pair.Key, method, packet); }
+                catch (Exception e) { Warn(e); (failed ?? (failed = new List<ZRpc>())).Add(pair.Key); }
             }
             if (failed != null) foreach (var rpc in failed) clients.Remove(rpc);
         }
@@ -372,30 +383,24 @@ namespace ValheimQoL
 
         private static void Publish(Receipt receipt)
         {
-            var sender = receipt.Sender;
             var result = receipt.Result;
             if (!receipt.Applied)
             {
-                // A matching pin could be renamed or deleted later in the same batch.
-                if (result != null && result.Id != receipt.Id && !store.IsCurrent(result)) result = null;
-                if (sender == null) QueuePin(result, receipt.Id);
-                else if (clients.ContainsKey(sender))
-                {
-                    try { sender.Invoke(Resolution, receipt.Id, result == null ? new ZPackage() : MapWire.Pin(result)); }
-                    catch (Exception e) { Warn(e); clients.Remove(sender); }
-                }
+                SendResolution(receipt.Sender, receipt.Id, result);
                 return;
             }
             if (Ready) QueuePin(result);
-            var packet = MapWire.Pin(result);
-            List<ZRpc> failed = null;
-            foreach (var pair in clients)
-            {
-                pair.Value.Supersede(result.Id);
-                try { SendPayload(pair.Key, Pin, packet); }
-                catch (Exception e) { Warn(e); (failed ?? (failed = new List<ZRpc>())).Add(pair.Key); }
-            }
-            if (failed != null) foreach (var rpc in failed) clients.Remove(rpc);
+            Broadcast(null, Pin, MapWire.Pin(result), result.Id);
+        }
+
+        private static void SendResolution(ZRpc sender, string id, SharedPin result)
+        {
+            // A matching pin could be renamed or deleted later in the same batch.
+            if (result != null && result.Id != id && !store.IsCurrent(result)) result = null;
+            if (sender == null) { QueuePin(result, id); return; }
+            if (!clients.ContainsKey(sender)) return;
+            try { sender.Invoke(Resolution, id, result == null ? new ZPackage() : MapWire.Pin(result)); }
+            catch (Exception e) { Warn(e); clients.Remove(sender); }
         }
 
         private static void Warn(Exception e)

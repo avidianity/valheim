@@ -90,12 +90,14 @@ foreach ($method in $plugin.Types.Methods) {
                 }
                 'UpdatePlacement' {
                     $removeWrites = @($il | Where-Object { $_.OpCode.Name -eq 'stfld' -and $_.Operand.Name -eq 'm_removePressedTime' })
-                    $rightHand = @($il | Where-Object { $_.Operand.Name -eq 'GetRightItem' -and $_.Next.OpCode.Name -eq 'stloc.0' })
                     $rayMask = @($type.Fields | Where-Object { $_.Name -eq 'm_placeRayMask' -and $_.FieldType.FullName -eq 'System.Int32' })
+                    $removeDebt = @($type.Fields | Where-Object { $_.Name -eq 'm_buildRemoveDebt' -and $_.FieldType.FullName -eq 'System.Int32' })
+                    $rightItem = @($gameTypes.GetType('Humanoid').Methods | Where-Object {
+                        $_.Name -eq 'GetRightItem' -and !$_.IsStatic -and !$_.Parameters.Count -and
+                        $_.ReturnType.FullName -eq 'ItemDrop/ItemData'
+                    })
                     if (!$removeWrites.Count -or $removeWrites[0].Previous.Operand.Name -ne 'get_time' -or
-                        !$rightHand.Count -or $rightHand[0].Offset -ge $removeWrites[0].Offset -or
-                        $target.Body.Variables.Count -lt 1 -or $target.Body.Variables[0].VariableType.FullName -ne 'ItemDrop/ItemData' -or
-                        $rayMask.Count -ne 1 -or
+                        $rayMask.Count -ne 1 -or $removeDebt.Count -ne 1 -or $rightItem.Count -ne 1 -or
                         !($gameTypes.GetType('Pickable').Methods | Where-Object {
                             $_.Name -eq 'SetPicked' -and !$_.IsStatic -and $_.Parameters.Count -eq 1 -and
                             $_.Parameters[0].ParameterType.FullName -eq 'System.Boolean' -and $_.ReturnType.FullName -eq 'System.Void'

@@ -140,17 +140,7 @@ namespace ValheimQoL
                 var storage = chest.GetComponent<ZNetView>();
                 if (!Owned(view) || !Owned(storage))
                 {
-                    float now = Time.unscaledTime;
-                    if (now >= nextRequest)
-                    {
-                        nextRequest = now + 0.25f;
-                        if (view && view.IsValid() && !view.IsOwner())
-                        {
-                            if (!view.HasOwner()) view.ClaimOwnership();
-                            else view.InvokeRPC(QuickDeposit.Request);
-                        }
-                        if (storage && storage.IsValid() && !storage.IsOwner()) BuildChests.PrepareChest(chest, __instance, null);
-                    }
+                    RequestOwnership(view, chest, storage, __instance);
                     return;
                 }
                 if (!ChestState.Current(chest, storage.GetZDO().DataRevision)) return;
@@ -159,6 +149,19 @@ namespace ValheimQoL
                     Fill(__instance, fire, view, chest);
             }
             catch (Exception error) { Failure(error); }
+        }
+
+        private static void RequestOwnership(ZNetView view, Container chest, ZNetView storage, Player player)
+        {
+            float now = Time.unscaledTime;
+            if (now < nextRequest) return;
+            nextRequest = now + 0.25f;
+            if (view && view.IsValid() && !view.IsOwner())
+            {
+                if (!view.HasOwner()) view.ClaimOwnership();
+                else view.InvokeRPC(QuickDeposit.Request);
+            }
+            if (storage && storage.IsValid() && !storage.IsOwner()) BuildChests.PrepareChest(chest, player, null);
         }
 
         private static bool StillTargeting(Player player, Fireplace fire)

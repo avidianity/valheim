@@ -75,7 +75,7 @@ namespace ValheimQoL
         {
             // Vanilla only lifts when buried by over a metre, to one metre above ground.
             if (!__state.Entered || !FeatureHandshake.CartHandlingAllowed ||
-                __instance.transform.position.y - __state.Y < 2f) return;
+                !(__instance.transform.position.y - __state.Y >= 2f)) return;
             var axle = __instance.GetComponent<CartAxle>();
             if (axle) axle.Recover(__instance.transform.position);
         }

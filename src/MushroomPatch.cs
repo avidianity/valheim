@@ -117,11 +117,22 @@ namespace ValheimQoL
             return target;
         }
 
-        private static float RemoveClick(float time, Player player, int mask)
+        private static bool HasCultivator(Player player)
         {
             var tool = player ? RightItem(player) : null;
-            if (Loaded.Count == 0 || player != Player.m_localPlayer || tool == null ||
-                !tool.m_dropPrefab || tool.m_dropPrefab.name != "Cultivator" ||
+            return tool != null && tool.m_dropPrefab && tool.m_dropPrefab.name == "Cultivator";
+        }
+
+        private static void AddRemoveDebt(Player player)
+        {
+            if (RemoveDebt == null) return;
+            int debt = (int)RemoveDebt.GetValue(player);
+            if (debt < 20) RemoveDebt.SetValue(player, debt + 1);
+        }
+
+        private static float RemoveClick(float time, Player player, int mask)
+        {
+            if (Loaded.Count == 0 || player != Player.m_localPlayer || !HasCultivator(player) ||
                 !GameCamera.instance || !FeatureHandshake.PlantingAllowed) return time;
             var camera = GameCamera.instance.transform;
             RaycastHit hit;
@@ -129,14 +140,16 @@ namespace ValheimQoL
 
             var target = FindPatch(hit);
             if (!target || !target.view || !target.view.IsValid()) return time;
-            if (target.view.IsOwner()) target.Remove(player);
-            else if (target.view.HasOwner() && target.Allowed(player)) target.view.InvokeRPC(Uproot);
-            else Diagnostics.Count(DiagEvent.UprootDenied);
-            if (RemoveDebt != null)
+            if (target.view.IsOwner())
             {
-                int debt = (int)RemoveDebt.GetValue(player);
-                if (debt < 20) RemoveDebt.SetValue(player, debt + 1);
+                if (target.Remove(player)) AddRemoveDebt(player);
             }
+            else if (target.view.HasOwner() && target.Allowed(player))
+            {
+                target.view.InvokeRPC(Uproot);
+                AddRemoveDebt(player);
+            }
+            else Diagnostics.Count(DiagEvent.UprootDenied);
             return -9999f;
         }
 
@@ -158,36 +171,39 @@ namespace ValheimQoL
             else Diagnostics.Count(DiagEvent.UprootDenied);
         }
 
-        private void Remove(Player player)
+        private bool Remove(Player player)
         {
-            if (removed || !view || !view.IsValid() || !view.IsOwner()) return;
+            if (removed || !view || !view.IsValid() || !view.IsOwner()) return false;
             var data = view.GetZDO();
             if (!data.GetBool(Planted, false) || !IsMushroom(data.GetPrefab()) || !Allowed(player))
             {
                 Diagnostics.Count(DiagEvent.UprootDenied);
-                return;
+                return false;
             }
             var prefab = GetComponent<Pickable>().m_itemPrefab;
             var item = prefab ? prefab.GetComponent<ItemDrop>() : null;
-            if (!item || !ZNetScene.instance) return;
-            var refund = item.m_itemData.Clone();
-            refund.m_dropPrefab = prefab;
-            refund.m_worldLevel = (byte)Game.m_worldLevel;
+            if (!item || !ZNetScene.instance) return false;
             // Only the current owner issues a single world drop, even for
             // simultaneous requests. Invalidate the tag before spawning it.
             removed = true;
             data.Set(Planted, false);
-            bool freeBuild = ZoneSystem.instance && ZoneSystem.instance.GetGlobalKey(GlobalKeys.NoBuildCost);
-            if (!freeBuild)
-            {
-                var drop = center;
-                float height;
-                if (ZoneSystem.instance && ZoneSystem.instance.GetGroundHeight(drop, out height) && height > drop.y)
-                    drop.y = height;
-                ItemDrop.DropItem(refund, Cost, drop + Vector3.up * 0.35f, Quaternion.identity);
-            }
+            DropRefund(item, prefab);
             ZNetScene.instance.Destroy(gameObject);
             Diagnostics.Count(DiagEvent.PatchUprooted);
+            return true;
+        }
+
+        private void DropRefund(ItemDrop item, GameObject prefab)
+        {
+            if (ZoneSystem.instance && ZoneSystem.instance.GetGlobalKey(GlobalKeys.NoBuildCost)) return;
+            var refund = item.m_itemData.Clone();
+            refund.m_dropPrefab = prefab;
+            refund.m_worldLevel = (byte)Game.m_worldLevel;
+            var drop = center;
+            float height;
+            if (ZoneSystem.instance && ZoneSystem.instance.GetGroundHeight(drop, out height) && height > drop.y)
+                drop.y = height;
+            ItemDrop.DropItem(refund, Cost, drop + Vector3.up * 0.35f, Quaternion.identity);
         }
 
         // Keep the line outside the mushroom model that Pickable hides on harvest.

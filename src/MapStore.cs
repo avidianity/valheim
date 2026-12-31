@@ -30,6 +30,7 @@ namespace ValheimQoL
         private bool recovered;
         internal readonly byte[] Area;
         internal bool Dirty { get; private set; }
+        internal bool Recovered { get { return recovered; } }
 
         internal IEnumerable<SharedPin> Pins
         {
@@ -130,10 +131,8 @@ namespace ValheimQoL
             }
             else
             {
-                if (proposed.Revision != 0 || proposed.Deleted) return null;
-                var duplicate = FindDuplicate(proposed);
-                if (duplicate != null) return duplicate.Copy();
-                if (live >= MaxLive || records.Count >= MaxRecords) return null;
+                SharedPin existing;
+                if (!CanCreate(proposed, out existing)) return existing;
                 live++;
             }
             var accepted = proposed.Copy();
@@ -142,6 +141,15 @@ namespace ValheimQoL
             records[accepted.Id] = accepted;
             applied = Dirty = true;
             return accepted.Copy();
+        }
+
+        private bool CanCreate(SharedPin proposed, out SharedPin existing)
+        {
+            existing = null;
+            if (proposed.Revision != 0 || proposed.Deleted) return false;
+            var duplicate = FindDuplicate(proposed);
+            if (duplicate != null) { existing = duplicate.Copy(); return false; }
+            return live < MaxLive && records.Count < MaxRecords;
         }
 
         private static bool Unchanged(SharedPin current, SharedPin proposed)
@@ -221,6 +229,15 @@ namespace ValheimQoL
                 throw new InvalidDataException("Invalid pin label size.");
             try { pin.Name = Utf8.GetString(reader.ReadBytes(size)); }
             catch (DecoderFallbackException e) { throw new InvalidDataException("Invalid pin text.", e); }
+            MigrateName(pin);
+            if (!Valid(pin) || pin.Revision == 0 || records.ContainsKey(pin.Id))
+                throw new InvalidDataException("Invalid shared pin.");
+            records.Add(pin.Id, pin);
+            if (!pin.Deleted && ++live > MaxLive) throw new InvalidDataException("Too many pins.");
+        }
+
+        private void MigrateName(SharedPin pin)
+        {
             if (pin.Deleted && pin.Name.Length != 0)
             {
                 pin.Name = "";
@@ -228,13 +245,9 @@ namespace ValheimQoL
             }
             else if (!pin.Deleted && pin.Name.IndexOf('$') >= 0)
             {
-                pin.Name = pin.Name.Replace("$", "");
+                pin.Name = pin.Name.Replace('$', '_');
                 Dirty = true;
             }
-            if (!Valid(pin) || pin.Revision == 0 || records.ContainsKey(pin.Id))
-                throw new InvalidDataException("Invalid shared pin.");
-            records.Add(pin.Id, pin);
-            if (!pin.Deleted && ++live > MaxLive) throw new InvalidDataException("Too many pins.");
         }
 
         internal void Save()

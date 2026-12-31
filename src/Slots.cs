@@ -185,7 +185,11 @@ namespace ValheimQoL
             Inventory inv = player.GetInventory();
             if (!Local(inv)) return;
             foreach (Item item in inv.GetAllItems())
-                if (item.m_equipped && !SwapQueued(player, inv, item)) MoveGear(inv, item);
+            {
+                if (!item.m_equipped) continue;
+                if (SwapQueued(player, inv, item)) Plugin.MarkDirty();
+                else MoveGear(inv, item);
+            }
             foreach (Item item in inv.GetAllItems()) SortStack(inv, item);
         }
 

@@ -91,17 +91,17 @@ namespace ValheimQoL
             var table=cultivator.AddComponent<ItemDrop>().m_itemData.m_shared.m_buildPieces=new PieceTable();
             var wood=scene.prefabs["Wood"]=new GameObject();
             wood.AddComponent<ItemDrop>();
-            foreach(string id in new[]{"RaspberryBush","Bush01","vines","Bush02_en"}){
+            foreach(string id in new[]{"RaspberryBush","Bush01","vines","Bush02_en","Pickable_Mushroom","Pickable_Mushroom_blue","Pickable_Mushroom_yellow"}){
                 var prefab=scene.prefabs[id]=new GameObject(id);
                 prefab.AddComponent<ZNetView>().m_persistent=id!="Bush02_en";
-                if(id=="RaspberryBush"){
+                if(id=="RaspberryBush"||id.StartsWith("Pickable_Mushroom")){
                     var crop=prefab.AddComponent<Pickable>();
                     crop.m_itemPrefab=wood;crop.m_respawnTimeMinutes=120;
                 }
             }
             Call(t,"BeginScene");Call(t,"BeforeSpawn");Call(t,"BeforeSpawn");
-            Check(table.m_pieces.Count==3,"unique persistent recipes");
-            Check(table.m_pieces[2].GetComponent<Piece>().m_notOnFloor,"wall vines");
+            Check(table.m_pieces.Count==6,"unique persistent recipes");
+            Check(table.m_pieces[5].GetComponent<Piece>().m_notOnFloor,"wall vines");
             var template=table.m_pieces[0];
             Check(Call(t,"Resolve",template)==scene.prefabs["RaspberryBush"],"original spawn prefab");
             var piece=template.GetComponent<Piece>();
@@ -112,6 +112,43 @@ namespace ValheimQoL
             Call(t,"EndPlanting",args[2],false,new Exception());
             var code=new[]{new CodeInstruction(OpCodes.Call,AccessTools.PropertyGetter(typeof(Component),"gameObject"))};
             Check(((IEnumerable<CodeInstruction>)Call(t,"PlaceOriginal",(object)code)).Count()==2,"plant replacement IL");
+            var spawn=new CodeInstruction(OpCodes.Call,AccessTools.Method(typeof(UnityEngine.Object),"Instantiate"));
+            var il=((IEnumerable<CodeInstruction>)Call(t,"PlaceOriginal",(object)new[]{spawn})).ToArray();
+            Check(il.Length==4&&il[1].opcode==OpCodes.Dup&&il[3].Calls(AccessTools.Method(t,"MarkPlaced")),"stamp actual spawn");
+            foreach(var ghost in table.m_pieces.Skip(1).Take(3)){
+                var recipe=ghost.GetComponent<Piece>();
+                Check(recipe.m_resources[0].m_amount==3&&recipe.m_description.Contains("60"),"patch cost and timing");
+                var plant=new GameObject();
+                var crop=plant.AddComponent<Pickable>();
+                crop.m_respawnTimeMinutes=240;
+                var view=plant.AddComponent<ZNetView>();
+                view.data.prefab=((GameObject)Call(t,"Resolve",ghost)).name;
+                var patch=typeof(MushroomPatch);
+                Call(patch,"Restore",crop,view);
+                Check(crop.m_respawnTimeMinutes==240&&!plant.GetComponent<MushroomPatch>(),"wild unchanged");
+                view.data.owner=2;
+                Call(t,"MarkPlaced",plant,recipe);
+                Check(crop.m_respawnTimeMinutes==240,"remote owner");
+                view.data.owner=1;
+                Application.isBatchMode=true;
+                Call(t,"MarkPlaced",plant,recipe);
+                Check(crop.m_respawnTimeMinutes==60&&!plant.GetComponent<MushroomPatch>(),"server timing only");
+                Application.isBatchMode=false;
+                crop.m_respawnTimeMinutes=240;
+                Call(patch,"Restore",crop,view);
+                var ring=LineRenderer.last;
+                Check(crop.m_respawnTimeMinutes==60&&ring.loop&&ring.transform.parent==plant.transform,"restore marker");
+                var placement=new object[]{ghost,Player.PlacementStatus.Valid};
+                ghost.transform.position=new Vector3(0.49f,0,0);
+                Call(patch,"CheckSpacing",placement);
+                Check(recipe.invalid&&(Player.PlacementStatus)placement[1]==Player.PlacementStatus.MoreSpace,"occupied");
+                ghost.transform.position=new Vector3(0.5f,0,0);
+                placement[1]=Player.PlacementStatus.Valid;
+                Call(patch,"CheckSpacing",placement);
+                Check((Player.PlacementStatus)placement[1]==Player.PlacementStatus.Valid,"next patch");
+                AccessTools.Method(patch,"OnDestroy").Invoke(plant.GetComponent<MushroomPatch>(),null);
+                Check(!ring.sharedMaterial,"release ring material");
+            }
             Plugin.PlantingEnabled=false;
             Check(!(bool)Call(t,"CheckServer",args),"disabled planting");
             Plugin.PlantingEnabled=true;

@@ -52,9 +52,9 @@ namespace ValheimQoL
             Add("BlueberryBush", "Blueberry bush", 5);
             Add("CloudberryBush", "Cloudberry bush", 5);
             Add("LingonberryBush", "Lingonberry bush", 5);
-            Add("Pickable_Mushroom", "Red mushroom patch", 5);
-            Add("Pickable_Mushroom_yellow", "Yellow mushroom patch", 5);
-            Add("Pickable_Mushroom_blue", "Blue mushroom patch", 5);
+            Add("Pickable_Mushroom", "Red mushroom patch", 3);
+            Add("Pickable_Mushroom_yellow", "Yellow mushroom patch", 3);
+            Add("Pickable_Mushroom_blue", "Blue mushroom patch", 3);
             Add("Pickable_Thistle", "Thistle patch", 5);
             Add("Pickable_Dandelion", "Dandelion patch", 5);
             Add("Pickable_SmokePuff", "Smoke puff patch", 5);
@@ -106,7 +106,11 @@ namespace ValheimQoL
             var piece = recipe.AddComponent<Piece>();
             piece.m_name = label;
             piece.m_icon = cost.m_itemData.GetIcon();
-            piece.m_description = pickable && pickable.m_respawnTimeMinutes > 0f
+            bool mushroom = MushroomPatch.IsMushroom(prefab.GetStableHashCode());
+            if (mushroom) recipe.AddComponent<MushroomPreview>();
+            piece.m_description = mushroom
+                ? "Marked patch. Regrows after harvest in " + MushroomPatch.Minutes + " minutes."
+                : pickable && pickable.m_respawnTimeMinutes > 0f
                 ? "Regrows after harvest in " + pickable.m_respawnTimeMinutes + " minutes."
                 : "Places a full-sized " + label.ToLowerInvariant() + ".";
             piece.m_category = table.m_categories.Count > 0 ? table.m_categories[0] : Piece.PieceCategory.Misc;
@@ -170,6 +174,12 @@ namespace ValheimQoL
             return Originals.TryGetValue(recipe, out source) ? source : recipe;
         }
 
+        private static void MarkPlaced(GameObject spawned, Piece recipe)
+        {
+            if (Originals.ContainsKey(recipe.gameObject) && spawned)
+                MushroomPatch.Mark(spawned.GetComponent<ZNetView>());
+        }
+
         [HarmonyTranspiler, HarmonyPatch(typeof(Player), "PlacePiece")]
         private static IEnumerable<CodeInstruction> PlaceOriginal(IEnumerable<CodeInstruction> instructions)
         {
@@ -183,6 +193,14 @@ namespace ValheimQoL
             foreach (var instruction in instructions)
             {
                 yield return instruction;
+                var method = instruction.operand as System.Reflection.MethodInfo;
+                if (method != null && method.DeclaringType == typeof(Object) &&
+                    method.Name == "Instantiate" && method.ReturnType == typeof(GameObject))
+                {
+                    yield return new CodeInstruction(OpCodes.Dup);
+                    yield return new CodeInstruction(OpCodes.Ldarg_1);
+                    yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Planting), "MarkPlaced"));
+                }
                 if (instruction.Calls(getter))
                     yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Planting), "Resolve"));
             }

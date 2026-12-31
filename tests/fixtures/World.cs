@@ -68,7 +68,9 @@ class ZDO {
     public Vector3 position;
     public ZDOID m_uid;
     public int GetInt(int key,int d){return inUse;}
-    public bool GetBool(int key,bool d){return cheated;}
+    private readonly HashSet<int> flags=new HashSet<int>();
+    public void Set(int key,bool value){if(value)flags.Add(key);else flags.Remove(key);}
+    public bool GetBool(int key,bool d){return flags.Contains(key)||cheated;}
     public long GetOwner(){return owner;}
     public void SetOwner(long sender){owner=sender;}
     public bool IsValid(){return true;}
@@ -123,6 +125,8 @@ class PieceTable : Component {
     public List<Piece.PieceCategory> m_categories=new List<Piece.PieceCategory>();
 }
 class Piece : Component {
+    public bool invalid;
+    public void SetInvalidPlacementHeightlight(bool b){invalid=b;}
     public enum PieceCategory {Misc}
     public PieceCategory m_category;
     public string m_name,m_description;

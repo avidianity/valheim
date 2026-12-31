@@ -28,6 +28,17 @@ namespace UnityEngine
         public T GetComponentInParent<T>() where T:class {return gameObject.GetComponentInParent<T>();}
     }
 
+    class Shader:Object { public static Shader Find(string name){return new Shader();} }
+    class Material:Object { public Material(Shader shader){} }
+    class LineRenderer:Component {
+        public static LineRenderer last;
+        public Material sharedMaterial;
+        public bool useWorldSpace,loop;
+        public Color32 startColor,endColor;
+        public float startWidth,endWidth;
+        public int positionCount;
+        public void SetPosition(int i,Vector3 point){last=this;}
+    }
     class GameObject : Object
     {
         public int layer;

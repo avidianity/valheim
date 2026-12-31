@@ -103,6 +103,7 @@ class Inventory {
 class TombStone:Component {}
 class Humanoid:Component {}
 class Player:Humanoid {
+    public enum PlacementStatus { Valid, Invalid, MoreSpace }
     public static Player m_localPlayer;
     public Inventory inventory=new Inventory();
     public Dictionary<string,string> m_customData=new Dictionary<string,string>();

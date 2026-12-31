@@ -85,7 +85,7 @@ without a valid update. The limits are 512 carts and 512 boats per world.
 
 ## Shared map
 
-Install 0.5.2 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.5.3 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -286,15 +286,20 @@ the BepInEx log for the actual recipe count after joining a world.
 | Group | Cost per placement |
 | --- | --- |
 | Raspberry, blueberry, cloudberry, lingonberry | 5 matching berries |
-| Red, yellow and blue mushrooms, thistle, dandelion, smoke puff, fiddlehead | 5 matching harvest items |
+| Red, yellow and blue mushrooms | 3 matching mushrooms |
+| Thistle, dandelion, smoke puff, fiddlehead | 5 matching harvest items |
 | Small trees, bushes, shrubs, fern and vines | Seeds, cones or wood as shown in the recipe |
 | Autumn birch, ancient tree, Yggdrasil shoot, scorched tree | 2 birch seeds or 20 of the matching wood |
 
-The game saves the original plant objects. Harvest amounts and respawn times
-come from those objects. The last four trees appear mature immediately.
+New mushroom patches keep a small gold ring on the ground even after picking.
+Keep patch centers at least half a meter apart. When the mushroom appears,
+press **E** to pick it. It regrows after 60 minutes of world time. Wild
+mushrooms and older unmarked patches keep their original timing because
+older saves do not record which mushrooms were planted.
+
+Harvest amounts and other plants' respawn times follow the original prefabs. The last four trees appear mature immediately.
 Plants are not refundable build pieces and some cannot be removed with tools.
-Test in a separate world. This version does not add seed drops, growth controls,
-or planting overlays. Do not combine with another planting overhaul.
+Test in a separate world. This version does not add seed drops or adjustable growth controls. Do not combine with another planting overhaul.
 
 ## Dedicated slots
 

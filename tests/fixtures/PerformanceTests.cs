@@ -8,6 +8,7 @@ class Character {
     public static List<Character> GetAllCharacters(){return new List<Character>{new Character()};}
 }
 class ZoneSystem : Component {
+    public bool GetGroundHeight(Vector3 p,out float y){y=p.y;return true;}
     public static ZoneSystem instance=new ZoneSystem();
     public List<int> m_zones=new List<int>{1,2};
 }

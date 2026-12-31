@@ -35,7 +35,7 @@ namespace ValheimQoL
             Check(!(bool)Slot("BeforeDrop",grid,bag,ammo,helmet.m_gridPos),"invalid gear swap");
             Check(!(bool)Slot("StartSelection",gui,grid,helmet.m_gridPos,helmet,bag),"cancel same cell");
             helmet.m_equipped=false;
-            Slot("AfterDrop",grid,helmet.m_gridPos,true);Slot("FinishSelection");
+            Slot("AfterDrop",grid,helmet.m_gridPos,true);Slot("FinishSelection",(object)null);
             Check(helmet.m_equipped,"equip after drop");
             Slot("RememberItem",bag,ammo);
             object[] find={bag,true,new Vector2i()};

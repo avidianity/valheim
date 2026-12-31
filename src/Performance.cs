@@ -54,6 +54,7 @@ namespace ValheimQoL
 
             internal void Add(int us)
             {
+                if (us < 0) us = 0;
                 int bin = Math.Min(1000, us / 250);
                 ++counts[bin];
                 sums[bin] += us;
@@ -142,13 +143,22 @@ namespace ValheimQoL
         private static void AfterTick(long __state)
         {
             if (__state == 0 || !active) return;
-            tickStart = __state;
-            scriptsEnd = Stopwatch.GetTimestamp();
-            scripts.Add(Micros(scriptsEnd - tickStart));
+            try
+            {
+                tickStart = __state;
+                scriptsEnd = Stopwatch.GetTimestamp();
+                scripts.Add(Micros(scriptsEnd - tickStart));
+            }
+            catch (Exception)
+            {
+                End(false);
+                Diagnostics.Event(DiagEvent.SamplerFailure, 4);
+            }
         }
 
         private static int Micros(long duration)
         {
+            if (duration <= 0) return 0;
             return (int)Math.Min(int.MaxValue, duration * 1000000d / Stopwatch.Frequency);
         }
 
@@ -161,12 +171,20 @@ namespace ValheimQoL
             {
                 yield return wait;
                 if (!active || tickStart == 0) continue;
-                long now = Stopwatch.GetTimestamp();
-                int us = Micros(now - tickStart);
-                phase.Add(Micros(now - scriptsEnd));
-                ticks.Add(us);
-                worstTick = Math.Max(worstTick, us);
-                tickStart = 0;
+                try
+                {
+                    long now = Stopwatch.GetTimestamp();
+                    int us = Micros(now - tickStart);
+                    phase.Add(Micros(now - scriptsEnd));
+                    ticks.Add(us);
+                    worstTick = Math.Max(worstTick, us);
+                    tickStart = 0;
+                }
+                catch (Exception)
+                {
+                    End(false);
+                    Diagnostics.Event(DiagEvent.SamplerFailure, 5);
+                }
             }
         }
 

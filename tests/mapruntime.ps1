@@ -304,7 +304,7 @@ public static class MapScenario {
     static void Tick(float now) { Time.unscaledTime=now; MapSync.Tick(); }
     static void Close() {
         Run(typeof(MapSync),"Close");
-        Run(typeof(CartMap),"Reset");
+        Run(typeof(CartMap),"Reset",new object[]{null});
         Check(!MapSync.Ready && !MapSync.CanImport && !MapSync.HasSubscribers,"Leaked session state");
     }
     static SharedPin NewPin(string name) {
@@ -605,7 +605,8 @@ public static class MapScenario {
         rpc.broken=true;
         Diagnostics.events.Clear();
         Tick(14);
-        Check(Diagnostics.events.Contains(DiagEvent.MapStopped) && !MapSync.Ready,"Failed delivery did not suspend session");
+        Check(Diagnostics.events.Contains(DiagEvent.MapPacketRejected) && !Diagnostics.events.Contains(DiagEvent.MapStopped) && !MapSync.HasSubscribers,
+            "Failed delivery did not isolate broken peer while keeping session alive");
         Close();
 
         ZNet.instance.world=456;
@@ -650,7 +651,7 @@ public static class MapScenario {
         Check(Render(map) && map.m_pins.Last().m_icon==sprite,"Map clear lost icon");
         CartMap.Tick(Time.unscaledTime+31);
         Check(Render(map) && map.m_pins.Count==before,"Expired cart left a marker");
-        Run(typeof(CartMap),"Reset");
+        Run(typeof(CartMap),"Reset",new object[]{null});
         Check(sprite.destroyed && sprite.texture.destroyed,"Cart teardown leaked graphics");
         Diagnostics.events.Clear();
         Texture2D.unavailable=true;
@@ -659,7 +660,7 @@ public static class MapScenario {
             Check(!Render(map) && Diagnostics.events.Contains(DiagEvent.CartFailure) && MapSync.Ready,
                 "Graphics failure stopped shared map or escaped the cart renderer");
         } finally { Texture2D.unavailable=false; }
-        Run(typeof(CartMap),"Reset");
+        Run(typeof(CartMap),"Reset",new object[]{null});
     }
     public static void Test(string directory) {
         BepInEx.Paths.ConfigPath=directory;

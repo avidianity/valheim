@@ -22,6 +22,12 @@ namespace ValheimQoL
         private static int consumedFrame = -1;
         private static Component pending;
         private static float until;
+        private static float nextRequest;
+        private static KeyCode cachedHintKey = KeyCode.None;
+        private static string cachedChestHint;
+        private static string cachedInputHint;
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ZNetView, object> RegisteredViews =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<ZNetView, object>();
 
         [HarmonyPostfix, HarmonyPatch(typeof(Container), "Awake")]
         private static void Chest(Container __instance, ZNetView ___m_nview)
@@ -70,14 +76,18 @@ namespace ValheimQoL
 
         internal static void Register(Component target, ZNetView view)
         {
-            if (view && view.IsValid()) view.Register(Request, sender => Grant(target, view, sender));
+            if (!view || !view.IsValid()) return;
+            object existing;
+            if (RegisteredViews.TryGetValue(view, out existing)) return;
+            RegisteredViews.Add(view, target);
+            view.Register(Request, sender => Grant(target, view, sender));
         }
 
         // Only transfer ownership. The requesting client must still be at
         // the same input and recheck capacity before moving any items.
         private static void Grant(Component target, ZNetView view, long sender)
         {
-            if (!target || !view || !view.IsValid() || !view.IsOwner() || sender == 0) return;
+            if (!FeatureHandshake.CompatibleWorld || !target || !view || !view.IsValid() || !view.IsOwner() || sender == 0) return;
             var player = BuildChests.Requester(sender);
             if (!Allowed(target, view, player)) return;
             var zdo = view.GetZDO();
@@ -132,7 +142,7 @@ namespace ValheimQoL
         private static void ChestHint(Container __instance, ref string __result)
         {
             if (Plugin.DepositKey != KeyCode.None && Storage(__instance) && FeatureHandshake.CompatibleWorld)
-                __result += Hint("Stack materials and trophies");
+                __result += CachedHint(true);
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Vagon), "GetHoverText")]
@@ -145,12 +155,19 @@ namespace ValheimQoL
         private static void InputHint(Switch __instance, ref string __result)
         {
             if (Plugin.DepositKey != KeyCode.None && MachineAt(__instance) && FeatureHandshake.CompatibleWorld)
-                __result += Hint("Fill input");
+                __result += CachedHint(false);
         }
 
-        private static string Hint(string text)
+        private static string CachedHint(bool chest)
         {
-            return "\n[<color=yellow><b>" + Plugin.DepositKey + "</b></color>] " + text;
+            if (cachedHintKey != Plugin.DepositKey)
+            {
+                cachedHintKey = Plugin.DepositKey;
+                string prefix = "\n[<color=yellow><b>" + cachedHintKey + "</b></color>] ";
+                cachedChestHint = prefix + "Stack materials and trophies";
+                cachedInputHint = prefix + "Fill input";
+            }
+            return chest ? cachedChestHint : cachedInputHint;
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(Player), "StartGuardianPower")]
@@ -219,7 +236,11 @@ namespace ValheimQoL
         private static bool Ready(Player player, Component input, ZNetView view, bool pressed)
         {
             float now = Time.unscaledTime;
-            if (pressed) until = now + 2f;
+            if (pressed)
+            {
+                until = now + 2f;
+                nextRequest = now;
+            }
             if (now >= until)
             {
                 Diagnostics.Count(DiagEvent.DepositTimeout);
@@ -239,7 +260,11 @@ namespace ValheimQoL
                         ChestState.Current(chest, view.GetZDO().DataRevision) && Allowed(chest, view, player)) return true;
                 }
             }
-            else if (pressed) view.InvokeRPC(Request);
+            else if (pressed || now >= nextRequest)
+            {
+                nextRequest = now + 0.25f;
+                view.InvokeRPC(Request);
+            }
             if (pressed) Diagnostics.Count(DiagEvent.DepositWaiting);
             pending = input;
             return false;

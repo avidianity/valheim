@@ -26,6 +26,8 @@ namespace ValheimQoL
 
         internal static bool PlantingAllowed { get { return Plugin.PlantingEnabled && CompatibleWorld; } }
         internal static bool RecoverableArrowsAllowed { get { return Plugin.RecoverableArrows && CompatibleWorld; } }
+        internal static bool BoatHandlingAllowed { get { return Plugin.BoatHandling && CompatibleWorld; } }
+        internal static bool CartHandlingAllowed { get { return Plugin.CartHandling && CompatibleWorld; } }
 
         internal static bool CompatibleWorld
         {
@@ -78,7 +80,7 @@ namespace ValheimQoL
         private static void ReceiveVersion(ZRpc rpc, string version)
         {
             rpc.Unregister(Reply);
-            Versions.Add(rpc, version);
+            if (version == Protocol) Versions.Add(rpc, Protocol);
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "RPC_PeerInfo")]

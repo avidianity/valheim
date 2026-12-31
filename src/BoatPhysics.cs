@@ -50,7 +50,7 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(Ship), "Awake")]
         private static void Register(Ship __instance, ZNetView ___m_nview)
         {
-            if (!Plugin.BoatHandling || !___m_nview || !___m_nview.IsValid()) return;
+            if (!FeatureHandshake.BoatHandlingAllowed || !___m_nview || !___m_nview.IsValid()) return;
             switch (Utils.GetPrefabName(__instance.gameObject))
             {
                 case "Raft":
@@ -78,6 +78,11 @@ namespace ValheimQoL
                     return true;
                 }
                 var up = ___m_body.rotation * Vector3.up;
+                if (!(up.sqrMagnitude > 0.5f))
+                {
+                    Reset(state);
+                    return true;
+                }
                 if (up.y >= 0f)
                 {
                     Reset(state);
@@ -158,7 +163,7 @@ namespace ValheimQoL
             if (!(depth >= -3f && depth <= 3f)) return Blocked(state);
             var target = body.position + Vector3.up * Mathf.Clamp(depth + 0.25f, 0f, 1.25f);
             var heading = Vector3.ProjectOnPlane(body.rotation * Vector3.forward, Vector3.up);
-            if (heading.sqrMagnitude < 0.0001f) return Blocked(state);
+            if (!(heading.sqrMagnitude >= 0.0001f)) return Blocked(state);
             var upright = Quaternion.LookRotation(heading, Vector3.up);
             if (!Clear(body, target, upright) || !view.IsOwner()) return Blocked(state);
 

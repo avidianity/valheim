@@ -17,6 +17,9 @@ namespace ValheimQoL
         private static GameObject cachedVisual;
         private static VisEquipment cachedGear;
         private static float nextRefresh;
+        private static readonly System.Action<Character, bool> SetVisible =
+            (System.Action<Character, bool>)System.Delegate.CreateDelegate(typeof(System.Action<Character, bool>),
+                AccessTools.Method(typeof(Character), "SetVisible", new[] { typeof(bool) }));
         private static readonly List<Renderer> renderers = new List<Renderer>();
         private static readonly List<KeyValuePair<Renderer, ShadowCastingMode>> hidden =
             new List<KeyValuePair<Renderer, ShadowCastingMode>>();
@@ -87,11 +90,16 @@ namespace ValheimQoL
             var player = Player.m_localPlayer;
             var visual = player.GetVisual();
             if (!visual) { Leave(); return; }
-            if (!active) Diagnostics.Event(DiagEvent.FirstPerson, 1);
-            if (!active) Plugin.Log.LogInfo("First person entered");
+            if (!active)
+            {
+                SetVisible(player, true);
+                Diagnostics.Event(DiagEvent.FirstPerson, 1);
+                Plugin.Log.LogInfo("First person entered");
+            }
             active = true;
             long start = Diagnostics.StartTimer();
             RefreshOutfit(player, visual);
+            EnforceHidden();
             Diagnostics.Elapsed(DiagEvent.CameraTiming, start);
             CameraStats.Sample(view, hidden.Count);
         }
@@ -143,6 +151,18 @@ namespace ValheimQoL
             renderers.Clear();
             cachedVisual = visual;
             nextRefresh = Time.unscaledTime + 1f;
+        }
+
+        // VisEquipment.SetupHairRenderer can reset hair/beard shadowCastingMode
+        // to Off every frame when hair shadows are disabled.
+        private static void EnforceHidden()
+        {
+            for (int i = 0; i < hidden.Count; i++)
+            {
+                var r = hidden[i].Key;
+                if (r && r.shadowCastingMode != ShadowCastingMode.ShadowsOnly)
+                    r.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
+            }
         }
 
         // Player.FixedUpdate hides the entire LOD group within two meters,

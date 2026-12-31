@@ -11,7 +11,7 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(Vagon), "Awake")]
         private static void Setup(Vagon __instance, ZNetView ___m_nview, Rigidbody ___m_body)
         {
-            if (!Plugin.CartHandling || !___m_nview || !___m_nview.IsValid() ||
+            if (!FeatureHandshake.CartHandlingAllowed || !___m_nview || !___m_nview.IsValid() ||
                 ___m_nview.GetZDO().GetPrefab() != cart || __instance.GetComponent<CartAxle>()) return;
 
             var wheels = __instance.m_wheels;
@@ -59,14 +59,14 @@ namespace ValheimQoL
         [HarmonyPrefix, HarmonyPatch(typeof(Floating), "TerrainCheck")]
         private static void BeforeLift(Floating __instance, out float __state)
         {
-            __state = Plugin.CartHandling ? __instance.transform.position.y : 0f;
+            __state = FeatureHandshake.CartHandlingAllowed ? __instance.transform.position.y : 0f;
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Floating), "TerrainCheck")]
         private static void AfterLift(Floating __instance, float __state)
         {
             // Vanilla only lifts when buried by over a metre, to one metre above ground.
-            if (!Plugin.CartHandling || __instance.transform.position.y - __state < 2f) return;
+            if (!FeatureHandshake.CartHandlingAllowed || __instance.transform.position.y - __state < 2f) return;
             var axle = __instance.GetComponent<CartAxle>();
             if (axle) axle.Recover(__instance.transform.position);
         }

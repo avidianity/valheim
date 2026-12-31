@@ -95,9 +95,15 @@ namespace ValheimQoL
             button.onClick = new Button.ButtonClickedEvent();
             button.onClick.AddListener(Clicked);
             button.navigation = new Navigation { mode = Navigation.Mode.None };
-            foreach (var input in root.GetComponentsInChildren<UIGamePad>(true)) input.enabled = false;
+            foreach (var input in root.GetComponentsInChildren<UIGamePad>(true))
+            {
+                input.enabled = false;
+                if (input.m_hint && input.m_hint.transform.IsChildOf(root))
+                    input.m_hint.SetActive(false);
+            }
             foreach (var tip in root.GetComponentsInChildren<UITooltip>(true))
             {
+                tip.m_gamepadFocusObject = null;
                 tip.m_topic = "Repair all";
                 tip.m_text = "Repair all eligible items";
             }

@@ -106,10 +106,13 @@ class Inventory {
     }
 }
 class TombStone:Component {}
-class Humanoid:Component {}
+class Humanoid:Component {
+    public Item rightItem;
+    public Item GetRightItem(){return rightItem;}
+}
 class Player:Humanoid {
     public float m_maxPlaceDistance=5,m_removePressedTime;
-    public int m_placeRayMask;
+    public int m_placeRayMask,m_buildRemoveDebt;
     public enum PlacementStatus { Valid, Invalid, MoreSpace }
     public static Player m_localPlayer;
     public Inventory inventory=new Inventory();

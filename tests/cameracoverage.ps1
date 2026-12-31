@@ -48,6 +48,7 @@ namespace Offline {
     }
     public class GameObject : Object {
         public bool activeSelf { get; private set; }
+        public Transform transform { get; set; }
         public GameObject() { activeSelf=true; }
         public void SetActive(bool value) { activeSelf=value; }
     }
@@ -142,6 +143,7 @@ namespace Offline {
         public float skill;
         public void Message(MessageHud.MessageType t,string msg,int n,Sprite sprite,bool show){lastMessage=msg;}
         public void RaiseSkill(Skills.SkillType t,float amount){skill+=amount;}
+        public void SetVisible(bool v){}
     }
     public class Humanoid:Character {
         public Inventory bag=new Inventory();
@@ -208,8 +210,8 @@ namespace Offline {
         public void UpdateCraftingPanel(bool reset){craft++;}
     }
     public class Behaviour:Component {public bool enabled {get;set;}}
-    public class UIGamePad:Behaviour {}
-    public class UITooltip:Behaviour {public string m_topic,m_text;}
+    public class UIGamePad:Behaviour {public GameObject m_hint;}
+    public class UITooltip:Behaviour {public string m_topic,m_text; public GameObject m_gamepadFocusObject;}
     public class Graphic:Behaviour {public Color color {get;set;}}
     public class Image:Graphic {}
     public class Selectable:Behaviour {

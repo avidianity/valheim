@@ -163,6 +163,7 @@ namespace BepInEx
         }
     }
     public class BaseUnityPlugin {
+        public bool enabled=true;
         public void StartCoroutine(System.Collections.IEnumerator coroutine){coroutine.MoveNext();}
         public Logging.ManualLogSource Logger=new Logging.ManualLogSource();
         public Config Config=new Config();

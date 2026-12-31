@@ -75,12 +75,19 @@ namespace ValheimQoL
             foreach (var id in absent) Forget(id);
         }
 
-        internal void Save()
+        internal void Save() { Write(false); }
+
+        internal void Flush() { Write(true); }
+
+        private void Write(bool force)
         {
-            if (!dirty || DateTime.UtcNow < retryAfter) return;
+            if (!dirty || (!force && DateTime.UtcNow < retryAfter)) return;
             try
             {
-                if (expected.Count == 0) File.Delete(path);
+                if (expected.Count == 0)
+                {
+                    if (File.Exists(path)) File.Delete(path);
+                }
                 else
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(path));

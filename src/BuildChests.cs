@@ -171,6 +171,7 @@ namespace ValheimQoL
         // mirror its rule that any overlapping ward can grant the requester access.
         internal static bool WardAccess(Player player, Vector3 position)
         {
+            if (Wards.Count == 0) return true;
             if (player == Player.m_localPlayer) return PrivateArea.CheckAccess(position, 0f, false, false);
             bool protectedArea = false;
             long id = player.GetPlayerID();

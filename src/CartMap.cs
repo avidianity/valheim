@@ -251,8 +251,13 @@ namespace ValheimQoL
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "OnDestroy")]
-        private static void Reset()
+        private static void Reset(ZNet __instance)
         {
+            if (__instance && ZNet.instance && !ReferenceEquals(ZNet.instance, __instance)) return;
+            if (owner)
+            {
+                foreach (var marker in markers) owner.RemovePin(marker);
+            }
             if (icon)
             {
                 UnityEngine.Object.Destroy(icon.texture);

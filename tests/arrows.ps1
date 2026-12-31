@@ -387,6 +387,7 @@ namespace ValheimQoL {
             Check(!IsTracked(CallBefore(gProj,groundCol,Vector3.zero,false,view,enemy,false)),"wrong owner guard");
 
             // 6. ArcheryTarget (IHitProjectile on child collider under WearNTear Wood) -> 0%
+            // Including pass-through (m_didHit == false) untracking so wall behind target cannot duplicate!
             ResetEnv();
             var targetProj=FireArrow(local,woodArrow);
             var woodParent=new GameObject("targetRoot");
@@ -396,6 +397,14 @@ namespace ValheimQoL {
             var hsTarget=CallBefore(targetProj,targetCol,Vector3.zero,false,view,local,false);
             CallAfter(targetProj,Vector3.zero,Vector3.up,view,new Vector3(0,-10,0),true,hsTarget);
             Check(ItemDrop.drops.Count==0 && Diagnostics.events.Count==1 && Diagnostics.events[0]==DiagEvent.ArrowBroken,"archery target 0%");
+
+            ResetEnv();
+            var passTargetProj=FireArrow(local,woodArrow);
+            var hsPassTarget=CallBefore(passTargetProj,targetCol,Vector3.zero,false,view,local,false);
+            CallAfter(passTargetProj,Vector3.zero,Vector3.up,view,new Vector3(0,-10,0),false,hsPassTarget);
+            var hsBehind=CallBefore(passTargetProj,groundCol,Vector3.zero,false,view,local,false);
+            CallAfter(passTargetProj,Vector3.zero,Vector3.up,view,new Vector3(0,-10,0),true,hsBehind);
+            Check(ItemDrop.drops.Count==0 && Diagnostics.events.Count==0,"IHitProjectile pass-through untracked");
 
             // 7. ShieldGenerator (!collider && !water) -> 0%
             ResetEnv();

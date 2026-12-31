@@ -270,9 +270,10 @@ namespace ValheimQoL {
             chest.transform.position.x=20;
             Check(BuildChests.Nearby(p,false).Count==0,"border");
             chest.transform.position.x=0;
+            var localWard=new PrivateArea();PrivateArea.m_allAreas.Add(localWard);
             PrivateArea.access=false;
             Check(BuildChests.Nearby(p,true,bench).Count==0,"local ward");
-            PrivateArea.access=true;
+            PrivateArea.access=true;PrivateArea.m_allAreas.Clear();
             chest.Sync(1,true);
             Check(BuildChests.Nearby(p,true).Count==0&&BuildChests.SkippedStale,"during deserialization");
             chest.Sync(1);chest.view.data.DataRevision=2;

@@ -113,21 +113,39 @@ namespace ValheimQoL
             }
         }
 
+        private static readonly bool[] ShareableCodes = BuildShareable();
+
+        private static bool[] BuildShareable()
+        {
+            var values = (DiagEvent[])Enum.GetValues(typeof(DiagEvent));
+            int max = 0;
+            foreach (var v in values) if ((int)v > max) max = (int)v;
+            var map = new bool[max + 1];
+            foreach (var v in values)
+            {
+                if ((int)v <= 0) continue;
+                switch (v)
+                {
+                    case DiagEvent.UploadSent:
+                    case DiagEvent.UploadReceived:
+                    case DiagEvent.UploadDropped:
+                    case DiagEvent.PacketRejected:
+                    case DiagEvent.PeerJoined:
+                    case DiagEvent.PeerLeft:
+                    case DiagEvent.DiagnosticConnectionFailure:
+                        continue;
+                    default:
+                        map[(int)v] = true;
+                        break;
+                }
+            }
+            return map;
+        }
+
         private static bool Shareable(DiagEvent code)
         {
-            switch (code)
-            {
-                case DiagEvent.UploadSent:
-                case DiagEvent.UploadReceived:
-                case DiagEvent.UploadDropped:
-                case DiagEvent.PacketRejected:
-                case DiagEvent.PeerJoined:
-                case DiagEvent.PeerLeft:
-                case DiagEvent.DiagnosticConnectionFailure:
-                    return false;
-                default:
-                    return (int)code > 0 && Enum.IsDefined(typeof(DiagEvent), code);
-            }
+            int id = (int)code;
+            return (uint)id < (uint)ShareableCodes.Length && ShareableCodes[id];
         }
 
         internal static void Enqueue(DiagRecord record)

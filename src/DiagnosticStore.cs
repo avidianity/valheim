@@ -32,7 +32,7 @@ namespace ValheimQoL
 
         // Only the writer touches disk and maintains these daily counters.
         private DateTime day;
-        private long used, records;
+        private long used, records, lastRotation;
         private readonly long[] totals = new long[5];
         private readonly Dictionary<DiagEvent, long> events = new Dictionary<DiagEvent, long>();
 
@@ -183,7 +183,13 @@ namespace ValheimQoL
             {
                 CheckPath(file);
                 if (file.Length + data.Length > budget / 4)
-                    file.MoveTo(stem + "." + DateTime.UtcNow.Ticks.ToString(Invariant) + ".jsonl");
+                {
+                    long stamp = Math.Max(DateTime.UtcNow.Ticks, lastRotation + 1);
+                    string target = stem + "." + stamp.ToString(Invariant) + ".jsonl";
+                    while (File.Exists(target)) target = stem + "." + (++stamp).ToString(Invariant) + ".jsonl";
+                    lastRotation = stamp;
+                    file.MoveTo(target);
+                }
             }
             using (var stream = new FileStream(stem + ".jsonl", FileMode.Append, FileAccess.Write, FileShare.Read))
                 stream.Write(data, 0, data.Length);
@@ -230,8 +236,14 @@ namespace ValheimQoL
             foreach (var file in files.OrderBy(f => f.DirectoryName, StringComparer.Ordinal).ThenBy(f => f.LastWriteTimeUtc))
             {
                 if (used + bytes <= budget) break;
-                used -= file.Length;
-                file.Delete();
+                try
+                {
+                    long len = file.Length;
+                    file.Delete();
+                    used -= len;
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             }
             if (used + bytes > budget) throw new IOException();
         }
@@ -241,12 +253,29 @@ namespace ValheimQoL
             DateTime date;
             if (!DateTime.TryParseExact(dir.Name, "yyyy-MM-dd", Invariant, DateTimeStyles.None, out date)
                 || (dir.Attributes & FileAttributes.ReparsePoint) != 0) return;
-            foreach (var file in dir.GetFiles().Where(IsLogFile))
+            FileInfo[] entries;
+            try { entries = dir.GetFiles(); }
+            catch (IOException) { return; }
+            catch (UnauthorizedAccessException) { return; }
+            foreach (var file in entries.Where(IsLogFile))
             {
-                if ((day - date).Days >= days) file.Delete();
+                if ((day - date).Days >= days)
+                {
+                    try { file.Delete(); }
+                    catch (IOException) { used += file.Length; }
+                    catch (UnauthorizedAccessException) { used += file.Length; }
+                }
                 else { files.Add(file); used += file.Length; }
             }
-            if (date < day && !dir.EnumerateFileSystemInfos().Any()) dir.Delete();
+            if (date < day)
+            {
+                try
+                {
+                    if (!dir.EnumerateFileSystemInfos().Any()) dir.Delete();
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
 
         private static bool IsLogFile(FileInfo file)

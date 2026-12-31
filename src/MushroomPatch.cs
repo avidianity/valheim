@@ -20,6 +20,11 @@ namespace ValheimQoL
                 AccessTools.Method(typeof(Pickable), "SetPicked", new[] { typeof(bool) }));
         private static readonly System.Reflection.FieldInfo PickedTime =
             AccessTools.Field(typeof(Pickable), "m_pickedTime");
+        private static readonly System.Reflection.FieldInfo RemoveDebt =
+            AccessTools.Field(typeof(Player), "m_buildRemoveDebt");
+        private static readonly System.Func<Humanoid, ItemDrop.ItemData> RightItem =
+            (System.Func<Humanoid, ItemDrop.ItemData>)System.Delegate.CreateDelegate(typeof(System.Func<Humanoid, ItemDrop.ItemData>),
+                AccessTools.Method(typeof(Humanoid), "GetRightItem"));
         private ZNetView view;
         private bool removed;
         private static readonly int Planted = "avidianity.valheim.mushroom".GetStableHashCode();
@@ -74,21 +79,24 @@ namespace ValheimQoL
         [HarmonyTranspiler, HarmonyPatch(typeof(Player), "UpdatePlacement")]
         private static IEnumerable<CodeInstruction> RemoveInput(IEnumerable<CodeInstruction> instructions)
         {
+            if (!Plugin.PlantingEnabled) return instructions;
             var pressed = AccessTools.Field(typeof(Player), "m_removePressedTime");
+            var output = new List<CodeInstruction>();
             bool hooked = false;
             foreach (var op in instructions)
             {
                 if (!hooked && op.StoresField(pressed))
                 {
                     hooked = true;
-                    yield return new CodeInstruction(OpCodes.Ldarg_0);
-                    yield return new CodeInstruction(OpCodes.Ldloc_0);
-                    yield return new CodeInstruction(OpCodes.Ldarg_0);
-                    yield return new CodeInstruction(OpCodes.Ldfld, AccessTools.Field(typeof(Player), "m_placeRayMask"));
-                    yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(MushroomPatch), "RemoveClick"));
+                    output.Add(new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(op));
+                    output.Add(new CodeInstruction(OpCodes.Ldarg_0));
+                    output.Add(new CodeInstruction(OpCodes.Ldfld, AccessTools.Field(typeof(Player), "m_placeRayMask")));
+                    output.Add(new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(MushroomPatch), "RemoveClick")));
                 }
-                yield return op;
+                output.Add(op);
             }
+            if (!hooked) throw new System.InvalidOperationException("Player.UpdatePlacement remove anchor changed");
+            return output;
         }
 
         private static MushroomPatch FindPatch(RaycastHit hit)
@@ -109,8 +117,9 @@ namespace ValheimQoL
             return target;
         }
 
-        private static float RemoveClick(float time, Player player, ItemDrop.ItemData tool, int mask)
+        private static float RemoveClick(float time, Player player, int mask)
         {
+            var tool = player ? RightItem(player) : null;
             if (Loaded.Count == 0 || player != Player.m_localPlayer || tool == null ||
                 !tool.m_dropPrefab || tool.m_dropPrefab.name != "Cultivator" ||
                 !GameCamera.instance || !FeatureHandshake.PlantingAllowed) return time;
@@ -121,8 +130,13 @@ namespace ValheimQoL
             var target = FindPatch(hit);
             if (!target || !target.view || !target.view.IsValid()) return time;
             if (target.view.IsOwner()) target.Remove(player);
-            else if (target.Allowed(player)) target.view.InvokeRPC(Uproot);
+            else if (target.view.HasOwner() && target.Allowed(player)) target.view.InvokeRPC(Uproot);
             else Diagnostics.Count(DiagEvent.UprootDenied);
+            if (RemoveDebt != null)
+            {
+                int debt = (int)RemoveDebt.GetValue(player);
+                if (debt < 20) RemoveDebt.SetValue(player, debt + 1);
+            }
             return -9999f;
         }
 
@@ -162,11 +176,15 @@ namespace ValheimQoL
             // simultaneous requests. Invalidate the tag before spawning it.
             removed = true;
             data.Set(Planted, false);
-            var drop = center;
-            float height;
-            if (ZoneSystem.instance && ZoneSystem.instance.GetGroundHeight(drop, out height) && height > drop.y)
-                drop.y = height;
-            ItemDrop.DropItem(refund, Cost, drop + Vector3.up * 0.35f, Quaternion.identity);
+            bool freeBuild = ZoneSystem.instance && ZoneSystem.instance.GetGlobalKey(GlobalKeys.NoBuildCost);
+            if (!freeBuild)
+            {
+                var drop = center;
+                float height;
+                if (ZoneSystem.instance && ZoneSystem.instance.GetGroundHeight(drop, out height) && height > drop.y)
+                    drop.y = height;
+                ItemDrop.DropItem(refund, Cost, drop + Vector3.up * 0.35f, Quaternion.identity);
+            }
             ZNetScene.instance.Destroy(gameObject);
             Diagnostics.Count(DiagEvent.PatchUprooted);
         }

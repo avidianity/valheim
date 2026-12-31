@@ -119,11 +119,12 @@ namespace ValheimQoL
             if (Local(inv)) droppedGear = inv.GetItemAt(__3.x, __3.y);
         }
 
-        [HarmonyPostfix, HarmonyPatch(typeof(InventoryGui), "OnSelectedItem")]
-        private static void FinishSelection()
+        [HarmonyFinalizer, HarmonyPatch(typeof(InventoryGui), "OnSelectedItem")]
+        private static void FinishSelection(Exception __exception)
         {
             Item item = droppedGear;
             droppedGear = null;
+            if (__exception != null) return;
             Player player = Player.m_localPlayer;
             if (item != null && player != null && player.GetInventory().ContainsItem(item) &&
                 !player.IsItemEquiped(item) && !player.IsEquipActionQueued(item))
@@ -184,8 +185,17 @@ namespace ValheimQoL
             Inventory inv = player.GetInventory();
             if (!Local(inv)) return;
             foreach (Item item in inv.GetAllItems())
-                if (item.m_equipped) MoveGear(inv, item);
+                if (item.m_equipped && !SwapQueued(player, inv, item)) MoveGear(inv, item);
             foreach (Item item in inv.GetAllItems()) SortStack(inv, item);
+        }
+
+        private static bool SwapQueued(Player player, Inventory inv, Item item)
+        {
+            int index = Array.IndexOf(Gear, item.m_shared.m_itemType);
+            if (index < 0) return false;
+            Vector2i dest = Position(index);
+            Item old = inv.GetItemAt(dest.x, dest.y);
+            return old != null && old != item && player.IsEquipActionQueued(old);
         }
 
         // Swap coordinates, preserving item identity and queued actions even at capacity.
@@ -240,7 +250,7 @@ namespace ValheimQoL
 
         // DoCrafting removes the old item before AddItem searches for an ordinary
         // free cell. Recheck after the crafting timer, before anything is consumed.
-        [HarmonyPrefix, HarmonyPatch(typeof(InventoryGui), "DoCrafting")]
+        [HarmonyPrefix, HarmonyPriority(Priority.High), HarmonyPatch(typeof(InventoryGui), "DoCrafting")]
         private static bool CheckUpgrade(Player __0, Item ___m_craftUpgradeItem)
         {
             var inv = __0.GetInventory();

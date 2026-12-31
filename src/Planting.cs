@@ -190,20 +190,28 @@ namespace ValheimQoL
         private static IEnumerable<CodeInstruction> ReplaceSource(IEnumerable<CodeInstruction> instructions)
         {
             var getter = AccessTools.PropertyGetter(typeof(Component), "gameObject");
+            var output = new List<CodeInstruction>();
+            bool resolved = false, marked = false;
             foreach (var instruction in instructions)
             {
-                yield return instruction;
+                output.Add(instruction);
                 var method = instruction.operand as System.Reflection.MethodInfo;
                 if (method != null && method.DeclaringType == typeof(Object) &&
                     method.Name == "Instantiate" && method.ReturnType == typeof(GameObject))
                 {
-                    yield return new CodeInstruction(OpCodes.Dup);
-                    yield return new CodeInstruction(OpCodes.Ldarg_1);
-                    yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Planting), "MarkPlaced"));
+                    marked = true;
+                    output.Add(new CodeInstruction(OpCodes.Dup));
+                    output.Add(new CodeInstruction(OpCodes.Ldarg_1));
+                    output.Add(new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Planting), "MarkPlaced")));
                 }
                 if (instruction.Calls(getter))
-                    yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Planting), "Resolve"));
+                {
+                    resolved = true;
+                    output.Add(new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Planting), "Resolve")));
+                }
             }
+            if (!resolved || !marked) throw new System.InvalidOperationException("Player.PlacePiece layout changed");
+            return output;
         }
     }
 }

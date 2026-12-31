@@ -58,7 +58,7 @@ namespace ValheimQoL
 
         internal static void Reset()
         {
-            if (removals != null) removals.Save();
+            if (removals != null) removals.Flush();
             removals = null;
             if (owner)
                 foreach (var entry in Entries.Values)

@@ -226,7 +226,8 @@ namespace ValheimQoL
         {
             int carried;
             int total = Combined(bag, name, quality, world, out carried);
-            if (!Plugin.ChestCrafting || !Player.m_localPlayer || !Player.m_localPlayer.GetCurrentCraftingStation()) return total;
+            var player = Player.m_localPlayer;
+            if (!Station(player) || player.GetInventory() != bag) return total;
             var tip = row.GetComponent<UITooltip>();
             if (!tip) return total;
             Breakdown entry;
@@ -265,6 +266,7 @@ namespace ValheimQoL
 
         private struct State
         {
+            internal bool Entered;
             internal BuildPayment Previous;
             internal long Start;
         }
@@ -290,7 +292,7 @@ namespace ValheimQoL
         private static bool Begin(Player __0, Recipe ___m_craftRecipe, ItemDrop.ItemData ___m_craftUpgradeItem,
             bool ___m_multiCrafting, int ___m_multiCraftAmount, float ___m_craftTimer, out State __state)
         {
-            __state = new State { Previous = active };
+            __state = new State { Entered = true, Previous = active };
             active = null;
             var station = Station(__0);
             if (wait.Pending && !RetryDue(__0, station, ___m_craftTimer)) return false;
@@ -365,6 +367,7 @@ namespace ValheimQoL
         [HarmonyFinalizer, HarmonyPatch(typeof(InventoryGui), "DoCrafting")]
         private static void End(State __state, Exception __exception)
         {
+            if (!__state.Entered) return;
             // Includes aborted attempts and ownership retries with no debit.
             if (paymentView) Invalidate();
             if (active != null) BuildChests.EndIntent();

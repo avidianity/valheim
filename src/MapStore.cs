@@ -105,7 +105,7 @@ namespace ValheimQoL
         private static bool ValidLabel(string name)
         {
             foreach (char c in name)
-                if (Char.IsControl(c) || c == '<' || c == '>') return false;
+                if (Char.IsControl(c) || c == '<' || c == '>' || c == '$') return false;
             try { Utf8.GetByteCount(name); }
             catch (EncoderFallbackException) { return false; }
             return true;
@@ -125,7 +125,7 @@ namespace ValheimQoL
             if (records.TryGetValue(proposed.Id, out current))
             {
                 // A stale create or edit must never resurrect a deleted pin.
-                if (!CanRevise(current, proposed)) return current.Copy();
+                if (!CanRevise(current, proposed) || Unchanged(current, proposed)) return current.Copy();
                 if (proposed.Deleted) live--;
             }
             else
@@ -137,10 +137,17 @@ namespace ValheimQoL
                 live++;
             }
             var accepted = proposed.Copy();
+            if (accepted.Deleted) accepted.Name = "";
             accepted.Revision++;
             records[accepted.Id] = accepted;
             applied = Dirty = true;
             return accepted.Copy();
+        }
+
+        private static bool Unchanged(SharedPin current, SharedPin proposed)
+        {
+            return !proposed.Deleted && current.Type == proposed.Type && current.Checked == proposed.Checked &&
+                current.Name == proposed.Name && current.Position.Equals(proposed.Position);
         }
 
         private static bool CanRevise(SharedPin current, SharedPin proposed)

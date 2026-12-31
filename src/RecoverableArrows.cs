@@ -14,9 +14,9 @@ namespace ValheimQoL
         private struct HitState
         {
             internal bool Tracked;
+            internal bool Target;
             internal Item Ammo;
             internal Surface Surface;
-            internal bool Ground;
         }
 
         private const string ArrowAmmo = "$ammo_arrows";
@@ -110,16 +110,21 @@ namespace ValheimQoL
             if (!local || ___m_owner != local) return;
             Item ammo;
             if (!Tracked.TryGetValue(__instance, out ammo)) return;
-            bool ground;
-            var surface = Classify(__0, __1, __2, out ground);
-            __state = new HitState { Tracked = true, Ammo = ammo, Surface = surface, Ground = ground };
+            bool target = __0 && __0.GetComponent<IHitProjectile>() != null;
+            var surface = target ? Surface.None : Classify(__0, __1, __2);
+            __state = new HitState { Tracked = true, Target = target, Ammo = ammo, Surface = surface };
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Projectile), "OnHit")]
         private static void AfterHit(Projectile __instance, Vector3 __1, Vector3 __3,
             ZNetView ___m_nview, Vector3 ___m_vel, bool ___m_didHit, HitState __state)
         {
-            if (!__state.Tracked || !___m_didHit) return;
+            if (!__state.Tracked) return;
+            if (!___m_didHit)
+            {
+                if (__state.Target) Tracked.Remove(__instance);
+                return;
+            }
             Tracked.Remove(__instance);
             try { Recover(__instance, __state, __1, __3, ___m_vel, ___m_nview, UnityEngine.Random.value); }
             catch (Exception error)
@@ -129,25 +134,15 @@ namespace ValheimQoL
             }
         }
 
-        private static Surface Classify(Collider collider, Vector3 hitPoint, bool water, out bool ground)
+        private static Surface Classify(Collider collider, Vector3 hitPoint, bool water)
         {
-            ground = false;
-            if (collider && collider.GetComponent<IHitProjectile>() != null) return Surface.None;
             if (!collider && !water) return Surface.None;
             Surface liquid;
-            if (TryClassifyLiquid(hitPoint, water, out liquid))
-            {
-                ground = liquid == Surface.Water && !Character.InInterior(hitPoint);
-                return liquid;
-            }
+            if (TryClassifyLiquid(hitPoint, water, out liquid)) return liquid;
             var hit = Projectile.FindHitObject(collider);
             if (!hit) return Surface.Stone;
             if (hit.GetComponent<Character>()) return Surface.Creature;
-            if (hit.GetComponent<Heightmap>())
-            {
-                ground = true;
-                return IsExteriorLava(hitPoint) ? Surface.None : Surface.Ground;
-            }
+            if (hit.GetComponent<Heightmap>()) return IsExteriorLava(hitPoint) ? Surface.None : Surface.Ground;
             return ClassifyStructure(hit);
         }
 
@@ -199,14 +194,14 @@ namespace ValheimQoL
                 material == WearNTear.MaterialType.Timberwood;
         }
 
-        private static Vector3 SpawnPosition(Vector3 hitPoint, Vector3 normal, Vector3 velocity, bool ground)
+        private static Vector3 SpawnPosition(Vector3 hitPoint, Vector3 normal, Vector3 velocity)
         {
             Vector3 offset = normal.sqrMagnitude > 1e-4f && Vector3.Dot(normal, velocity) <= 0f
                 ? normal.normalized
                 : velocity.sqrMagnitude > 1e-4f ? -velocity.normalized : Vector3.up;
             Vector3 pos = hitPoint + offset * 0.15f;
             float height;
-            if (ground && !Character.InInterior(pos) && ZoneSystem.instance &&
+            if (!Character.InInterior(pos) && ZoneSystem.instance &&
                 ZoneSystem.instance.GetGroundHeight(pos, out height) && height > pos.y)
                 pos.y = height + 0.1f;
             return pos;
@@ -228,7 +223,7 @@ namespace ValheimQoL
                 return;
             }
             if (!CanDrop(state.Ammo)) return;
-            var pos = SpawnPosition(hitPoint, normal, velocity, state.Ground);
+            var pos = SpawnPosition(hitPoint, normal, velocity);
             var rot = Quaternion.Euler(0f, UnityEngine.Random.Range(0f, 360f), 0f);
             ItemDrop.DropItem(state.Ammo, 1, pos, rot);
             if (view && view.IsValid()) ZNetScene.instance.Destroy(projectile.gameObject);

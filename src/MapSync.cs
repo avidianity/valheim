@@ -34,7 +34,7 @@ namespace ValheimQoL
         // The avatar can disappear during respawn before the one-time reply.
         private static long joiningPlayer;
         private static float nextSave, nextPins, nextJoin, nextWarning;
-        private static bool stopped;
+        private static bool stopped, declined;
         internal static bool Ready { get; private set; }
 
         // Direct, non-routed RPCs bind each request to the actual connected peer.
@@ -124,7 +124,11 @@ namespace ValheimQoL
                 MapPins.BeginSession(local, ZNet.instance.GetWorldUID(), joiningPlayer);
                 Plugin.Log.LogInfo("Shared map connected. Prefix private pins with !");
             }
-            else Plugin.Log.LogWarning("Shared map unavailable. New pins stay local.");
+            else
+            {
+                declined = true;
+                Plugin.Log.LogWarning("Shared map unavailable. New pins stay local.");
+            }
         }
 
         private static void Connect(Minimap map, ZNet net)
@@ -161,7 +165,7 @@ namespace ValheimQoL
             {
                 stopped = true;
                 Diagnostics.Event(DiagEvent.MapStopped, 2);
-                Ready = false;
+                ResetClient();
                 Plugin.Log.LogError("Map sync stopped for this session: " + error);
             }
         }
@@ -170,7 +174,7 @@ namespace ValheimQoL
         {
             if (!Player.m_localPlayer || !Minimap.instance) return;
             if (net.IsServer() && !ZNet.IsOpenServer()) return;
-            if (!Ready && now >= nextJoin)
+            if (!Ready && !declined && now >= nextJoin)
             {
                 nextJoin = now + 5f;
                 Connect(Minimap.instance, net);
@@ -244,8 +248,14 @@ namespace ValheimQoL
             if (Ready && sender != null) MapExploration.Apply(local, offset, bits);
             if (clients.Count == 0) return;
             var packet = MapWire.Area(offset, bits);
+            List<ZRpc> failed = null;
             foreach (var rpc in clients.Keys)
-                if (rpc != sender) SendPayload(rpc, Area, packet);
+            {
+                if (rpc == sender) continue;
+                try { SendPayload(rpc, Area, packet); }
+                catch (Exception e) { Warn(e); (failed ?? (failed = new List<ZRpc>())).Add(rpc); }
+            }
+            if (failed != null) foreach (var rpc in failed) clients.Remove(rpc);
         }
 
         private static bool Allowed(ZRpc rpc, bool area = false)
@@ -367,11 +377,14 @@ namespace ValheimQoL
             }
             if (Ready) QueuePin(result);
             var packet = MapWire.Pin(result);
+            List<ZRpc> failed = null;
             foreach (var pair in clients)
             {
                 pair.Value.Supersede(result.Id);
-                SendPayload(pair.Key, Pin, packet);
+                try { SendPayload(pair.Key, Pin, packet); }
+                catch (Exception e) { Warn(e); (failed ?? (failed = new List<ZRpc>())).Add(pair.Key); }
             }
+            if (failed != null) foreach (var rpc in failed) clients.Remove(rpc);
         }
 
         private static void Warn(Exception e)
@@ -385,7 +398,13 @@ namespace ValheimQoL
         private static void Serve(float now)
         {
             if (store == null) return;
-            foreach (var pair in clients) pair.Value.Pump(pair.Key, store, now);
+            List<ZRpc> failed = null;
+            foreach (var pair in clients)
+            {
+                try { pair.Value.Pump(pair.Key, store, now); }
+                catch (Exception e) { Warn(e); (failed ?? (failed = new List<ZRpc>())).Add(pair.Key); }
+            }
+            if (failed != null) foreach (var rpc in failed) clients.Remove(rpc);
             CommitPins(now);
             if (now < nextSave || !store.Dirty || receipts.Count != 0) return;
             nextSave = now + 15f;
@@ -432,7 +451,7 @@ namespace ValheimQoL
         private static void ResetClient()
         {
             CartMap.ClearPositions();
-            Ready = initialPins = false;
+            Ready = initialPins = declined = false;
             upstream = null;
             joiningPlayer = 0;
             local = null;

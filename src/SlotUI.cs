@@ -19,6 +19,13 @@ namespace ValheimQoL
         private static float lastStep;
         private static bool resizeReady, navigationReady;
 
+        [HarmonyPrefix, HarmonyPatch(typeof(InventoryGui), "OnDestroy")]
+        private static void Detach()
+        {
+            firstSlot = null;
+            lastWidth = lastStep = 0f;
+        }
+
         private static bool HasPanel(InventoryGrid grid)
         {
             return resizeReady && navigationReady && SlotStorage.Active(grid.GetInventory()) &&

@@ -119,20 +119,22 @@ namespace ValheimQoL
             Check((bool)Call(t,"CheckServer",args)&&(long)args[2]>0,"enabled planting");
             Call(t,"EndPlanting",args[2],true,null);
             Call(t,"EndPlanting",args[2],false,new Exception());
-            var code=new[]{new CodeInstruction(OpCodes.Call,AccessTools.PropertyGetter(typeof(Component),"gameObject"))};
-            Check(((IEnumerable<CodeInstruction>)Call(t,"PlaceOriginal",(object)code)).Count()==2,"plant replacement IL");
-            var spawn=new CodeInstruction(OpCodes.Call,AccessTools.Method(typeof(UnityEngine.Object),"Instantiate"));
-            var il=((IEnumerable<CodeInstruction>)Call(t,"PlaceOriginal",(object)new[]{spawn})).ToArray();
-            Check(il.Length==4&&il[1].opcode==OpCodes.Dup&&il[3].Calls(AccessTools.Method(t,"MarkPlaced")),"stamp actual spawn");
+            var code=new[]{
+                new CodeInstruction(OpCodes.Call,AccessTools.PropertyGetter(typeof(Component),"gameObject")),
+                new CodeInstruction(OpCodes.Call,AccessTools.Method(typeof(UnityEngine.Object),"Instantiate"))
+            };
+            var il=((IEnumerable<CodeInstruction>)Call(t,"PlaceOriginal",(object)code)).ToArray();
+            Check(il.Length==6&&il[1].Calls(AccessTools.Method(t,"Resolve"))&&il[3].opcode==OpCodes.Dup&&il[5].Calls(AccessTools.Method(t,"MarkPlaced")),"plant replacement and stamp IL");
             var playerView=player.GetComponent<ZNetView>()??player.gameObject.AddComponent<ZNetView>();
             GameCamera.instance=new GameObject().AddComponent<GameCamera>();
             var ground=new GameObject();
             ground.AddComponent<Heightmap>();
             Physics.aim.collider=ground.AddComponent<Collider>();
             var tool=new Item{m_dropPrefab=new GameObject("Cultivator")};
+            player.rightItem=tool;
             var storeTime=new CodeInstruction(OpCodes.Stfld,AccessTools.Field(typeof(Player),"m_removePressedTime"));
             var input=((IEnumerable<CodeInstruction>)Call(typeof(MushroomPatch),"RemoveInput",(object)new[]{storeTime,storeTime})).ToArray();
-            Check(input.Length==7&&input[4].Calls(AccessTools.Method(typeof(MushroomPatch),"RemoveClick")),"one remove hook");
+            Check(input.Length==6&&input[3].Calls(AccessTools.Method(typeof(MushroomPatch),"RemoveClick")),"one remove hook");
             foreach(var ghost in table.m_pieces.Skip(1).Take(3)){
                 var recipe=ghost.GetComponent<Piece>();
                 Check(recipe.m_resources[0].m_amount==3&&recipe.m_description.Contains("60"),"patch cost and timing");
@@ -171,21 +173,24 @@ namespace ValheimQoL
                 Call(patch,"CheckSpacing",placement);
                 Check((Player.PlacementStatus)placement[1]==Player.PlacementStatus.Valid,"next patch");
                 ItemDrop.refunded=0;
+                player.rightItem=tool;
                 Physics.aim.point=new Vector3(0.3f,0,0);
-                Check((float)Call(patch,"RemoveClick",2f,player,tool,1)==2f,"outside ring");
+                Check((float)Call(patch,"RemoveClick",2f,player,1)==2f,"outside ring");
                 Physics.aim.point=new Vector3();
-                Check((float)Call(patch,"RemoveClick",2f,player,new Item{m_dropPrefab=wood},1)==2f,"wrong tool");
+                player.rightItem=new Item{m_dropPrefab=wood};
+                Check((float)Call(patch,"RemoveClick",2f,player,1)==2f,"wrong tool");
+                player.rightItem=tool;
                 Location.blocked=true;
-                Call(patch,"RemoveClick",2f,player,tool,1);
+                Call(patch,"RemoveClick",2f,player,1);
                 Location.blocked=false;
                 Check(ItemDrop.refunded==0,"protected location");
                 view.data.owner=2;
                 Location.blocked=true;
                 int denied=Seen(DiagEvent.UprootDenied);
-                Call(patch,"RemoveClick",2f,player,tool,1);
+                Call(patch,"RemoveClick",2f,player,1);
                 Location.blocked=false;
                 Check(view.requests==0&&Seen(DiagEvent.UprootDenied)==denied+1,"remote denied counted");
-                Call(patch,"RemoveClick",2f,player,tool,1);
+                Call(patch,"RemoveClick",2f,player,1);
                 Check(view.requests==1&&ItemDrop.refunded==0,"request owner only");
                 view.data.owner=1;
                 playerView.data.rightItem=0;
@@ -193,7 +198,7 @@ namespace ValheimQoL
                 Check(ItemDrop.refunded==0,"remote needs cultivator");
                 playerView.data.rightItem="Cultivator".GetStableHashCode();
                 int uprooted=Seen(DiagEvent.PatchUprooted);
-                if(view.data.prefab=="Pickable_Mushroom")Call(patch,"RemoveClick",2f,player,tool,1);
+                if(view.data.prefab=="Pickable_Mushroom")Call(patch,"RemoveClick",2f,player,1);
                 view.grant(2);view.grant(2);
                 Check(scene.removed==plant&&ItemDrop.refunded==3&&ItemDrop.refund==wood&&Seen(DiagEvent.PatchUprooted)==uprooted+1,"one refund across duplicate requests");
                 AccessTools.Method(patch,"OnDestroy").Invoke(plant.GetComponent<MushroomPatch>(),null);
@@ -386,11 +391,11 @@ namespace ValheimQoL
             Check(map.pins.Count==5 && map.pins.All(p=>p.m_icon==boat),"same position changed type");
             CartMap.ClearPositions();Call(t,"Render",args);
             Check(map.pins.Count==0,"boat disconnect cleanup");
-            Call(t,"Reset");
+            Call(t,"Reset",new object[]{null});
         }
         static void Carts(){
             var t=typeof(CartMap);
-            Call(t,"Reset");MapSync.packets.Clear();
+            Call(t,"Reset",new object[]{null});MapSync.packets.Clear();
             var zdo=new ZDO{position=new Vector3(6,7,8)};
             ZDOMan.instance.carts.Add(zdo);CartMap.SubscriberJoined();CartMap.Tick(10);
             var map=new Minimap();var args=new object[]{map,map.pins,false};
@@ -427,7 +432,7 @@ namespace ValheimQoL
             ZNet.instance.host=true;
             ZDOMan.instance.fail=true;CartMap.Tick(52);
             Check(Diagnostics.events.Contains(DiagEvent.CartFailure),"failed scan isolated");
-            ZDOMan.instance.fail=false;Call(t,"Reset");
+            ZDOMan.instance.fail=false;Call(t,"Reset",new object[]{null});
         }
     }
 }

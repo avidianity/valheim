@@ -121,7 +121,9 @@ namespace ValheimQoL
         internal static void Elapsed(DiagEvent code, long start)
         {
             if (start == 0 || !Allows(code)) return;
-            int us = (int)Math.Min(int.MaxValue, (Stopwatch.GetTimestamp() - start) * 1000000.0 / Stopwatch.Frequency);
+            long delta = Stopwatch.GetTimestamp() - start;
+            if (delta < 0) delta = 0;
+            int us = (int)Math.Min(int.MaxValue, delta * 1000000.0 / Stopwatch.Frequency);
             int i = (int)code;
             if (metrics[i].Count == int.MaxValue) return;
             ++metrics[i].Count;

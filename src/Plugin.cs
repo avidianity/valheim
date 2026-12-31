@@ -22,6 +22,7 @@ namespace ValheimQoL
         internal static BepInEx.Logging.ManualLogSource Log;
         internal static bool CameraDiagnostics;
         private static bool dirty;
+        private Harmony harmony;
 
         // Reuse Valheim's own chat, menu, cutscene and teleport checks.
         private static readonly System.Func<Player, bool> TakeInput =
@@ -78,14 +79,16 @@ namespace ValheimQoL
             PerformanceSamples = Config.Bind("Diagnostics", "PerformanceSamples", true,
                 "Collect bounded runtime summaries and spike context in active worlds.").Value;
             Diagnostics.Start(Config);
-            var harmony = new Harmony(Id);
+            harmony = new Harmony(Id);
             try { harmony.PatchAll(typeof(Plugin).Assembly); }
             catch (System.Exception error)
             {
+                enabled = false;
                 Diagnostics.Event(DiagEvent.PatchFailure);
                 Diagnostics.Stop();
                 Log.LogError(error);
                 harmony.UnpatchSelf();
+                harmony = null;
                 throw;
             }
             if (PerformanceSamples && Diagnostics.Allows(DiagEvent.FrameWindow))
@@ -99,7 +102,11 @@ namespace ValheimQoL
 
         internal static void MarkDirty() { dirty = true; }
 
-        private void OnDestroy() { Diagnostics.Stop(); }
+        private void OnDestroy()
+        {
+            if (harmony != null) { harmony.UnpatchSelf(); harmony = null; }
+            Diagnostics.Stop();
+        }
         private void OnApplicationQuit() { Diagnostics.Stop(); }
 
         private void LateUpdate()

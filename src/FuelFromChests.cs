@@ -14,6 +14,7 @@ namespace ValheimQoL
         private static Fireplace waiting;
         private static Container source;
         private static float deadline;
+        private static float nextRequest;
 
         [HarmonyPostfix, HarmonyPatch(typeof(Fireplace), "Awake")]
         private static void Register(Fireplace __instance, ZNetView ___m_nview)
@@ -99,7 +100,9 @@ namespace ValheimQoL
         {
             waiting = fire;
             source = chest;
-            deadline = Time.unscaledTime + 2f;
+            float now = Time.unscaledTime;
+            deadline = now + 2f;
+            nextRequest = now + 0.25f;
             Diagnostics.Count(DiagEvent.DepositWaiting);
         }
 
@@ -129,7 +132,17 @@ namespace ValheimQoL
                 }
                 var view = fire.GetComponent<ZNetView>();
                 var storage = chest.GetComponent<ZNetView>();
-                if (!Owned(view) || !Owned(storage)) return;
+                if (!Owned(view) || !Owned(storage))
+                {
+                    float now = Time.unscaledTime;
+                    if (now >= nextRequest)
+                    {
+                        nextRequest = now + 0.25f;
+                        if (view && view.IsValid() && !view.IsOwner()) view.InvokeRPC(QuickDeposit.Request);
+                        if (storage && storage.IsValid() && !storage.IsOwner()) BuildChests.PrepareChest(chest, __instance, null);
+                    }
+                    return;
+                }
                 if (!ChestState.Current(chest, storage.GetZDO().DataRevision)) return;
                 Reset();
                 if (CanFill(fire, view, __instance) && BuildChests.PrepareChest(chest, __instance, null))

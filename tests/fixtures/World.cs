@@ -47,13 +47,15 @@ class ZNet : Component {
     public ZRpc GetServerRPC(){return upstream;}
 }
 class ZNetScene : Component {
+    public GameObject removed;
+    public void Destroy(GameObject go){removed=go;}
     public static ZNetScene instance;
     public int NrOfInstances(){return 45;}
     public Dictionary<string,GameObject> prefabs=new Dictionary<string,GameObject>();
     public GameObject GetPrefab(string key){GameObject obj;return prefabs.TryGetValue(key,out obj)?obj:null;}
 }
 struct ZDOID { public int id; }
-class ZDOVars { public static int s_inUse=1,s_cheatedQueued=2,s_fuel=3,s_forward=4,s_rudder=5; }
+class ZDOVars { public static int s_rightItem=6,s_inUse=1,s_cheatedQueued=2,s_fuel=3,s_forward=4,s_rudder=5; }
 class ZDO {
     public long owner=1;
     public float fuel;
@@ -67,7 +69,8 @@ class ZDO {
     public uint DataRevision;
     public Vector3 position;
     public ZDOID m_uid;
-    public int GetInt(int key,int d){return inUse;}
+    public int rightItem;
+    public int GetInt(int key,int d){return key==ZDOVars.s_rightItem?rightItem:inUse;}
     private readonly HashSet<int> flags=new HashSet<int>();
     public void Set(int key,bool value){if(value)flags.Add(key);else flags.Remove(key);}
     public bool GetBool(int key,bool d){return flags.Contains(key)||cheated;}
@@ -140,7 +143,7 @@ class Piece : Component {
         public bool m_recover;
     }
 }
-class Pickable : Component { public GameObject m_itemPrefab; public float m_respawnTimeMinutes; }
+class Pickable : Component { public bool picked; private void SetPicked(bool state){picked=state;} public GameObject m_itemPrefab; public float m_respawnTimeMinutes; }
 interface Interactable {}
 class Switch:Component,Interactable {}
 class Container:Component,Interactable {

@@ -20,6 +20,11 @@ class ObjectDB {
     public GameObject GetItemPrefab(string id){return items[id];}
 }
 class ItemDrop : Component {
+    public static int refunded;
+    public static GameObject refund;
+    public static ItemDrop DropItem(ItemData item,int count,Vector3 p,Quaternion r){
+        refunded+=count;refund=item.m_dropPrefab;return refund.GetComponent<ItemDrop>();
+    }
     public ItemData m_itemData=new ItemData();
     public class ItemData {
         public enum ItemType {Helmet,Chest,Legs,Shoulder,Utility,Trinket,Material,Consumable,Ammo,AmmoNonEquipable,Trophy}
@@ -103,6 +108,8 @@ class Inventory {
 class TombStone:Component {}
 class Humanoid:Component {}
 class Player:Humanoid {
+    public float m_maxPlaceDistance=5,m_removePressedTime;
+    public int m_placeRayMask;
     public enum PlacementStatus { Valid, Invalid, MoreSpace }
     public static Player m_localPlayer;
     public Inventory inventory=new Inventory();

@@ -52,9 +52,9 @@ namespace ValheimQoL
             Add("BlueberryBush", "Blueberry bush", 5);
             Add("CloudberryBush", "Cloudberry bush", 5);
             Add("LingonberryBush", "Lingonberry bush", 5);
-            Add("Pickable_Mushroom", "Red mushroom patch", 3);
-            Add("Pickable_Mushroom_yellow", "Yellow mushroom patch", 3);
-            Add("Pickable_Mushroom_blue", "Blue mushroom patch", 3);
+            Add("Pickable_Mushroom", "Red mushroom patch", MushroomPatch.Cost);
+            Add("Pickable_Mushroom_yellow", "Yellow mushroom patch", MushroomPatch.Cost);
+            Add("Pickable_Mushroom_blue", "Blue mushroom patch", MushroomPatch.Cost);
             Add("Pickable_Thistle", "Thistle patch", 5);
             Add("Pickable_Dandelion", "Dandelion patch", 5);
             Add("Pickable_SmokePuff", "Smoke puff patch", 5);
@@ -109,7 +109,7 @@ namespace ValheimQoL
             bool mushroom = MushroomPatch.IsMushroom(prefab.GetStableHashCode());
             if (mushroom) recipe.AddComponent<MushroomPreview>();
             piece.m_description = mushroom
-                ? "Marked patch. Regrows after harvest in " + MushroomPatch.Minutes + " minutes."
+                ? "Marked patch. First harvest and regrowth in " + MushroomPatch.Minutes + " minutes. Use Remove inside the ring to uproot."
                 : pickable && pickable.m_respawnTimeMinutes > 0f
                 ? "Regrows after harvest in " + pickable.m_respawnTimeMinutes + " minutes."
                 : "Places a full-sized " + label.ToLowerInvariant() + ".";

@@ -17,6 +17,7 @@ namespace UnityEngine
     // Only the roll axis is needed by the deterministic clearance tests.
     partial struct Quaternion
     {
+        public static Quaternion identity;
         public static Quaternion LookRotation(Vector3 heading,Vector3 up){return new Quaternion();}
         public static Quaternion AngleAxis(float angle,Vector3 axis){return new Quaternion{bank=angle};}
         public static Quaternion operator *(Quaternion a,Quaternion b){return new Quaternion{bank=a.bank+b.bank};}
@@ -39,8 +40,11 @@ namespace UnityEngine
             result.Clear();result.Add(gameObject.GetComponent<T>());
         }
     }
+    struct RaycastHit { public Collider collider; public Vector3 point; }
     static class Physics
     {
+        public static RaycastHit aim;
+        public static bool Raycast(Vector3 p,Vector3 d,out RaycastHit hit,float range,int mask){hit=aim;return hit.collider;}
         public static Collider obstacle;
         public static bool saturated,fail;
         public static int OverlapSphereNonAlloc(Vector3 p,float r,Collider[] dst,int layers,QueryTriggerInteraction mode){

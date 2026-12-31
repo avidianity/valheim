@@ -31,7 +31,8 @@ namespace ValheimQoL
         BoatStabilized, BoatCapsized, BoatObstructed, BoatRecovered, BoatPhysicsFailure,
         BoatRecoveryTiming, BoatQueryFull, ActionSpeedMaintained,
         FrameWindow, ClientFps, FixedWindow, PhysicsWindow, RuntimeMemory, RuntimeWorld,
-        RuntimeNetwork, WorldSave, RuntimeSpike, SpikeContext, SamplerFailure, ScriptWindow, FixedTailWindow
+        RuntimeNetwork, WorldSave, RuntimeSpike, SpikeContext, SamplerFailure, ScriptWindow, FixedTailWindow,
+        PatchUprooted, UprootDenied
     }
 
     internal struct DiagRecord

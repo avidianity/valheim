@@ -82,6 +82,16 @@ foreach ($method in $plugin.Types.Methods) {
                         throw 'Review planting prefab selection before building for this game version'
                     }
                 }
+                'UpdatePlacement' {
+                    $removeWrites = @($il | Where-Object { $_.OpCode.Name -eq 'stfld' -and $_.Operand.Name -eq 'm_removePressedTime' })
+                    $rightHand = @($il | Where-Object { $_.Operand.Name -eq 'GetRightItem' -and $_.Next.OpCode.Name -eq 'stloc.0' })
+                    if (!$removeWrites.Count -or $removeWrites[0].Previous.Operand.Name -ne 'get_time' -or
+                        !$rightHand.Count -or $rightHand[0].Offset -ge $removeWrites[0].Offset -or
+                        !($gameTypes.GetType('Pickable').Methods | Where-Object {
+                            $_.Name -eq 'SetPicked' -and !$_.IsStatic -and $_.Parameters.Count -eq 1 -and
+                            $_.Parameters[0].ParameterType.FullName -eq 'System.Boolean' -and $_.ReturnType.FullName -eq 'System.Void'
+                        })) { throw 'Review mushroom removal input and initial growth timer' }
+                }
                 'UpdateGui' {
                     $resize = @($il | Where-Object {
                         $_.Operand.FullName -eq 'System.Void UnityEngine.RectTransform::SetSizeWithCurrentAnchors(UnityEngine.RectTransform/Axis,System.Single)'

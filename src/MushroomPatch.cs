@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using HarmonyLib;
+using System.Reflection.Emit;
 using UnityEngine;
 
 namespace ValheimQoL
@@ -11,6 +12,14 @@ namespace ValheimQoL
     internal sealed class MushroomPatch : MonoBehaviour
     {
         internal const int Minutes = 60;
+        internal const int Cost = 3;
+        private const string Uproot = "ValheimQoL_Uproot";
+        private static readonly int Cultivator = "Cultivator".GetStableHashCode();
+        private static readonly System.Action<Pickable, bool> SetPicked =
+            (System.Action<Pickable, bool>)System.Delegate.CreateDelegate(typeof(System.Action<Pickable, bool>),
+                AccessTools.Method(typeof(Pickable), "SetPicked", new[] { typeof(bool) }));
+        private ZNetView view;
+        private bool removed;
         private static readonly int Planted = "avidianity.valheim.mushroom".GetStableHashCode();
         private static readonly int Red = "Pickable_Mushroom".GetStableHashCode();
         private static readonly int Yellow = "Pickable_Mushroom_yellow".GetStableHashCode();
@@ -28,8 +37,13 @@ namespace ValheimQoL
         internal static void Mark(ZNetView view)
         {
             if (!view || !view.IsValid() || !view.IsOwner() || !IsMushroom(view.GetZDO().GetPrefab())) return;
+            var crop = view.GetComponent<Pickable>();
+            if (!crop) return;
             view.GetZDO().Set(Planted, true);
-            Restore(view.GetComponent<Pickable>(), view);
+            // A full refund plus an instant first harvest would produce free
+            // mushrooms on every replant. Start the native timer only once.
+            SetPicked(crop, true);
+            Restore(crop, view);
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Pickable), "Awake")]
@@ -39,12 +53,105 @@ namespace ValheimQoL
             var data = ___m_nview.GetZDO();
             if (!IsMushroom(data.GetPrefab()) || !data.GetBool(Planted, false)) return;
             __instance.m_respawnTimeMinutes = Minutes;
-            if (Application.isBatchMode || __instance.GetComponent<MushroomPatch>()) return;
+            if (__instance.GetComponent<MushroomPatch>()) return;
 
             var patch = __instance.gameObject.AddComponent<MushroomPatch>();
             patch.center = __instance.transform.position;
+            patch.view = ___m_nview;
+            patch.view.Register(Uproot, patch.Request);
+            if (Application.isBatchMode) return;
             Loaded.Add(patch);
             patch.DrawRing();
+        }
+
+        // Intercept the one timestamp written on Remove release, after vanilla
+        // menu, copy-piece and input checks. Leave every other click untouched.
+        [HarmonyTranspiler, HarmonyPatch(typeof(Player), "UpdatePlacement")]
+        private static IEnumerable<CodeInstruction> RemoveInput(IEnumerable<CodeInstruction> instructions)
+        {
+            var pressed = AccessTools.Field(typeof(Player), "m_removePressedTime");
+            bool hooked = false;
+            foreach (var op in instructions)
+            {
+                if (!hooked && op.StoresField(pressed))
+                {
+                    hooked = true;
+                    yield return new CodeInstruction(OpCodes.Ldarg_0);
+                    yield return new CodeInstruction(OpCodes.Ldloc_0);
+                    yield return new CodeInstruction(OpCodes.Ldarg_0);
+                    yield return new CodeInstruction(OpCodes.Ldfld, AccessTools.Field(typeof(Player), "m_placeRayMask"));
+                    yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(MushroomPatch), "RemoveClick"));
+                }
+                yield return op;
+            }
+        }
+
+        private static float RemoveClick(float time, Player player, ItemDrop.ItemData tool, int mask)
+        {
+            if (Loaded.Count == 0 || player != Player.m_localPlayer || tool == null ||
+                !tool.m_dropPrefab || tool.m_dropPrefab.name != "Cultivator" ||
+                !GameCamera.instance || !FeatureHandshake.PlantingAllowed) return time;
+            var camera = GameCamera.instance.transform;
+            RaycastHit hit;
+            if (!Physics.Raycast(camera.position, camera.forward, out hit, 50f, mask)) return time;
+
+            var target = hit.collider.GetComponentInParent<MushroomPatch>();
+            if (!target && hit.collider.GetComponent<Heightmap>())
+            {
+                // A picked mushroom has no visible model. Aim at the terrain instead.
+                float best = 0.25f * 0.25f;
+                foreach (var patch in Loaded)
+                {
+                    float x = patch.center.x - hit.point.x, z = patch.center.z - hit.point.z;
+                    float distance = x*x + z*z;
+                    if (distance > best || System.Math.Abs(patch.center.y - hit.point.y) > 0.5f) continue;
+                    target = patch;
+                    best = distance;
+                }
+            }
+            if (!target || !target.view || !target.view.IsValid()) return time;
+            if (target.view.IsOwner()) target.Remove(player);
+            else if (target.Allowed(player)) target.view.InvokeRPC(Uproot);
+            return -9999f;
+        }
+
+        private bool Allowed(Player player)
+        {
+            return FeatureHandshake.PlantingAllowed && player && !player.IsDead() && !player.IsTeleporting() &&
+                Vector3.Distance(player.transform.position, center) <= player.m_maxPlaceDistance &&
+                !Location.IsInsideNoBuildLocation(center) && BuildChests.WardAccess(player, center);
+        }
+
+        private void Request(long sender)
+        {
+            if (!view || !view.IsValid() || !view.IsOwner() || removed || sender == 0) return;
+            var player = BuildChests.Requester(sender);
+            var avatar = player ? player.GetComponent<ZNetView>() : null;
+            if (avatar && avatar.IsValid() && avatar.GetZDO().GetInt(ZDOVars.s_rightItem, 0) == Cultivator)
+                Remove(player);
+        }
+
+        private void Remove(Player player)
+        {
+            if (removed || !view || !view.IsValid() || !view.IsOwner()) return;
+            var data = view.GetZDO();
+            if (!data.GetBool(Planted, false) || !IsMushroom(data.GetPrefab()) || !Allowed(player))
+            {
+                Diagnostics.Count(DiagEvent.UprootDenied);
+                return;
+            }
+            var prefab = GetComponent<Pickable>().m_itemPrefab;
+            var item = prefab ? prefab.GetComponent<ItemDrop>() : null;
+            if (!item || !ZNetScene.instance) return;
+            var refund = item.m_itemData.Clone();
+            refund.m_dropPrefab = prefab;
+            // Only the current owner issues a single world drop, even for
+            // simultaneous requests. Invalidate the tag before spawning it.
+            removed = true;
+            data.Set(Planted, false);
+            ItemDrop.DropItem(refund, Cost, center + Vector3.up * 0.35f, Quaternion.identity);
+            ZNetScene.instance.Destroy(gameObject);
+            Diagnostics.Count(DiagEvent.PatchUprooted);
         }
 
         // Keep the line outside the mushroom model that Pickable hides on harvest.

@@ -63,6 +63,7 @@ namespace UnityEngine
 
     class Transform : Component
     {
+        public Vector3 forward;
         public Transform parent;
         public Vector3 localScale;
         public Vector3 position;
@@ -211,7 +212,9 @@ class Hud : Component {
     public static bool InRadial(){return false;}
     public static bool IsPieceSelectionVisible(){return false;}
 }
-class GameCamera {public static bool InFreeFly(){return false;}}
+class Heightmap:Component {}
+class Location {public static bool blocked; public static bool IsInsideNoBuildLocation(Vector3 p){return blocked;}}
+class GameCamera:Component {public static GameCamera instance;public static bool InFreeFly(){return false;}}
 class Game {public static int m_worldLevel=0;}
 class MessageHud {public enum MessageType{TopLeft,Center}}
 class ZLog {public static void Log(string text){} public static void LogWarning(string text){}}

@@ -85,7 +85,7 @@ without a valid update. The limits are 512 carts and 512 boats per world.
 
 ## Shared map
 
-Install 0.5.3 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.5.4 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -293,9 +293,14 @@ the BepInEx log for the actual recipe count after joining a world.
 
 New mushroom patches keep a small gold ring on the ground even after picking.
 Keep patch centers at least half a meter apart. When the mushroom appears,
-press **E** to pick it. It regrows after 60 minutes of world time. Wild
+press **E** to pick it. The first harvest and each regrowth take 60 minutes
+of world time. Wild
 mushrooms and older unmarked patches keep their original timing because
 older saves do not record which mushrooms were planted.
+
+With a cultivator equipped, aim inside the ring and press Remove (middle
+mouse by default) to uproot the patch, even between harvests. Three matching
+mushrooms drop on the ground. Ward and building restrictions still apply.
 
 Harvest amounts and other plants' respawn times follow the original prefabs. The last four trees appear mature immediately.
 Plants are not refundable build pieces and some cannot be removed with tools.

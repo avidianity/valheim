@@ -72,6 +72,7 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 | CameraFrames | Frames, mean and peak frame microseconds, frames over 50 ms |
 | CameraClip | Near plane in millimetres, changes, hidden renderer count (Debug) |
 | PlantRecipes | Registered recipes |
+| PatchUprooted, UprootDenied | Mushroom patches removed and removal attempts denied by owner checks |
 | BuildFailure, ChestMismatch | Failure stage (planning 1, placement 2) or requested and observed debit |
 | CraftPaid, CraftMissing, CraftWaiting | Crafts charged to storage, attempts missing materials, attempts waiting for ownership |
 | CraftFailure, CraftTiming | Exceptions during crafting and duration of station completion attempts |

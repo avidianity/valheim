@@ -122,6 +122,7 @@ namespace ValheimQoL
 
         private struct PlacementState
         {
+            internal bool Entered;
             internal BuildPayment Previous;
             internal bool PreviousPlanting;
             internal long Start;
@@ -138,7 +139,10 @@ namespace ValheimQoL
         [HarmonyPrefix, HarmonyPatch(typeof(Player), "TryPlacePiece")]
         private static void BeginPlacement(out PlacementState __state)
         {
-            __state = new PlacementState { Previous = active, PreviousPlanting = activePlanting, Start = Diagnostics.StartTimer() };
+            __state = new PlacementState
+            {
+                Entered = true, Previous = active, PreviousPlanting = activePlanting, Start = Diagnostics.StartTimer()
+            };
             active = null;
             activePlanting = false;
         }
@@ -146,12 +150,14 @@ namespace ValheimQoL
         [HarmonyFinalizer, HarmonyPatch(typeof(Player), "TryPlacePiece")]
         private static void EndPlacement(PlacementState __state, Exception __exception)
         {
+            if (!__state.Entered) return;
             bool planned = active != null;
+            bool planting = activePlanting;
             if (planned) BuildChests.EndIntent();
             active = __state.Previous;
             activePlanting = __state.PreviousPlanting;
             if (!planned) return;
-            Diagnostics.Elapsed(DiagEvent.BuildTiming, __state.Start);
+            if (!planting) Diagnostics.Elapsed(DiagEvent.BuildTiming, __state.Start);
             if (__exception != null) Diagnostics.Event(DiagEvent.BuildFailure, 2);
         }
 
@@ -206,13 +212,21 @@ namespace ValheimQoL
             if (payment.Plan(bag, sources)) return true;
             var chests = BuildChests.Nearby(player, true, null, planting);
             foreach (var chest in chests) sources.Add(chest.GetInventory());
-            if (!payment.Plan(bag, sources)) return Reject(player, "$msg_missingrequirement", DiagEvent.BuildMissing);
+            if (!payment.Plan(bag, sources))
+                return BuildChests.SkippedStale
+                    ? Reject(player, WaitMessage(planting), DiagEvent.ChestWaiting)
+                    : Reject(player, "$msg_missingrequirement", DiagEvent.BuildMissing);
             if (!PrepareSources(chests, player, payment, sources, null, planting))
-                return Reject(player, planting ? "Waiting for chest access. Try planting again." : "Waiting for chest access. Try building again.", DiagEvent.ChestWaiting);
+                return Reject(player, WaitMessage(planting), DiagEvent.ChestWaiting);
             if (!payment.Plan(bag, sources)) return Reject(player, "$msg_missingrequirement", DiagEvent.BuildMissing);
             payment.Requirements = piece.m_resources;
             plan = payment;
             return true;
+        }
+
+        private static string WaitMessage(bool planting)
+        {
+            return planting ? "Waiting for chest access. Try planting again." : "Waiting for chest access. Try building again.";
         }
 
         internal static bool PrepareSources(List<Container> chests, Player player, BuildPayment payment, List<Inventory> sources,

@@ -147,7 +147,7 @@ namespace ValheimQoL
         private static bool CheckServer(Player __instance, Piece __0, out long __state)
         {
             __state = 0;
-            if (!Originals.ContainsKey(__0.gameObject)) return true;
+            if (!__0 || !Originals.ContainsKey(__0.gameObject)) return true;
             if (FeatureHandshake.PlantingAllowed)
             {
                 __state = Diagnostics.StartTimer();

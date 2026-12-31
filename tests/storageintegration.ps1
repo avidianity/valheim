@@ -74,7 +74,8 @@ namespace ValheimQoL {
     class UITooltip:Component { public string m_text="Bronze"; }
     class MessageHud { public enum MessageType { TopLeft } }
     class PieceTable:Component {}
-    class ZNetScene {
+    class ZNetScene:Component {
+        public static ZNetScene instance;
         public ItemDrop hammer=new ItemDrop("Hammer",1);
         public ItemDrop cultivator=new ItemDrop("Cultivator",1);
         public Component GetPrefab(string name){return name=="Cultivator"?cultivator:hammer;}
@@ -257,7 +258,10 @@ namespace ValheimQoL {
             Check(excluded.view.handlers.Count==0,"private chest registration");
             var scan=BuildChests.Nearby(p,false);
             Check(scan.Count==1,"nearby chest");
-            BuildChests.ClearWorld();
+            ZNetScene.instance=new ZNetScene();
+            BuildChests.ClearWorld(new ZNetScene());
+            Check(BuildChests.Nearby(p,false).Count==1,"stale scene did not clear active chests");
+            BuildChests.ClearWorld(ZNetScene.instance);
             Check(scan.Count==0 && BuildChests.Nearby(p,false).Count==0,"release world chest references");
             chest.view.handlers.Clear();Register(chest);
             chest.view.data.busy=1;Call(access,"UseChanged",chest.view);
@@ -417,14 +421,19 @@ namespace ValheimQoL {
             Call(build,"AfterPlace",false);
             Call(build,"EndPlacement",scope[0],null);
             stored.m_cheated=false;
-            // Stale chest is skipped for planting.
+            // Stale chest is skipped for planting and triggers wait message when needed.
             chest.Sync(2,true);
             Check(!BuildChests.Nearby(p,true,null,true).Contains(chest)&&BuildChests.SkippedStale,"stale plant chest");
             Check(!BuildChests.PrepareChest(chest,p,null,true),"stale prepare plant");
+            Check(!(bool)Call(build,"AuthorizeBuild",p,carrot)&&p.message.Contains("Try planting again"),"stale plant waits");
             chest.Sync(2);
-            // Missing materials and backpack-only planting.
+            // Missing materials, IsKnown exclusion, and backpack-only planting.
             var pricey=new Piece{m_resources=new[]{new Piece.Requirement("CarrotSeeds",10)}};
             Check(!(bool)Call(build,"AuthorizeBuild",p,pricey),"missing plant seeds");
+            object[] knownState={p,Player.RequirementMode.IsKnown,null};Call(build,"Requirements",knownState);
+            object[] knownCount={p.bag,"CarrotSeeds",-1,true,1};Call(build,"Count",knownCount);
+            Check((int)knownCount[4]==1,"IsKnown excludes chest seeds");
+            Call(build,"EndRequirements",knownState[2]);
             var single=new Piece{m_resources=new[]{new Piece.Requirement("CarrotSeeds",1)}};
             Check((bool)Call(build,"AuthorizeBuild",p,single),"backpack-only plant");
             // Config gates: ChestPlanting=false disables planting; ChestBuilding=false keeps ChestPlanting working.
@@ -438,6 +447,11 @@ namespace ValheimQoL {
             Plugin.ChestBuilding=false;Plugin.ChestCrafting=false;Plugin.ChestPlanting=true;
             Register(plantOnly);
             Check(plantOnly.view.handlers.Count==1&&plantOnly.view.handlers.ContainsKey("ValheimQoL.RequestPlantChest"),"plant-only RPC registration");
+            Check(BuildChests.Nearby(p,false,null,true).Contains(chest),"plant scan works with ChestBuilding=false");
+            object[] pOnlyState={p,Player.RequirementMode.CanBuild,null};Call(build,"Requirements",pOnlyState);
+            object[] pOnlyCount={p.bag,"CarrotSeeds",-1,true,1};Call(build,"Count",pOnlyCount);
+            Check((int)pOnlyCount[4]==3,"plant requirements work with ChestBuilding=false");
+            Call(build,"EndRequirements",pOnlyState[2]);
             Call(access,"Forget",plantOnly.view);
             Plugin.ChestBuilding=true;Plugin.ChestCrafting=true;
             FeatureHandshake.CompatibleWorld=false;

@@ -241,8 +241,9 @@ namespace ValheimQoL
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "OnDestroy")]
-        internal static void ClearWorld()
+        internal static void ClearWorld(ZNetScene __instance = null)
         {
+            if (__instance && ZNetScene.instance && !ReferenceEquals(ZNetScene.instance, __instance)) return;
             EndIntent();
             Storage.Clear();
             Open.Clear();

@@ -42,6 +42,7 @@ namespace ValheimQoL
             var crop = view.GetComponent<Pickable>();
             if (!crop) return;
             view.GetZDO().Set(Planted, true);
+            crop.m_respawnTimeMinutes = Minutes;
             // A full refund plus an instant first harvest would produce free
             // mushrooms on every replant. Start the native timer only once,
             // and sync m_pickedTime so UpdateRespawn does not overwrite it.
@@ -53,7 +54,7 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(Pickable), "Awake")]
         private static void Restore(Pickable __instance, ZNetView ___m_nview)
         {
-            if (!Plugin.PlantingEnabled || !__instance || !___m_nview || !___m_nview.IsValid()) return;
+            if (!FeatureHandshake.PlantingAllowed || !__instance || !___m_nview || !___m_nview.IsValid()) return;
             var data = ___m_nview.GetZDO();
             if (!IsMushroom(data.GetPrefab()) || !data.GetBool(Planted, false)) return;
             __instance.m_respawnTimeMinutes = Minutes;
@@ -128,6 +129,7 @@ namespace ValheimQoL
         private bool Allowed(Player player)
         {
             return FeatureHandshake.PlantingAllowed && player && !player.IsDead() && !player.IsTeleporting() &&
+                player.GetPlayerID() != 0 &&
                 Vector3.Distance(player.transform.position, center) <= player.m_maxPlaceDistance &&
                 !Location.IsInsideNoBuildLocation(center) && BuildChests.WardAccess(player, center);
         }
@@ -139,6 +141,7 @@ namespace ValheimQoL
             var avatar = player ? player.GetComponent<ZNetView>() : null;
             if (avatar && avatar.IsValid() && avatar.GetZDO().GetInt(ZDOVars.s_rightItem, 0) == Cultivator)
                 Remove(player);
+            else Diagnostics.Count(DiagEvent.UprootDenied);
         }
 
         private void Remove(Player player)
@@ -159,7 +162,11 @@ namespace ValheimQoL
             // simultaneous requests. Invalidate the tag before spawning it.
             removed = true;
             data.Set(Planted, false);
-            ItemDrop.DropItem(refund, Cost, center + Vector3.up * 0.35f, Quaternion.identity);
+            var drop = center;
+            float height;
+            if (ZoneSystem.instance && ZoneSystem.instance.GetGroundHeight(drop, out height) && height > drop.y)
+                drop.y = height;
+            ItemDrop.DropItem(refund, Cost, drop + Vector3.up * 0.35f, Quaternion.identity);
             ZNetScene.instance.Destroy(gameObject);
             Diagnostics.Count(DiagEvent.PatchUprooted);
         }

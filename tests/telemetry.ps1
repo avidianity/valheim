@@ -14,7 +14,7 @@ try {
         'CartPopulation','BoatPopulation','CartSent','CartReceived','CartRendered','CartExpired','CartInvalid',
         'CartSendFailed','CartFailure','MeleeTiming','MeleeRaised','MeleeLowered','MeleeFallback',
         'ChestRefuel','RefuelRejected','BoatStabilized','BoatCapsized','BoatObstructed','BoatRecovered','BoatPhysicsFailure',
-        'BoatRecoveryTiming','BoatQueryFull','ActionSpeedMaintained','PlantPaid')
+        'BoatRecoveryTiming','BoatQueryFull','ActionSpeedMaintained','PatchUprooted','UprootDenied','PlantPaid')
     foreach ($name in $names) {
         Assert-Probe (Invoke-Diagnostic Allows ([Enum]::Parse($events,$name))) "Missing at Info level $name"
     }

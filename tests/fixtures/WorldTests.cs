@@ -187,9 +187,10 @@ namespace ValheimQoL
                 view.grant(2);
                 Check(ItemDrop.refunded==0,"remote needs cultivator");
                 playerView.data.rightItem="Cultivator".GetStableHashCode();
+                int uprooted=Seen(DiagEvent.PatchUprooted);
                 if(view.data.prefab=="Pickable_Mushroom")Call(patch,"RemoveClick",2f,player,tool,1);
                 view.grant(2);view.grant(2);
-                Check(scene.removed==plant&&ItemDrop.refunded==3&&ItemDrop.refund==wood,"one refund across duplicate requests");
+                Check(scene.removed==plant&&ItemDrop.refunded==3&&ItemDrop.refund==wood&&Seen(DiagEvent.PatchUprooted)==uprooted+1,"one refund across duplicate requests");
                 AccessTools.Method(patch,"OnDestroy").Invoke(plant.GetComponent<MushroomPatch>(),null);
                 Check(!ring.sharedMaterial,"release ring material");
             }
@@ -202,6 +203,12 @@ namespace ValheimQoL
             lingeringView.data.prefab="Pickable_Mushroom";
             Call(t,"MarkPlaced",lingering,table.m_pieces[1].GetComponent<Piece>());
             var lingeringRing=LineRenderer.last;
+            var second=new GameObject();
+            second.AddComponent<Pickable>();
+            second.AddComponent<ZNetView>().data.prefab="Pickable_Mushroom";
+            Call(t,"MarkPlaced",second,table.m_pieces[1].GetComponent<Piece>());
+            AccessTools.Method(typeof(MushroomPatch),"OnDestroy").Invoke(second.GetComponent<MushroomPatch>(),null);
+            Check(lingeringRing.sharedMaterial,"destroying one patch keeps shared ring material");
             Call(typeof(MushroomPatch),"ClearWorld",new GameObject().AddComponent<ZNetScene>());
             Check(lingeringRing.sharedMaterial,"old scene destroy keeps active ring");
             Call(typeof(MushroomPatch),"ClearWorld",scene);

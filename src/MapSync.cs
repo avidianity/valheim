@@ -33,7 +33,7 @@ namespace ValheimQoL
         private static ZRpc upstream;
         // The avatar can disappear during respawn before the one-time reply.
         private static long joiningPlayer;
-        private static float nextSave, nextPins, nextJoin, nextWarning;
+        private static double nextSave, nextPins, nextJoin, nextWarning;
         private static bool stopped, declined;
         internal static bool Ready { get; private set; }
 
@@ -68,6 +68,9 @@ namespace ValheimQoL
             var net = ZNet.instance;
             if (!net || !net.IsServer() || ZNet.GetWorldIfIsHost() == null) return false;
             string file = Path.Combine(Paths.ConfigPath, "ValheimQoL", net.GetWorldUID() + ".map");
+            if (Application.isBatchMode && pixels != 2048 * 2048 &&
+                !File.Exists(file) && !File.Exists(file + ".bak"))
+                return false;
             try
             {
                 store = new MapStore(file, pixels);
@@ -170,7 +173,7 @@ namespace ValheimQoL
             if (!net || stopped) return;
             try
             {
-                float now = Time.unscaledTime;
+                double now = Time.unscaledTimeAsDouble;
                 if (net.IsServer()) Serve(now);
                 TickClient(net, now);
             }
@@ -183,19 +186,19 @@ namespace ValheimQoL
             }
         }
 
-        private static void TickClient(ZNet net, float now)
+        private static void TickClient(ZNet net, double now)
         {
             if (!Player.m_localPlayer || !Minimap.instance) return;
             if (net.IsServer() && !ZNet.IsOpenServer()) return;
             if (!Ready && !declined && now >= nextJoin)
             {
-                nextJoin = now + 5f;
+                nextJoin = now + 5.0;
                 Connect(Minimap.instance, net);
             }
             if (Ready && local) UpdateLocal(now);
         }
 
-        private static void UpdateLocal(float now)
+        private static void UpdateLocal(double now)
         {
             MapPins.Reloaded(local); // Also handle a standalone ClearPins call.
             MapExploration.Tick(local);
@@ -206,13 +209,13 @@ namespace ValheimQoL
                 if (update.Value != null) MapPins.Apply(local, update.Value);
             }
             if (now < nextPins) return;
-            nextPins = now + 0.1f;
+            nextPins = now + 0.1;
             MapPins.Tick(local);
         }
 
         // Send UI deletions on the next frame instead of waiting for the polling interval.
-        [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "RemovePinUnderPointer")]
-        private static void RemovedPin() { nextPins = 0; }
+        [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "RemovePin", typeof(Vector3), typeof(float))]
+        private static void RemovedPin(bool __result) { if (__result) nextPins = 0; }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "HidePinTextInput")]
         private static void NamedPin() { nextPins = 0; }
@@ -281,7 +284,7 @@ namespace ValheimQoL
             if (stopped) return false;
             if (rpc == upstream) return Ready && local;
             Subscriber client;
-            return clients.TryGetValue(rpc, out client) && client.Allow(Time.unscaledTime, area);
+            return clients.TryGetValue(rpc, out client) && client.Allow(Time.unscaledTimeAsDouble, area);
         }
 
         private static void ReceiveArea(ZRpc rpc, ZPackage data)
@@ -336,7 +339,7 @@ namespace ValheimQoL
         // Never tell a client to retire its saved personal pin until the server
         // has committed the change. Batch imports to avoid a disk sync per pin.
         private static readonly Queue<Receipt> receipts = new Queue<Receipt>();
-        private static float nextCommit;
+        private static double nextCommit;
         private static readonly Proposals hostProposals = new Proposals();
 
         // A duplicate create has no record under its proposed ID. Remember that
@@ -406,12 +409,13 @@ namespace ValheimQoL
         private static void Warn(Exception e)
         {
             Diagnostics.Count(DiagEvent.MapPacketRejected);
-            if (Time.unscaledTime < nextWarning) return;
-            nextWarning = Time.unscaledTime + 10f;
+            double now = Time.unscaledTimeAsDouble;
+            if (now < nextWarning) return;
+            nextWarning = now + 10.0;
             Plugin.Log.LogWarning("Skipped shared map packet: " + e.Message);
         }
 
-        private static void Serve(float now)
+        private static void Serve(double now)
         {
             if (store == null) return;
             List<ZRpc> failed = null;
@@ -423,15 +427,15 @@ namespace ValheimQoL
             if (failed != null) foreach (var rpc in failed) clients.Remove(rpc);
             CommitPins(now);
             if (now < nextSave || !store.Dirty || receipts.Count != 0) return;
-            nextSave = now + 15f;
+            nextSave = now + 15.0;
             Flush();
         }
 
-        private static void CommitPins(float now)
+        private static void CommitPins(double now)
         {
             if (receipts.Count == 0 || now < nextCommit) return;
             Flush();
-            nextCommit = now + (store.Dirty ? 5f : 0.5f);
+            nextCommit = now + (store.Dirty ? 5.0 : 0.5);
             if (store.Dirty) return;
             while (receipts.Count > 0) Publish(receipts.Dequeue());
             if (waiting.Count == 0) return;
@@ -508,31 +512,31 @@ namespace ValheimQoL
             private readonly Queue<SharedPin> pins;
             private readonly HashSet<string> changed = new HashSet<string>();
             private bool notified;
-            private int cursor, messages;
-            private float next, window;
+            private int cursor, messages, pinMessages;
+            private double next, window;
 
             internal Subscriber(MapStore map) { pins = new Queue<SharedPin>(map.Pins); }
             internal void Supersede(string id) { if (pins.Count != 0) changed.Add(id); }
 
             private bool resend;
-            private float nextResend, retryAfter;
+            private double nextResend, retryAfter;
 
-            internal bool Allow(float now, bool area)
+            internal bool Allow(double now, bool area)
             {
-                if (now >= window) { window = now + 1f; messages = 0; }
-                if (++messages <= 100) return true;
+                if (now >= window) { window = now + 1.0; messages = pinMessages = 0; }
+                if (++messages <= 100 && (area || ++pinMessages <= 48)) return true;
                 // Pin proposals retry independently. Exploration deltas need a new snapshot.
                 Diagnostics.Count(DiagEvent.MapRateLimited);
                 if (area) { resend = true; retryAfter = window; }
                 return false;
             }
 
-            internal bool TakeResend(float now)
+            internal bool TakeResend(double now)
             {
                 if (!resend || now < retryAfter || now < nextResend) return false;
                 Diagnostics.Count(DiagEvent.MapResend);
                 resend = false;
-                nextResend = now + 10f;
+                nextResend = now + 10.0;
                 return true;
             }
 
@@ -549,10 +553,10 @@ namespace ValheimQoL
                 rpc.Invoke(Loaded);
             }
 
-            internal void Pump(ZRpc rpc, MapStore map, float now)
+            internal void Pump(ZRpc rpc, MapStore map, double now)
             {
                 if (now < next) return;
-                next = now + 0.05f;
+                next = now + 0.05;
                 if (TakeResend(now)) rpc.Invoke(ResendArea);
                 PumpPins(rpc);
                 if (cursor >= map.Area.Length) return;

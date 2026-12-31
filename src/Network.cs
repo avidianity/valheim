@@ -53,7 +53,6 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(ZNet), "OnNewConnection")]
         private static void Register(ZNet __instance, ZNetPeer __0)
         {
-            if (!Required) return;
             DiagnosticWire.Register(__instance, __0);
             ZRpc rpc = __0.m_rpc;
             if (Plugin.SharedMap) MapSync.Register(__instance, __0);

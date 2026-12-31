@@ -233,6 +233,18 @@ namespace ValheimQoL
             return !Active(__instance.GetInventory());
         }
 
+        // Block vanilla trader row upgrades before coins or one-time m_buyKey are consumed.
+        [HarmonyPrefix, HarmonyPatch(typeof(StoreGui), "BuySelectedItem")]
+        private static bool BlockRowUpgrade(Trader.TradeItem ___m_selectedItem)
+        {
+            var player = Player.m_localPlayer;
+            if (___m_selectedItem == null || ___m_selectedItem.m_incrementKey != "invrows" ||
+                !player || !Active(player.GetInventory())) return true;
+            player.Message(MessageHud.MessageType.Center,
+                "Disable and empty dedicated slots before buying backpack rows.");
+            return false;
+        }
+
         [HarmonyPrefix, HarmonyPatch(typeof(Container), "Awake")]
         private static void Grave(Container __instance, ref int ___m_height)
         {

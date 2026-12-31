@@ -187,18 +187,19 @@ namespace ValheimQoL
             // simultaneous requests. Invalidate the tag before spawning it.
             removed = true;
             data.Set(Planted, false);
-            DropRefund(item, prefab);
+            DropRefund(item, prefab, data);
             ZNetScene.instance.Destroy(gameObject);
             Diagnostics.Count(DiagEvent.PatchUprooted);
             return true;
         }
 
-        private void DropRefund(ItemDrop item, GameObject prefab)
+        private void DropRefund(ItemDrop item, GameObject prefab, ZDO data)
         {
             if (ZoneSystem.instance && ZoneSystem.instance.GetGlobalKey(GlobalKeys.NoBuildCost)) return;
             var refund = item.m_itemData.Clone();
             refund.m_dropPrefab = prefab;
             refund.m_worldLevel = (byte)Game.m_worldLevel;
+            if (data.GetInt(ZDOVars.s_cheated, 0) == 2) refund.m_cheated = true;
             var drop = center;
             float height;
             if (ZoneSystem.instance && ZoneSystem.instance.GetGroundHeight(drop, out height) && height > drop.y)

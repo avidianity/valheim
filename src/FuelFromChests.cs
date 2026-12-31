@@ -103,6 +103,12 @@ namespace ValheimQoL
             float now = Time.unscaledTime;
             deadline = now + 2f;
             nextRequest = now + 0.25f;
+            var bag = chest ? chest.GetInventory() : null;
+            if (bag != null)
+            {
+                BuildIntent.Current.Begin(now);
+                BuildIntent.Current.Include(bag);
+            }
             Diagnostics.Count(DiagEvent.DepositWaiting);
         }
 
@@ -113,17 +119,22 @@ namespace ValheimQoL
             Reset();
         }
 
-        private static void Reset() { waiting = null; source = null; }
+        private static void Reset()
+        {
+            if (!ReferenceEquals(waiting, null)) BuildChests.EndIntent();
+            waiting = null;
+            source = null;
+        }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Player), "UpdateHover")]
         private static void Retry(Player __instance)
         {
-            if (!waiting || __instance != Player.m_localPlayer) return;
+            if (ReferenceEquals(waiting, null) || __instance != Player.m_localPlayer) return;
             try
             {
                 var fire = waiting;
                 var chest = source;
-                if (!chest || !StillTargeting(__instance, fire))
+                if (!fire || !chest || !StillTargeting(__instance, fire))
                 {
                     Reset();
                     Diagnostics.Count(DiagEvent.DepositCancelled);

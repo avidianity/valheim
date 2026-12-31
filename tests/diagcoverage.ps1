@@ -66,7 +66,7 @@ namespace ValheimQoL {
     static class DiagnosticWire {
         internal static bool broken;
         internal static void Enqueue(DiagRecord r) { if (broken) throw new IOException(); }
-        internal static void Tick(float now) {}
+        internal static void Tick(double now) {}
         internal static void Shutdown() {}
     }
     public static class FacadeProbe {

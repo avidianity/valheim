@@ -51,7 +51,7 @@ namespace UnityEngine {
         public static implicit operator bool(Component value){return value!=null;}
     }
     static class Mathf { public static float Max(float a,float b){return Math.Max(a,b);} }
-    static class Time { public static float unscaledTime=1; }
+    static class Time { public static float unscaledTime=1; public static double unscaledTimeAsDouble { get { return unscaledTime; } } }
 }
 namespace ValheimQoL {
     static class Utils {

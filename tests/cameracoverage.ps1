@@ -91,14 +91,29 @@ namespace Offline {
             return new Vector3((float)(v.x*Math.Cos(a)+v.z*Math.Sin(a)),v.y,(float)(v.z*Math.Cos(a)-v.x*Math.Sin(a)));
         }
     }
+    public struct LayerMask {
+        public int value;
+        public static implicit operator int(LayerMask m) { return m.value; }
+        public static implicit operator LayerMask(int v) { return new LayerMask { value = v }; }
+    }
+    public enum LiquidType { All = 10 }
+    public static class Floating {
+        public static float water = -10000f;
+        public static float GetLiquidLevel(Vector3 p, float refRadius = 1f, LiquidType type = LiquidType.All) { return water; }
+    }
     public static class Time {
         public static float unscaledTime {get;set;}
+        public static double unscaledTimeAsDouble {get{return unscaledTime;}}
         public static float unscaledDeltaTime {get;set;}
     }
     public class Renderer:Component { public ShadowCastingMode shadowCastingMode { get; set; } }
     public class Camera:Component { public float nearClipPlane { get; set; } }
     public class GameCamera:Component {
         public static bool free;
+        public float m_minWaterDistance = 0.3f;
+        public float m_nearClipPlaneMin = 0.1f;
+        public float m_nearClipPlaneMax = 0.5f;
+        public LayerMask m_blockCameraMask = 1;
         public static bool InFreeFly(){return free;}
     }
     public class Utils {
@@ -166,6 +181,8 @@ namespace Offline {
     public enum QueryTriggerInteraction {UseGlobal,Ignore,Collide}
     public static class Physics {
         public static RaycastHit[] scene = new RaycastHit[0];
+        public static bool blocked;
+        public static bool CheckSphere(Vector3 origin,float radius,int mask) { return blocked; }
         public static int RaycastNonAlloc(Vector3 origin,Vector3 forward,RaycastHit[] hits,float limit,int mask,QueryTriggerInteraction triggers) {
             int n=Math.Min(hits.Length,scene.Length);
             Array.Copy(scene,hits,n);return n;
@@ -302,6 +319,8 @@ Assert-Scene (!(Test-Toggle BuildCamera Toggle)) 'camera on by default'
 Assert-Scene (Test-Toggle BuildCamera Toggle) 'build camera start'
 
 $rig=[Offline.GameCamera]::new()
+$buildCam=[Offline.Camera]::new()
+$buildCam.nearClipPlane=0.3
 $move=[UnityEngine.Vector3]::forward
 $player.m_autoRun=$true
 $controls=[object[]]@($player,$move,$true,$true,$true,$true,$true)
@@ -314,21 +333,25 @@ $controls=[object[]]@($other,$move,$true,$true,$true,$true,$true)
 Assert-Point $controls[1] 0 0 1
 Assert-Scene ($controls[2..6] -notcontains $false) 'remote input preserved'
 $rig.transform.eulerAngles=[UnityEngine.Vector3]::new(0,90,0)
-Invoke-Patch BuildCamera Move $rig ([single]1) $true
+Invoke-Patch BuildCamera Move $rig $buildCam ([single]1) $true
 Assert-Point $rig.transform.position 4 0 0
+Assert-Scene ($buildCam.nearClipPlane -eq [single]0.5) 'open air widens build camera near clip'
+[Offline.Physics]::blocked=$true
 [Offline.ZInput]::buttons=@('Run')
-Invoke-Patch BuildCamera Move $rig ([single]1) $false
+Invoke-Patch BuildCamera Move $rig $buildCam ([single]1) $false
 Assert-Point $rig.transform.position 5 0 0
+Assert-Scene ($buildCam.nearClipPlane -eq [single]0.1) 'nearby wall tightens build camera near clip'
+[Offline.Physics]::blocked=$false
 [void]$route.Invoke($null,([object[]]@($player,[UnityEngine.Vector3]::zero,$false,$false,$false,$false,$false)))
 $rig.transform.position=[UnityEngine.Vector3]::zero
 [Offline.ZInput]::buttons=@('JoyJump','JoyRun')
-Invoke-Patch BuildCamera Move $rig ([single]0.25) $true
+Invoke-Patch BuildCamera Move $rig $buildCam ([single]0.25) $true
 Assert-Point $rig.transform.position 0 2.5 0
 [Offline.ZInput]::buttons=@('Crouch')
-Invoke-Patch BuildCamera Move $rig ([single]0.5) $false
+Invoke-Patch BuildCamera Move $rig $buildCam ([single]0.5) $false
 Assert-Point $rig.transform.position 0 0.5 0
 [Offline.Hud]::radial=$true
-Invoke-Patch BuildCamera Move $rig ([single]1) $false
+Invoke-Patch BuildCamera Move $rig $buildCam ([single]1) $false
 Assert-Point $rig.transform.position 0 0.5 0
 [Offline.Hud]::radial=$false
 Assert-Scene (!(Test-Toggle BuildCamera Toggle) -and !(Invoke-Patch BuildCamera get_Active)) 'shortcut releases camera'
@@ -343,7 +366,7 @@ foreach ($state in 'dead','teleport','cutscene','attached') {
 }
 $player.building=$false
 Assert-Scene (!(Test-Toggle BuildCamera Toggle)) 'must have hammer selected'
-Invoke-Patch BuildCamera Move $rig ([single]1) $false
+Invoke-Patch BuildCamera Move $rig $buildCam ([single]1) $false
 Assert-Point $rig.transform.position 0 0.5 0
 
 # The helmet changes shadow mode, but the body and hands remain visible.
@@ -367,10 +390,14 @@ Set-State Plugin CameraDiagnostics $true
 Assert-Scene (Test-Toggle FirstPerson ChooseView) 'first person shortcut'
 [Offline.ZInput]::pressed=[UnityEngine.KeyCode]::None
 $position=Get-Patch FirstPerson SetPosition
-$pose=[object[]]@($camera,[UnityEngine.Vector3]::zero,$true)
+$pose=[object[]]@($camera,[single]0.3,[UnityEngine.Vector3]::zero,$true)
 [void]$position.Invoke($null,$pose)
-Assert-Point $pose[1] 0 2.15 0.071
+Assert-Point $pose[2] 0 2.15 0.071
 Assert-Scene ($camera.nearClipPlane -eq [single]0.17 -and !(Invoke-Patch FirstPerson AllowVanillaClip $camera)) 'near clipping pinned'
+[Offline.Floating]::water=2.5
+[void]$position.Invoke($null,$pose)
+Assert-Point $pose[2] 0 2.8 0.071
+[Offline.Floating]::water=-10000
 [Offline.Time]::unscaledDeltaTime=0.016
 Invoke-Patch FirstPerson FinishFrame
 Assert-Scene ($helmet.shadowCastingMode -eq 'ShadowsOnly' -and $player.parts[1].shadowCastingMode -eq 'Off') 'hide helmet only'
@@ -378,7 +405,7 @@ Assert-Scene (!(Invoke-Patch FirstPerson KeepHandsVisible $player $false)) 'own 
 Assert-Scene (Invoke-Patch FirstPerson KeepHandsVisible $other $false) 'other player unchanged'
 $player.bow=$true
 [void]$position.Invoke($null,$pose)
-Assert-Point $pose[1] 0 2.2 0
+Assert-Point $pose[2] 0 2.2 0
 $player.bow=$false
 $camera.nearClipPlane=0.18
 [Offline.Time]::unscaledDeltaTime=0.06

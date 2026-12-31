@@ -16,7 +16,7 @@ namespace ValheimQoL
         internal static int UploadSeconds { get; private set; }
         internal static int Features { get; private set; }
         private static int local, interval;
-        private static float next;
+        private static double next;
         private static DiagnosticStore store;
 
         private struct Metric
@@ -155,7 +155,7 @@ namespace ValheimQoL
             if (lost > 0) Event(DiagEvent.DiagnosticsDropped, lost);
         }
 
-        internal static void Tick(float now)
+        internal static void Tick(double now)
         {
             if (!Enabled) return;
             if (next == 0) next = now + interval;

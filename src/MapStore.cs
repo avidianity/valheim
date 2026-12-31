@@ -198,6 +198,18 @@ namespace ValheimQoL
                 for (int i = 0; i < count; i++) ReadRecord(reader, file);
                 if (file.Position != file.Length) throw new InvalidDataException("Trailing shared map data.");
             }
+            CompactTombstones();
+        }
+
+        private void CompactTombstones()
+        {
+            if (records.Count <= MaxRecords / 2) return;
+            var stale = new List<string>();
+            foreach (var pair in records)
+                if (pair.Value.Deleted) stale.Add(pair.Key);
+            if (stale.Count == 0) return;
+            foreach (var id in stale) records.Remove(id);
+            Dirty = true;
         }
 
         private void Verify(FileStream file, BinaryReader reader, SHA256 sha)
@@ -255,11 +267,11 @@ namespace ValheimQoL
             if (!Dirty) return;
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             string temp = path + ".tmp";
-            using (var file = new FileStream(temp, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
-            using (var writer = new BinaryWriter(file, Utf8))
+            using (var buffer = new MemoryStream(Area.Length + 44 + records.Count * 48))
+            using (var writer = new BinaryWriter(buffer, Utf8))
             using (var sha = SHA256.Create())
             {
-                file.Position = 32;
+                buffer.Position = 32;
                 writer.Write(Magic);
                 writer.Write(pixels);
                 writer.Write(records.Count);
@@ -279,12 +291,15 @@ namespace ValheimQoL
                     writer.Write(label);
                 }
                 writer.Flush();
-                file.Position = 32;
-                byte[] checksum = sha.ComputeHash(file);
-                file.Position = 0;
+                byte[] checksum = sha.ComputeHash(buffer.GetBuffer(), 32, (int)buffer.Length - 32);
+                buffer.Position = 0;
                 writer.Write(checksum);
                 writer.Flush();
-                file.Flush(true);
+                using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    file.Write(buffer.GetBuffer(), 0, (int)buffer.Length);
+                    file.Flush(true);
+                }
             }
             // Preserve the known-good backup when replacing a damaged primary.
             if (File.Exists(path)) File.Replace(temp, path, path + (recovered ? ".corrupt" : ".bak"));

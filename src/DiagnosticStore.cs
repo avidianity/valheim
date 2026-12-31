@@ -233,7 +233,10 @@ namespace ValheimQoL
             var folder = Directory.CreateDirectory(root);
             CheckPath(folder);
             foreach (var dir in folder.GetDirectories()) ScanDay(dir, files);
-            foreach (var file in files.OrderBy(f => f.DirectoryName, StringComparer.Ordinal).ThenBy(f => f.LastWriteTimeUtc))
+            foreach (var file in files
+                .OrderBy(f => f.Name.StartsWith("player-", StringComparison.Ordinal) ? 0 : 1)
+                .ThenBy(f => f.DirectoryName, StringComparer.Ordinal)
+                .ThenBy(f => f.LastWriteTimeUtc))
             {
                 if (used + bytes <= budget) break;
                 try

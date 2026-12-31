@@ -16,23 +16,32 @@ namespace ValheimQoL
         private static ZNet session;
         private static ZNetPeer server;
         private static int role, serial, dropped;
-        private static float nextSend, earliestSend;
+        private static double nextSend, earliestSend;
         private static bool expedite;
 
         private sealed class Client
         {
             internal ZNetPeer Peer;
             internal int Number;
-            private float end;
-            private int packets;
+            private double end, minuteEnd;
+            private int packets, minuteRecords;
+            private bool minuteWarned;
 
-            internal bool Allow(float now)
+            internal bool Allow(double now)
             {
-                if (now >= end) { end = now + 1f; packets = 0; }
+                if (now >= end) { end = now + 1d; packets = 0; }
                 if (packets >= 3) return false;
                 if (++packets <= 2) return true;
                 // Report flooding only once per peer per window.
                 Diagnostics.Event(DiagEvent.PacketRejected, Number, 2);
+                return false;
+            }
+
+            internal bool AllowRecords(double now, int count)
+            {
+                if (now >= minuteEnd) { minuteEnd = now + 60d; minuteRecords = 0; minuteWarned = false; }
+                if (minuteRecords + count <= 256) { minuteRecords += count; return true; }
+                if (!minuteWarned) { minuteWarned = true; Diagnostics.Event(DiagEvent.PacketRejected, Number, 2); }
                 return false;
             }
         }
@@ -156,12 +165,12 @@ namespace ValheimQoL
             if (record.Level == 1 || pending.Count >= Batch) expedite = true;
         }
 
-        internal static void Tick(float now)
+        internal static void Tick(double now)
         {
             if (server == null || now < earliestSend || (!expedite && now < nextSend)) return;
             nextSend = now + Math.Max(1, Diagnostics.UploadSeconds);
             if (pending.Count == 0) return;
-            earliestSend = now + 1.2f;
+            earliestSend = now + 1.2d;
             Send(false);
             expedite = pending.Count != 0;
         }
@@ -243,9 +252,11 @@ namespace ValheimQoL
             if (!Diagnostics.Central || sender == null || !clients.TryGetValue(sender, out client) || client.Number == 0) return;
             try
             {
-                if (!client.Allow(Time.unscaledTime) || !Active(client.Peer)) return;
+                double now = Time.unscaledTimeAsDouble;
+                if (!client.Allow(now) || !Active(client.Peer)) return;
                 var records = Decode(packet);
                 if (records == null) { Diagnostics.Event(DiagEvent.PacketRejected, client.Number, 1); return; }
+                if (!client.AllowRecords(now, records.Length)) return;
                 foreach (var record in records) Diagnostics.Remote(client.Number, record);
                 Diagnostics.Event(DiagEvent.UploadReceived, client.Number, records.Length);
             }

@@ -20,7 +20,12 @@ namespace ValheimQoL
         };
         private static readonly List<CraftingStation> Stations =
             (List<CraftingStation>)AccessTools.Field(typeof(CraftingStation), "m_allStations").GetValue(null);
-        private static readonly Dictionary<ZNetView, Container> Storage = new Dictionary<ZNetView, Container>();
+        private struct ChestEntry
+        {
+            internal Container Chest;
+            internal Piece Piece;
+        }
+        private static readonly Dictionary<ZNetView, ChestEntry> Storage = new Dictionary<ZNetView, ChestEntry>();
         private static readonly HashSet<ZNetView> Open = new HashSet<ZNetView>();
         private static readonly List<Container> Cached = new List<Container>();
         private static readonly List<Container> Remote = new List<Container>();
@@ -43,17 +48,17 @@ namespace ValheimQoL
             if (!___m_nview || !___m_nview.IsValid() || !___m_piece ||
                 !ChestPrefabs.Contains(Utils.GetPrefabName(__instance.gameObject)) ||
                 __instance.m_privacy != Container.PrivacySetting.Public || Storage.ContainsKey(___m_nview)) return;
-            RegisterStorage(___m_nview, __instance);
+            RegisterStorage(___m_nview, __instance, ___m_piece);
         }
 
-        private static void RegisterStorage(ZNetView view, Container chest)
+        private static void RegisterStorage(ZNetView view, Container chest, Piece piece)
         {
-            Storage.Add(view, chest);
+            Storage.Add(view, new ChestEntry { Chest = chest, Piece = piece });
             if (view.GetZDO().GetInt(ZDOVars.s_inUse, 0) != 0) Open.Add(view);
             InvalidateMenus();
-            if (Plugin.ChestBuilding) view.Register(Request, sender => Grant(chest, view, sender, Scope.Build));
-            if (Plugin.ChestCrafting) view.Register(CraftRequest, sender => Grant(chest, view, sender, Scope.Craft));
-            if (Plugin.ChestPlanting) view.Register(PlantRequest, sender => Grant(chest, view, sender, Scope.Plant));
+            if (Plugin.ChestBuilding) view.Register(Request, sender => Grant(chest, piece, view, sender, Scope.Build));
+            if (Plugin.ChestCrafting) view.Register(CraftRequest, sender => Grant(chest, piece, view, sender, Scope.Craft));
+            if (Plugin.ChestPlanting) view.Register(PlantRequest, sender => Grant(chest, piece, view, sender, Scope.Plant));
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(ZNetView), "OnDestroy")]
@@ -191,10 +196,9 @@ namespace ValheimQoL
                 chest.m_privacy == Container.PrivacySetting.Public && chest.GetInventory() != null;
         }
 
-        private static bool Eligible(Container chest, ZNetView view, Player player, List<StationRange> ranges)
+        private static bool Eligible(Container chest, Piece piece, ZNetView view, Player player, List<StationRange> ranges)
         {
             if (!chest || !Covered(ranges, chest.transform.position) || !Available(chest, view)) return false;
-            Piece piece = chest.GetComponent<Piece>();
             return piece && piece.IsPlacedByPlayer() && WardAccess(player, chest.transform.position);
         }
 
@@ -217,15 +221,16 @@ namespace ValheimQoL
         {
             foreach (var entry in Storage)
             {
-                if (!Eligible(entry.Value, entry.Key, player, ranges)) continue;
+                var item = entry.Value;
+                if (!Eligible(item.Chest, item.Piece, entry.Key, player, ranges)) continue;
                 // A stale chest must not prevent a different, ready chest from paying.
-                if (forPlacement && !ChestState.Current(entry.Value, entry.Key.GetZDO().DataRevision))
+                if (forPlacement && !ChestState.Current(item.Chest, entry.Key.GetZDO().DataRevision))
                 {
                     SkippedStale = true;
                     Diagnostics.Count(DiagEvent.ChestStale);
                     continue;
                 }
-                (entry.Key.IsOwner() ? Cached : Remote).Add(entry.Value);
+                (entry.Key.IsOwner() ? Cached : Remote).Add(item.Chest);
             }
         }
 
@@ -264,7 +269,8 @@ namespace ValheimQoL
             ZNetView view = chest.GetComponent<ZNetView>();
             var scope = ScopeOf(station, planting);
             var ranges = ScopeRanges(player, scope, station);
-            if (!Registered(chest, view) || !Eligible(chest, view, player, ranges)) return false;
+            ChestEntry entry;
+            if (!Registered(chest, view, out entry) || !Eligible(chest, entry.Piece, view, player, ranges)) return false;
             if (!view.IsOwner())
             {
                 view.InvokeRPC(RequestFor(scope));
@@ -278,10 +284,10 @@ namespace ValheimQoL
             return current;
         }
 
-        private static bool Registered(Container chest, ZNetView view)
+        private static bool Registered(Container chest, ZNetView view, out ChestEntry entry)
         {
-            Container registered;
-            return view && Storage.TryGetValue(view, out registered) && registered == chest;
+            entry = default(ChestEntry);
+            return view && Storage.TryGetValue(view, out entry) && entry.Chest == chest;
         }
 
         internal static Player Requester(long sender)
@@ -302,12 +308,12 @@ namespace ValheimQoL
             return name == "piece_chest_private" || ChestPrefabs.Contains(name);
         }
 
-        private static void Grant(Container chest, ZNetView view, long sender, Scope scope)
+        private static void Grant(Container chest, Piece piece, ZNetView view, long sender, Scope scope)
         {
             if (!view || !view.IsValid() || !view.IsOwner() || sender == 0) return;
             Player player = Requester(sender);
             var ranges = ScopeRanges(player, scope);
-            if (!player || !Eligible(chest, view, player, ranges))
+            if (!player || !Eligible(chest, piece, view, player, ranges))
             {
                 Diagnostics.Count(DiagEvent.ChestDenied);
                 return;

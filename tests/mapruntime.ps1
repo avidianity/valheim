@@ -97,7 +97,7 @@ namespace UnityEngine {
         }
     }
     enum KeyCode { LeftShift,RightShift,Escape,Return,KeypadEnter }
-    static class Time { public static float unscaledTime; }
+    static class Time { public static float unscaledTime; public static double unscaledTimeAsDouble { get { return unscaledTime; } } }
     static class Application { public static bool isBatchMode; }
 }
 namespace UnityEngine.UI {
@@ -127,7 +127,9 @@ namespace TMPro {
 static class ZInput {
     public static KeyCode? Key;
     public static bool GetKey(KeyCode key,bool repeat) { return Key==key; }
+    public static bool GetKeyDown(KeyCode key,bool repeat) { return false; }
     public static bool GetButton(string key) { return false; }
+    public static bool IsGamepadActive() { return false; }
 }
 static class Utils {
     public static float DistanceXZ(Vector3 a,Vector3 b) {
@@ -558,8 +560,8 @@ public static class MapScenario {
         Check(map.m_pins.Count(x=>x.m_name=="Docks")==1 && map.m_pins.Count(x=>x.m_name=="Tin")==1,"Reload lost shared entries");
         var dock=map.m_pins.Single(x=>x.m_name=="Docks");
         map.RemovePin(dock);
-        Run(pins,"CaptureRemovals",map);
-        Run(typeof(MapSync),"RemovedPin");
+        Run(pins,"OnRemovePin",map,true);
+        Run(typeof(MapSync),"RemovedPin",true);
         Tick(25);
         var removal=LastPin(rpc);
         Check(removal.Deleted && removal.Id==camp.Id && removal.Revision==2,"Wrong delete sent after reload");

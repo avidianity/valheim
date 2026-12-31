@@ -83,15 +83,16 @@ namespace ValheimQoL
             return false;
         }
 
-        internal bool Defer(float now, float timer, BuildPayment plan)
+        internal bool Defer(float now, float timer, BuildPayment plan, bool allowEmpty = false)
         {
             if (timer < 0f || (Pending && now >= deadline)) return false;
             if (!Pending)
             {
-                if (plan == null) return false;
+                if (plan == null && !allowEmpty) return false;
                 expected = plan;
                 deadline = now + 2f;
             }
+            else if (expected == null && plan != null) expected = plan;
             next = now + 0.25f;
             resume = timer;
             return true;
@@ -329,14 +330,14 @@ namespace ValheimQoL
                 ResetWait();
                 return true;
             }
-            if (!waiting || (!wait.Pending && plan == null)) return Missing(player);
-            return WaitForAccess(player, station, timer, plan);
+            if (!waiting || (!wait.Pending && plan == null && !BuildChests.SkippedStale)) return Missing(player);
+            return WaitForAccess(player, station, timer, plan, BuildChests.SkippedStale);
         }
 
-        private static bool WaitForAccess(Player player, CraftingStation station, float timer, BuildPayment plan)
+        private static bool WaitForAccess(Player player, CraftingStation station, float timer, BuildPayment plan, bool allowEmpty)
         {
             bool first = !wait.Pending;
-            if (wait.Defer(Time.unscaledTime, timer, plan))
+            if (wait.Defer(Time.unscaledTime, timer, plan, allowEmpty))
             {
                 waitingAt = station;
                 if (first) Diagnostics.Count(DiagEvent.CraftWaiting);

@@ -132,7 +132,7 @@ namespace UnityEngine
     enum KeyCode { None,F,B,F6 }
     class WaitForFixedUpdate {}
     static class Application { public static bool isBatchMode; }
-    static class Time { public static float time,unscaledTime; public static double fixedTimeAsDouble,realtimeSinceStartupAsDouble; public static int frameCount; }
+    static class Time { public static float time,unscaledTime; public static double unscaledTimeAsDouble { get { return unscaledTime; } } public static double fixedTimeAsDouble,realtimeSinceStartupAsDouble; public static int frameCount; }
     static class Mathf
     {
         public static bool Approximately(float a,float b){return Math.Abs(a-b)<0.00001;}
@@ -194,7 +194,7 @@ namespace ValheimQoL
         public static void Count(DiagEvent e,int n=1){if(n>0)events.Add(e);}
         public static void Elapsed(DiagEvent e,long start){events.Add(e);}
         public static long StartTimer(){return 1;}
-        public static void Tick(float now){}
+        public static void Tick(double now){}
         public static void Start(BepInEx.Config config){Enabled=true;}
         public static void Stop(){Enabled=false;}
     }

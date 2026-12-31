@@ -28,11 +28,19 @@ namespace ValheimQoL
         private static string cachedInputHint;
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ZNetView, object> RegisteredViews =
             new System.Runtime.CompilerServices.ConditionalWeakTable<ZNetView, object>();
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Container, object> ValidContainers =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<Container, object>();
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Switch, Smelter> SwitchMachines =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<Switch, Smelter>();
+        private static readonly object Marker = new object();
 
         [HarmonyPostfix, HarmonyPatch(typeof(Container), "Awake")]
         private static void Chest(Container __instance, ZNetView ___m_nview)
         {
-            if (Storage(__instance)) Register(__instance, ___m_nview);
+            if (!Storage(__instance)) return;
+            ValidContainers.Remove(__instance);
+            ValidContainers.Add(__instance, Marker);
+            Register(__instance, ___m_nview);
         }
 
         // Cargo shares the vehicle's network view. A child named piece_chest
@@ -71,6 +79,16 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(Smelter), "Awake")]
         private static void Machine(Smelter __instance, ZNetView ___m_nview)
         {
+            if (__instance.m_addOreSwitch)
+            {
+                SwitchMachines.Remove(__instance.m_addOreSwitch);
+                SwitchMachines.Add(__instance.m_addOreSwitch, __instance);
+            }
+            if (__instance.m_addWoodSwitch)
+            {
+                SwitchMachines.Remove(__instance.m_addWoodSwitch);
+                SwitchMachines.Add(__instance.m_addWoodSwitch, __instance);
+            }
             Register(__instance, ___m_nview);
         }
 
@@ -121,8 +139,17 @@ namespace ValheimQoL
                 view.GetZDO().GetInt(ZDOVars.s_inUse, 0) == 0 && CheckAccess(chest, player.GetPlayerID());
         }
 
+        private static bool IsCachedStorage(Container chest)
+        {
+            if (!chest) return false;
+            object found;
+            return ValidContainers.TryGetValue(chest, out found) || Storage(chest);
+        }
+
         private static Smelter MachineAt(Switch input)
         {
+            Smelter cached;
+            if (SwitchMachines.TryGetValue(input, out cached)) return cached ? cached : null;
             var machine = input.GetComponentInParent<Smelter>();
             return machine && (machine.m_addOreSwitch == input || machine.m_addWoodSwitch == input) ? machine : null;
         }
@@ -141,7 +168,7 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(Container), "GetHoverText")]
         private static void ChestHint(Container __instance, ref string __result)
         {
-            if (Plugin.DepositKey != KeyCode.None && Storage(__instance) && FeatureHandshake.CompatibleWorld)
+            if (Plugin.DepositKey != KeyCode.None && IsCachedStorage(__instance) && FeatureHandshake.CompatibleWorld)
                 __result += CachedHint(true);
         }
 

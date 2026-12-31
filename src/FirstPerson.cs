@@ -47,7 +47,7 @@ namespace ValheimQoL
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(GameCamera), "GetCameraPosition"), HarmonyPriority(Priority.Low)]
-        private static void SetPosition(Camera ___m_camera, ref Vector3 pos, bool __state)
+        private static void SetPosition(Camera ___m_camera, float ___m_minWaterDistance, ref Vector3 pos, bool __state)
         {
             if (!__state) return;
             Player player = Player.m_localPlayer;
@@ -56,6 +56,8 @@ namespace ValheimQoL
             Vector3 eyeOffset = player.IsDrawingBow() ? Vector3.up * 0.2f :
                 player.m_eye.up * 0.15f + player.m_eye.forward * 0.071f;
             pos = player.GetHeadPoint() + eyeOffset;
+            float water = Floating.GetLiquidLevel(pos, 1f, LiquidType.All) + ___m_minWaterDistance;
+            if (pos.y < water) pos.y = water;
             if (clipped != ___m_camera)
             {
                 RestoreClip();

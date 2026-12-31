@@ -83,12 +83,14 @@ $subscriber=$sync.GetNestedType('Subscriber',[Reflection.BindingFlags]::NonPubli
 $peer=$subscriber.GetConstructors($instance)[0].Invoke(@($store))
 $allow=$subscriber.GetMethod('Allow',$instance)
 $retry=$subscriber.GetMethod('TakeResend',$instance)
-foreach($i in 1..100){Assert-Map ($allow.Invoke($peer,@([single]1,$false))) 'normal rate rejected'}
-Assert-Map (!$allow.Invoke($peer,@([single]1,$true))) 'burst not limited'
-Assert-Map (!$retry.Invoke($peer,@([single]1.5))) 'retry requested too early'
-Assert-Map ($allow.Invoke($peer,@([single]2,$false))) 'new window rejected'
-Assert-Map ($retry.Invoke($peer,@([single]2))) 'missing exploration retry'
-Assert-Map (!$retry.Invoke($peer,@([single]3))) 'duplicate retry'
+foreach($i in 1..48){Assert-Map ($allow.Invoke($peer,@([double]1,$false))) 'normal pin rate rejected'}
+Assert-Map (!$allow.Invoke($peer,@([double]1,$false))) 'pin burst not limited'
+foreach($i in 1..51){Assert-Map ($allow.Invoke($peer,@([double]1,$true))) 'normal area rate rejected'}
+Assert-Map (!$allow.Invoke($peer,@([double]1,$true))) 'burst not limited'
+Assert-Map (!$retry.Invoke($peer,@([double]1.5))) 'retry requested too early'
+Assert-Map ($allow.Invoke($peer,@([double]2,$false))) 'new window rejected'
+Assert-Map ($retry.Invoke($peer,@([double]2))) 'missing exploration retry'
+Assert-Map (!$retry.Invoke($peer,@([double]3))) 'duplicate retry'
 $pin=[Activator]::CreateInstance($pinType,$true)
 $pin.Id=[guid]::NewGuid().ToString('N')
 $pin.Name='Forest'

@@ -88,7 +88,7 @@ namespace ValheimQoL
         {
             if (!Plugin.VerticalMelee || !__0 || ___m_weapon == null || ___m_character != Player.m_localPlayer) return;
             var player = Player.m_localPlayer;
-            if (!Plugin.CanUseCamera(player) || BuildCamera.Active || !FeatureHandshake.CompatibleWorld) return;
+            if (!Plugin.CanUseCamera(player) || BuildCamera.Active) return;
             if (__instance.m_attackAngle >= 360f || !Supported(__instance.m_attackType, ___m_weapon.m_shared.m_skillType,
                 __instance.m_pickaxeSpecial, __instance.m_harvest)) return;
             long timer = Diagnostics.StartTimer();

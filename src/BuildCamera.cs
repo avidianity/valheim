@@ -80,7 +80,7 @@ namespace ValheimQoL
 
         [HarmonyPostfix]
         [HarmonyPatch(typeof(GameCamera), "UpdateCamera")]
-        private static void Move(GameCamera __instance, float dt, bool __state)
+        private static void Move(GameCamera __instance, Camera ___m_camera, float dt, bool __state)
         {
             if (!Active) return;
             Transform view = __instance.transform;
@@ -100,6 +100,12 @@ namespace ValheimQoL
             Vector3 center = owner.transform.position;
             position = center + Vector3.ClampMagnitude(position - center, Plugin.BuildRadius);
             view.position = position;
+            if (___m_camera)
+            {
+                bool tight = Physics.CheckSphere(position, __instance.m_nearClipPlaneMax, __instance.m_blockCameraMask) ||
+                    position.y < Floating.GetLiquidLevel(position, 1f, LiquidType.All) + __instance.m_nearClipPlaneMax;
+                ___m_camera.nearClipPlane = tight ? __instance.m_nearClipPlaneMin : __instance.m_nearClipPlaneMax;
+            }
         }
     }
 }

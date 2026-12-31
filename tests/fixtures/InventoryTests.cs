@@ -17,8 +17,14 @@ namespace ValheimQoL
             var bag=player.inventory=new Inventory();
             player.rows="5";Storage("Spawn",player);
             Check(!SlotStorage.Active(bag),"custom inventory preserved");
+            var rowItem=new Trader.TradeItem{m_incrementKey="invrows"};
+            var normalItem=new Trader.TradeItem{m_incrementKey="other"};
+            Check((bool)Storage("BlockRowUpgrade",rowItem),"row upgrade allowed when slots inactive");
             player.rows="4";Storage("Watch",player);Storage("Spawn",player);
             Check(SlotStorage.Active(bag)&&!(bool)Storage("KeepRows",player),"extended inventory");
+            Check(!(bool)Storage("BlockRowUpgrade",rowItem)&&
+                (bool)Storage("BlockRowUpgrade",normalItem)&&
+                (bool)Storage("BlockRowUpgrade",(object)null),"row upgrade blocked while extended slots active");
             var helmet=Add(bag,"Helmet",2,1,1,Kind.Helmet);
             var ammo=Add(bag,"Arrow",0,2,8,Kind.Ammo);
             Add(bag,"Wood",1,1,2);

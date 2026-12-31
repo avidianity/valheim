@@ -127,8 +127,10 @@ namespace ValheimQoL
             if (!ProtectPrivatePins || ___m_namePin == null) return;
             string raw = ___m_nameInput.text;
             bool cancel = ___m_nameInput.wasCanceled || ZInput.GetKey(KeyCode.Escape, false) ||
-                ZInput.GetButton("JoyButtonB");
-            bool enter = ZInput.GetKey(KeyCode.Return, false) || ZInput.GetKey(KeyCode.KeypadEnter, false);
+                ZInput.GetKeyDown(KeyCode.Escape, false) || ZInput.GetButton("JoyButtonB");
+            bool enter = ZInput.GetKey(KeyCode.Return, false) || ZInput.GetKey(KeyCode.KeypadEnter, false) ||
+                ZInput.GetKeyDown(KeyCode.Return, false) || ZInput.GetKeyDown(KeyCode.KeypadEnter, false) ||
+                ZInput.IsGamepadActive();
             if (!Confirmed(raw, cancel, enter)) return;
             submitting = ___m_namePin;
             protectLabel = NeedsProtection(raw);
@@ -259,7 +261,8 @@ namespace ValheimQoL
             ResumeEdits(map, editing);
             // Reconciliation can recreate a marker. Snapshot only after it finishes.
             Present.Clear();
-            Present.UnionWith((List<Pin>)Pins.GetValue(map));
+            List<Pin> pins = (List<Pin>)Pins.GetValue(map);
+            for (int i = 0; i < pins.Count; i++) Present.Add(pins[i]);
             CollectDrafts(editing);
             DispatchChanges(editing, Time.unscaledTime);
             foreach (string id in cancelled) Entries.Remove(id);
@@ -320,7 +323,8 @@ namespace ValheimQoL
         private static bool Retain(string id, Entry entry)
         {
             Pin local = entry.Local;
-            if (local != null && (!Present.Contains(local) || Private(local)))
+            if (local != null && (!Present.Contains(local) ||
+                ((entry.Accepted == null || !Matches(local, entry.Accepted)) && Private(local))))
             {
                 if (entry.Accepted == null && entry.Pending == null)
                 {
@@ -352,17 +356,22 @@ namespace ValheimQoL
 
         // Capture UI changes before disconnect or a profile reload can discard
         // the old pin list, even if this import has not had a send slot yet.
-        [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "RemovePinUnderPointer")]
-        private static void CaptureRemovals(Minimap __instance)
+        [HarmonyPostfix, HarmonyPatch(typeof(Minimap), "RemovePin", typeof(Vector3), typeof(float))]
+        private static void OnRemovePin(Minimap __instance, bool __result)
         {
-            if (__instance != owner || reloading || Entries.Count == 0) return;
-            CapturePresent((List<Pin>)Pins.GetValue(__instance));
+            if (__result) CaptureRemovals(__instance);
+        }
+
+        private static void CaptureRemovals(Minimap map)
+        {
+            if (map != owner || reloading || Entries.Count == 0) return;
+            CapturePresent((List<Pin>)Pins.GetValue(map));
         }
 
         private static void CapturePresent(List<Pin> pins)
         {
             Present.Clear();
-            Present.UnionWith(pins);
+            for (int i = 0; i < pins.Count; i++) Present.Add(pins[i]);
             cancelled.Clear();
             foreach (var pair in Entries) Retain(pair.Key, pair.Value);
             foreach (string id in cancelled) Entries.Remove(id);

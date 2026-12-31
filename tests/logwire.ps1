@@ -9,7 +9,7 @@ namespace HarmonyLib {
     class HarmonyPrefix : Attribute {}
     class HarmonyPostfix : Attribute {}
 }
-namespace UnityEngine { static class Time { internal static float unscaledTime; } }
+namespace UnityEngine { static class Time { internal static float unscaledTime; internal static double unscaledTimeAsDouble { get { return unscaledTime; } } } }
 namespace ValheimQoL {
     class ZPackage {
         internal List<int> data = new List<int>();
@@ -227,6 +227,17 @@ namespace ValheimQoL {
             Check(Diagnostics.received.Count==69 && Diagnostics.received[66].Count==int.MaxValue &&
                 Diagnostics.received[67].Count==int.MaxValue && Diagnostics.received[68].Count==1000000,
                 "map and non-map count limits");
+            // Sustained 60s per-peer record cap (256 records/min).
+            int beforeCap = Diagnostics.sources.Count;
+            for (int b = 0; b < 10; b++) {
+                Time.unscaledTime += 2;
+                peer.Deliver(new ZPackage { data = new List<int>(last.data) });
+            }
+            Check(Diagnostics.sources.Count < beforeCap + 320, "sustained minute cap enforced");
+            Time.unscaledTime += 61;
+            int afterCap = Diagnostics.sources.Count;
+            peer.Deliver(new ZPackage { data = new List<int>(last.data) });
+            Check(Diagnostics.sources.Count == afterCap + 32, "minute cap resets after 60s");
             CheckFailures();
             Diagnostics.Central=false;
             var local=Connect(true);

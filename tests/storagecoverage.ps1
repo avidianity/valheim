@@ -132,7 +132,7 @@ $active.SetValue($null,$null)
 $craft.GetMethod('ClearTips',$static).Invoke($null,$null)
 $wait=$craft.GetField('wait',$static).GetValue($null)
 $waitType=$wait.GetType()
-$null=$waitType.GetMethod('Defer',$flags).Invoke($wait,@([single]100,[single]2,$outer))
+$null=$waitType.GetMethod('Defer',$flags).Invoke($wait,@([single]100,[single]2,$outer,$false))
 $finishFrame=$waitType.GetMethod('FinishFrame',$flags)
 if ($finishFrame.Invoke($wait,@([single]3)) -ne 3 -or $finishFrame.Invoke($wait,@([single]-1)) -ne -1) {
     throw 'A vanilla timer change was overwritten or replayed'

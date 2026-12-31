@@ -46,6 +46,8 @@ class ZNet : Component {
     public bool IsServer(){return host;}
     public ZRpc GetServerRPC(){return upstream;}
 }
+class Trader { public class TradeItem { public string m_incrementKey; } }
+class StoreGui { }
 class ZNetScene : Component {
     public GameObject removed;
     public void Destroy(GameObject go){removed=go;}
@@ -55,7 +57,7 @@ class ZNetScene : Component {
     public GameObject GetPrefab(string key){GameObject obj;return prefabs.TryGetValue(key,out obj)?obj:null;}
 }
 struct ZDOID { public int id; }
-class ZDOVars { public static int s_rightItem=6,s_inUse=1,s_cheatedQueued=2,s_fuel=3,s_forward=4,s_rudder=5,s_pickedTime=7; }
+class ZDOVars { public static int s_rightItem=6,s_inUse=1,s_cheatedQueued=2,s_fuel=3,s_forward=4,s_rudder=5,s_pickedTime=7,s_cheated=8; }
 class ZDO {
     public long owner=1;
     public float fuel;
@@ -72,7 +74,7 @@ class ZDO {
     public int rightItem;
     public long pickedTime;
     public long GetLong(int key,long d){return key==ZDOVars.s_pickedTime?pickedTime:d;}
-    public int GetInt(int key,int d){return key==ZDOVars.s_rightItem?rightItem:inUse;}
+    public int GetInt(int key,int d){return key==ZDOVars.s_rightItem?rightItem:(key==ZDOVars.s_cheated?(cheated?2:0):inUse);}
     private readonly HashSet<int> flags=new HashSet<int>();
     public void Set(int key,bool value){if(value)flags.Add(key);else flags.Remove(key);}
     public bool GetBool(int key,bool d){return flags.Contains(key)||cheated;}
@@ -216,6 +218,7 @@ namespace ValheimQoL {
             return !c.busy && c.allowed && c.m_nview.IsOwner() && ChestState.Current(c,c.m_nview.data.DataRevision);
         }
         public static void InvalidateMenus(){}
+        public static void EndIntent(){BuildIntent.Current.End();}
         public static bool IsChest(Container c){return c && c.gameObject.name=="Chest";}
         public static Player Requester(long sender){return Player.m_localPlayer;}
         public static bool WardAccess(Player p,Vector3 pos){return true;}
@@ -223,6 +226,9 @@ namespace ValheimQoL {
     class BuildIntent {
         public static BuildIntent Current=new BuildIntent();
         public bool reserved;
+        public void Begin(float now){reserved=true;}
+        public void Include(Inventory bag){}
+        public void End(){reserved=false;}
         public bool Keep(Inventory bag,long owner,long sender,float now){return reserved;}
     }
     static class ChestState {

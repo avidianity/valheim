@@ -95,6 +95,20 @@ foreach ($width in 1,5) {
         $bag.CountItems('TrophyDeer',-1,$true) -ne 2 -or $bag.CountItems('TrophyBoar',-1,$true) -ne 2 -or
         $stack.Invoke($null,@($bag,$box,$writable)) -ne 0) {throw "Deer trophy deposit failed for width $width"}
 }
+foreach ($width in 1,5) {
+    $bag=[Inventory]::new('Pack',$null,8,6)
+    $box=[Inventory]::new('Chest',$null,$width,1)
+    $buke=New-Stack Pukeberries 4 2 Consumable
+    $stored=New-Stack Pukeberries 3 0 Consumable
+    $buke.m_shared.m_maxStackSize=$stored.m_shared.m_maxStackSize=20
+    $bag.GetAllItems().Add($buke)
+    $bag.GetAllItems().Add((New-Stack Raspberry 5 1 Consumable))
+    $bag.GetAllItems().Add((New-Stack Pukeberries 6 4 Consumable))
+    $box.GetAllItems().Add($stored)
+    if ($stack.Invoke($null,@($bag,$box,$writable)) -ne 4 -or $stored.m_stack -ne 7 -or
+        $bag.CountItems('Pukeberries',-1,$true) -ne 6 -or $bag.CountItems('Raspberry',-1,$true) -ne 5 -or
+        $stack.Invoke($null,@($bag,$box,$writable)) -ne 0) {throw "Consumable deposit failed for width $width"}
+}
 $refund=$machine.GetMethod('Refund',$static)
 foreach ($case in @(@(10,0),@(10,4),@(6,2))) {
     $pack=[Inventory]::new('Pack',$null,1,1)

@@ -191,7 +191,7 @@ namespace ValheimQoL
             {
                 cachedHintKey = Plugin.DepositKey;
                 string prefix = "\n[<color=yellow><b>" + cachedHintKey + "</b></color>] ";
-                cachedChestHint = prefix + "Stack materials and trophies";
+                cachedChestHint = prefix + "Stack materials, consumables and trophies";
                 cachedInputHint = prefix + "Fill input";
             }
             return chest ? cachedChestHint : cachedInputHint;
@@ -308,6 +308,14 @@ namespace ValheimQoL
             return item.m_shared.m_itemType == ItemDrop.ItemData.ItemType.Material && InPack(item);
         }
 
+        private static bool ChestItem(Item item)
+        {
+            var kind = item.m_shared.m_itemType;
+            return (kind == ItemDrop.ItemData.ItemType.Material ||
+                kind == ItemDrop.ItemData.ItemType.Trophy ||
+                kind == ItemDrop.ItemData.ItemType.Consumable) && InPack(item);
+        }
+
         private static bool InPack(Item item)
         {
             return item.m_gridPos.y >= 0 && item.m_gridPos.y < 4 && item.m_stack > 0 &&
@@ -327,8 +335,7 @@ namespace ValheimQoL
             if (bag == chest) return 0;
             int before = chest.CountItems(null, -1, true);
             foreach (var item in bag.GetAllItems().ToArray())
-                if ((Material(item) || (item.m_shared.m_itemType == ItemDrop.ItemData.ItemType.Trophy && InPack(item))) &&
-                    chest.ContainsItemByName(item.m_shared.m_name))
+                if (ChestItem(item) && chest.ContainsItemByName(item.m_shared.m_name))
                     MoveStack(bag, chest, item, writable);
             int moved = chest.CountItems(null, -1, true) - before;
             Diagnostics.Count(DiagEvent.ChestStored, moved);

@@ -19,10 +19,10 @@ cancels the request. The mod never refuels unattended fires.
 ## Quick deposit
 
 Aim at a chest, pot, gift box, cart, sled or boat storage hatch and tap **F**
-to transfer as many matching materials and trophies as fit. Cart and sled handles work too.
+to transfer as many matching materials, consumables and trophies as fit. Cart and sled handles work too.
 Unhitch the cart or release the helm first. Only player-built storage is eligible.
-Put one of each desired material or trophy in empty storage first. Equipment,
-food, ammunition and dedicated slots stay with you. The chest must be closed
+Put one of each desired item in empty storage first. Equipment,
+ammunition and dedicated slots (including dedicated food slots) stay with you. The chest must be closed
 and accessible. Keep looking at the target during a multiplayer handoff.
 Looking away cancels a pending deposit.
 

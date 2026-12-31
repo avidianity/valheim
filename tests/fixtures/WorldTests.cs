@@ -141,7 +141,7 @@ namespace ValheimQoL
                 view.data.owner=1;
                 Application.isBatchMode=true;
                 Call(t,"MarkPlaced",plant,recipe);
-                Check(crop.picked&&crop.m_respawnTimeMinutes==60&&plant.GetComponent<MushroomPatch>()&&view.grant!=null,"server listens");
+                Check(crop.picked&&crop.m_pickedTime==123456L&&crop.m_respawnTimeMinutes==60&&plant.GetComponent<MushroomPatch>()&&view.grant!=null,"server listens");
                 var data=view.data;
                 plant=new GameObject();
                 crop=plant.AddComponent<Pickable>();
@@ -171,6 +171,11 @@ namespace ValheimQoL
                 Location.blocked=false;
                 Check(ItemDrop.refunded==0,"protected location");
                 view.data.owner=2;
+                Location.blocked=true;
+                int denied=Seen(DiagEvent.UprootDenied);
+                Call(patch,"RemoveClick",2f,player,tool,1);
+                Location.blocked=false;
+                Check(view.requests==0&&Seen(DiagEvent.UprootDenied)==denied+1,"remote denied counted");
                 Call(patch,"RemoveClick",2f,player,tool,1);
                 Check(view.requests==1&&ItemDrop.refunded==0,"request owner only");
                 view.data.owner=1;
@@ -187,6 +192,16 @@ namespace ValheimQoL
             Plugin.PlantingEnabled=false;
             Check(!(bool)Call(t,"CheckServer",args),"disabled planting");
             Plugin.PlantingEnabled=true;
+            var lingering=new GameObject();
+            var lingeringCrop=lingering.AddComponent<Pickable>();
+            var lingeringView=lingering.AddComponent<ZNetView>();
+            lingeringView.data.prefab="Pickable_Mushroom";
+            Call(t,"MarkPlaced",lingering,table.m_pieces[1].GetComponent<Piece>());
+            var lingeringRing=LineRenderer.last;
+            Call(typeof(MushroomPatch),"ClearWorld",new GameObject().AddComponent<ZNetScene>());
+            Check(lingeringRing.sharedMaterial,"old scene destroy keeps active ring");
+            Call(typeof(MushroomPatch),"ClearWorld",scene);
+            Check(!lingeringRing.sharedMaterial,"active scene destroy clears ring");
             Call(t,"ClearScene",scene);
             Check(table.m_pieces.Count==0 && !scene.prefabs["RaspberryBush"].GetComponent<Piece>(),"scene cleanup");
         }

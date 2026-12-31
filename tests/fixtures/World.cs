@@ -55,7 +55,7 @@ class ZNetScene : Component {
     public GameObject GetPrefab(string key){GameObject obj;return prefabs.TryGetValue(key,out obj)?obj:null;}
 }
 struct ZDOID { public int id; }
-class ZDOVars { public static int s_rightItem=6,s_inUse=1,s_cheatedQueued=2,s_fuel=3,s_forward=4,s_rudder=5; }
+class ZDOVars { public static int s_rightItem=6,s_inUse=1,s_cheatedQueued=2,s_fuel=3,s_forward=4,s_rudder=5,s_pickedTime=7; }
 class ZDO {
     public long owner=1;
     public float fuel;
@@ -70,6 +70,8 @@ class ZDO {
     public Vector3 position;
     public ZDOID m_uid;
     public int rightItem;
+    public long pickedTime;
+    public long GetLong(int key,long d){return key==ZDOVars.s_pickedTime?pickedTime:d;}
     public int GetInt(int key,int d){return key==ZDOVars.s_rightItem?rightItem:inUse;}
     private readonly HashSet<int> flags=new HashSet<int>();
     public void Set(int key,bool value){if(value)flags.Add(key);else flags.Remove(key);}
@@ -143,7 +145,17 @@ class Piece : Component {
         public bool m_recover;
     }
 }
-class Pickable : Component { public bool picked; private void SetPicked(bool state){picked=state;} public GameObject m_itemPrefab; public float m_respawnTimeMinutes; }
+class Pickable : Component {
+    public bool picked;
+    public long m_pickedTime;
+    private void SetPicked(bool state){
+        picked=state;
+        var view=GetComponent<ZNetView>();
+        if(state&&view&&view.IsOwner())view.GetZDO().pickedTime=123456L;
+    }
+    public GameObject m_itemPrefab;
+    public float m_respawnTimeMinutes;
+}
 interface Interactable {}
 class Switch:Component,Interactable {}
 class Container:Component,Interactable {

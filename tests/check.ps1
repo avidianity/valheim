@@ -90,6 +90,9 @@ foreach ($method in $plugin.Types.Methods) {
                         !($gameTypes.GetType('Pickable').Methods | Where-Object {
                             $_.Name -eq 'SetPicked' -and !$_.IsStatic -and $_.Parameters.Count -eq 1 -and
                             $_.Parameters[0].ParameterType.FullName -eq 'System.Boolean' -and $_.ReturnType.FullName -eq 'System.Void'
+                        }) -or
+                        !($gameTypes.GetType('Pickable').Fields | Where-Object {
+                            $_.Name -eq 'm_pickedTime' -and !$_.IsStatic -and $_.FieldType.FullName -eq 'System.Int64'
                         })) { throw 'Review mushroom removal input and initial growth timer' }
                 }
                 'UpdateGui' {

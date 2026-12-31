@@ -18,6 +18,8 @@ namespace ValheimQoL
         private static readonly System.Action<Pickable, bool> SetPicked =
             (System.Action<Pickable, bool>)System.Delegate.CreateDelegate(typeof(System.Action<Pickable, bool>),
                 AccessTools.Method(typeof(Pickable), "SetPicked", new[] { typeof(bool) }));
+        private static readonly System.Reflection.FieldInfo PickedTime =
+            AccessTools.Field(typeof(Pickable), "m_pickedTime");
         private ZNetView view;
         private bool removed;
         private static readonly int Planted = "avidianity.valheim.mushroom".GetStableHashCode();
@@ -41,8 +43,10 @@ namespace ValheimQoL
             if (!crop) return;
             view.GetZDO().Set(Planted, true);
             // A full refund plus an instant first harvest would produce free
-            // mushrooms on every replant. Start the native timer only once.
+            // mushrooms on every replant. Start the native timer only once,
+            // and sync m_pickedTime so UpdateRespawn does not overwrite it.
             SetPicked(crop, true);
+            if (PickedTime != null) PickedTime.SetValue(crop, view.GetZDO().GetLong(ZDOVars.s_pickedTime, 0L));
             Restore(crop, view);
         }
 
@@ -86,6 +90,24 @@ namespace ValheimQoL
             }
         }
 
+        private static MushroomPatch FindPatch(RaycastHit hit)
+        {
+            var target = hit.collider.GetComponentInParent<MushroomPatch>();
+            if (target || !hit.collider.GetComponent<Heightmap>()) return target;
+            // A picked mushroom has no visible model. Aim at the terrain instead.
+            float best = 0.25f * 0.25f;
+            foreach (var patch in Loaded)
+            {
+                if (!patch) continue;
+                float x = patch.center.x - hit.point.x, z = patch.center.z - hit.point.z;
+                float distance = x * x + z * z;
+                if (distance > best || System.Math.Abs(patch.center.y - hit.point.y) > 0.5f) continue;
+                target = patch;
+                best = distance;
+            }
+            return target;
+        }
+
         private static float RemoveClick(float time, Player player, ItemDrop.ItemData tool, int mask)
         {
             if (Loaded.Count == 0 || player != Player.m_localPlayer || tool == null ||
@@ -95,23 +117,11 @@ namespace ValheimQoL
             RaycastHit hit;
             if (!Physics.Raycast(camera.position, camera.forward, out hit, 50f, mask)) return time;
 
-            var target = hit.collider.GetComponentInParent<MushroomPatch>();
-            if (!target && hit.collider.GetComponent<Heightmap>())
-            {
-                // A picked mushroom has no visible model. Aim at the terrain instead.
-                float best = 0.25f * 0.25f;
-                foreach (var patch in Loaded)
-                {
-                    float x = patch.center.x - hit.point.x, z = patch.center.z - hit.point.z;
-                    float distance = x*x + z*z;
-                    if (distance > best || System.Math.Abs(patch.center.y - hit.point.y) > 0.5f) continue;
-                    target = patch;
-                    best = distance;
-                }
-            }
+            var target = FindPatch(hit);
             if (!target || !target.view || !target.view.IsValid()) return time;
             if (target.view.IsOwner()) target.Remove(player);
             else if (target.Allowed(player)) target.view.InvokeRPC(Uproot);
+            else Diagnostics.Count(DiagEvent.UprootDenied);
             return -9999f;
         }
 
@@ -185,10 +195,25 @@ namespace ValheimQoL
             }
         }
 
+        private static void ReleaseGold()
+        {
+            if (!gold) return;
+            Object.Destroy(gold);
+            gold = null;
+        }
+
         private void OnDestroy()
         {
             Loaded.Remove(this);
-            if (Loaded.Count == 0 && gold) Object.Destroy(gold);
+            if (Loaded.Count == 0) ReleaseGold();
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "OnDestroy")]
+        private static void ClearWorld(ZNetScene __instance)
+        {
+            if (ZNetScene.instance && !ReferenceEquals(ZNetScene.instance, __instance)) return;
+            Loaded.Clear();
+            ReleaseGold();
         }
 
         // TryPlacePiece refreshes this status immediately before checking permission.
@@ -200,6 +225,7 @@ namespace ValheimQoL
             var target = ___m_placementGhost.transform.position;
             foreach (var patch in Loaded)
             {
+                if (!patch) continue;
                 float x = patch.center.x - target.x, z = patch.center.z - target.z;
                 if (x*x + z*z >= 0.25f || System.Math.Abs(patch.center.y - target.y) > 1f) continue;
                 ___m_placementStatus = Player.PlacementStatus.MoreSpace;

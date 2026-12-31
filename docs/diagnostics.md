@@ -23,7 +23,7 @@ These options are independent of the gameplay compatibility settings.
 
 Level Off disables structured logging. Normal BepInEx and game messages have
 separate controls. A successful matching feature handshake and server offer
-are required for uploads. With all eight shared features disabled there is no
+are required for uploads. With all nine shared features disabled there is no
 handshake. The client never backfills local history. No chat, player names,
 Steam IDs, map coordinates, labels, raw packets, paths or exception text are
 fields in this diagnostic protocol. Regular game logs and save data can contain
@@ -52,7 +52,7 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 
 | Event | Values in order |
 | --- | --- |
-| Startup | Configured feature bits added together for slots 1, planting 2, map 4, chest building 8, first person 16, build camera 32, chest crafting 64, vertical melee 128, quick deposit 256, cart handling 512, boat handling 1024, action speed 2048 and chest planting 4096 |
+| Startup | Configured feature bits added together for slots 1, planting 2, map 4, chest building 8, first person 16, build camera 32, chest crafting 64, vertical melee 128, quick deposit 256, cart handling 512, boat handling 1024, action speed 2048, chest planting 4096 and recoverable arrows 8192 |
 | SessionStart, SessionEnd | Role (solo 0, host 1, client 2), feature bits |
 | SessionHealth | Managed heap MiB, cumulative generation-zero collections |
 | PeerJoined, PeerLeft | Connection number |
@@ -87,6 +87,7 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 | DepositFailure | Requested and accepted counts on refund, zeros on exception |
 | MeleeTiming | Eligible melee direction calculations, including pitch selection |
 | MeleeRaised, MeleeLowered, MeleeFallback | Upward and downward corrections, fallback to look direction when camera is missing or raycast buffer fills. These counts do not establish hits. |
+| ArrowRecovered, ArrowBroken, ArrowRecoveryFailure | Fired arrows and bolts recovered as world drops, lost on impact, and exceptions during recovery |
 | CartPopulation, BoatPopulation | Previous and new tracked counts for carts and boats respectively, including initial discovery |
 | CartScanTiming | Time per incremental server discovery step |
 | CartStabilized, CartUnsupported | Stock cart setups and skipped setups with incompatible wheel or chassis components |

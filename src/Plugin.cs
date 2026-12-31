@@ -8,14 +8,14 @@ namespace ValheimQoL
     [BepInIncompatibility("shudnal.ExtraSlots")]
     public sealed class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.5.5";
+        internal const string Version = "0.5.6";
         internal static bool PerformanceSamples;
         internal static bool BoatHandling;
         internal static bool RemoveActionSlowdown;
         internal static bool CartHandling;
         private const string Id = "avidianity.ValheimQoL";
         internal static bool EnabledSlots, PlantingEnabled, SharedMap, ChestBuilding, ChestCrafting, ChestPlanting;
-        internal static bool BuildToggleAllowed, FirstPersonEnabled, VerticalMelee;
+        internal static bool BuildToggleAllowed, FirstPersonEnabled, VerticalMelee, RecoverableArrows;
         internal static KeyCode BuildKey, FirstPersonKey;
         internal static KeyCode DepositKey;
         internal static float BuildRadius;
@@ -53,6 +53,8 @@ namespace ValheimQoL
                 "Stack matching materials and trophies or fill the machine input under the crosshair. None disables.").Value;
             VerticalMelee = Config.Bind("Combat", "VerticalMelee", true,
                 "Aim local melee swings up and down slopes with the crosshair.").Value;
+            RecoverableArrows = Config.Bind("Combat", "RecoverableArrows", true,
+                "Recover fired arrows and crossbow bolts based on impact surface. Match on all peers.").Value;
             CameraDiagnostics = Config.Bind("Diagnostics", "CameraSamples", true,
                 "Log first-person timing summaries every 10 seconds.").Value;
             SharedMap = Config.Bind("Map", "SharedMap", true,
@@ -92,7 +94,7 @@ namespace ValheimQoL
             Log.LogInfo("Ready " + Version + " removeActionSlowdown=" + RemoveActionSlowdown +
                 " boats=" + BoatHandling + " carts=" + CartHandling + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
                 " verticalMelee=" + VerticalMelee + " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
-                " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap + " chestBuilding=" + ChestBuilding + " chestCrafting=" + ChestCrafting + " chestPlanting=" + ChestPlanting);
+                " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap + " chestBuilding=" + ChestBuilding + " chestCrafting=" + ChestCrafting + " chestPlanting=" + ChestPlanting + " recoverableArrows=" + RecoverableArrows);
         }
 
         internal static void MarkDirty() { dirty = true; }

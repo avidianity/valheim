@@ -253,5 +253,35 @@ $hide = @($fixed.Body.Instructions | Where-Object {
         $_.Previous.OpCode.Name -eq 'ldc.i4.0'
 })
 if ($hide.Count -ne 1) { throw 'Review close-camera equipment visibility for this game build' }
+# Recoverable arrows depends on vanilla projectile hit classification, liquid
+# checks, lava/interior helpers, and item drop spawning.
+foreach ($sig in 'UnityEngine.GameObject Projectile::FindHitObject(UnityEngine.Collider)',
+    'System.Boolean Character::InInterior(UnityEngine.Vector3)',
+    'System.Single Floating::GetLiquidLevel(UnityEngine.Vector3,System.Single,LiquidType)',
+    'ItemDrop ItemDrop::DropItem(ItemDrop/ItemData,System.Int32,UnityEngine.Vector3,UnityEngine.Quaternion)') {
+    $class = ($sig.Split(' ')[1] -split '::')[0]
+    $methods = @($gameTypes.GetType($class).Methods | Where-Object { $_.IsStatic -and $_.FullName -eq $sig })
+    if ($methods.Count -ne 1) { throw "Review recoverable arrows binding $sig" }
+}
+$lava = @($gameTypes.GetType('ZoneSystem').Methods | Where-Object {
+    !$_.IsStatic -and $_.FullName -eq 'System.Boolean ZoneSystem::IsLava(UnityEngine.Vector3,System.Boolean)'
+})
+if ($lava.Count -ne 1) { throw 'Review recoverable arrows binding ZoneSystem::IsLava' }
+if (!$gameTypes.GetType('IHitProjectile')) { throw 'Review IHitProjectile interface' }
+foreach ($enumCheck in @{
+    'ProjectileType' = @('Arrow', 'Bolt')
+    'LiquidType' = @('Water', 'Tar')
+    'DestructibleType' = @('Tree')
+}.GetEnumerator()) {
+    $enumType = $gameTypes.GetType($enumCheck.Key)
+    if (!$enumType) { throw "Missing enum $($enumCheck.Key)" }
+    foreach ($val in $enumCheck.Value) {
+        if (!($enumType.Fields | Where-Object Name -eq $val)) { throw "Missing $($enumCheck.Key).$val" }
+    }
+}
+$wntMat = $gameTypes.GetType('WearNTear').NestedTypes | Where-Object Name -eq 'MaterialType'
+foreach ($val in 'Wood', 'HardWood', 'Timberwood') {
+    if (!$wntMat -or !($wntMat.Fields | Where-Object Name -eq $val)) { throw "Missing WearNTear.MaterialType.$val" }
+}
 if (!$count) { throw 'No patches discovered' }
 "Verified $count Harmony targets and injected parameters."

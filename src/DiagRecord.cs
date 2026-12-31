@@ -32,7 +32,7 @@ namespace ValheimQoL
         BoatRecoveryTiming, BoatQueryFull, ActionSpeedMaintained,
         FrameWindow, ClientFps, FixedWindow, PhysicsWindow, RuntimeMemory, RuntimeWorld,
         RuntimeNetwork, WorldSave, RuntimeSpike, SpikeContext, SamplerFailure, ScriptWindow, FixedTailWindow,
-        PatchUprooted, UprootDenied, PlantPaid
+        PatchUprooted, UprootDenied, PlantPaid, ArrowRecovered, ArrowBroken, ArrowRecoveryFailure
     }
 
     internal struct DiagRecord
@@ -68,6 +68,7 @@ namespace ValheimQoL
                 case DiagEvent.BoatPhysicsFailure:
                 case DiagEvent.CraftFailure:
                 case DiagEvent.BuildFailure:
+                case DiagEvent.ArrowRecoveryFailure:
                 case DiagEvent.MapStopped:
                 case DiagEvent.MapSaveFailed:
                 case DiagEvent.MapJournalFailed: return 1;

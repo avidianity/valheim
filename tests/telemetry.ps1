@@ -14,7 +14,8 @@ try {
         'CartPopulation','BoatPopulation','CartSent','CartReceived','CartRendered','CartExpired','CartInvalid',
         'CartSendFailed','CartFailure','MeleeTiming','MeleeRaised','MeleeLowered','MeleeFallback',
         'ChestRefuel','RefuelRejected','BoatStabilized','BoatCapsized','BoatObstructed','BoatRecovered','BoatPhysicsFailure',
-        'BoatRecoveryTiming','BoatQueryFull','ActionSpeedMaintained','PatchUprooted','UprootDenied','PlantPaid')
+        'BoatRecoveryTiming','BoatQueryFull','ActionSpeedMaintained','PatchUprooted','UprootDenied','PlantPaid',
+        'ArrowRecovered','ArrowBroken','ArrowRecoveryFailure')
     foreach ($name in $names) {
         Assert-Probe (Invoke-Diagnostic Allows ([Enum]::Parse($events,$name))) "Missing at Info level $name"
     }
@@ -52,7 +53,7 @@ try {
     $summary=Get-Content "$dir\summary.json" -Raw | ConvertFrom-Json
     Assert-Probe (!(Test-Path "$dir\player-04.jsonl")) 'Off still recorded data'
     Assert-Probe (($rows.event -join ',') -eq ($names -join ',')) 'Lost or misrouted event'
-    $critical=@('DepositFailure','DepositTimeout','CartExpired','CartInvalid','CartSendFailed','CartFailure','BoatPhysicsFailure')
+    $critical=@('DepositFailure','DepositTimeout','CartExpired','CartInvalid','CartSendFailed','CartFailure','BoatPhysicsFailure','ArrowRecoveryFailure')
     foreach ($name in $critical) { Assert-Probe ($name -in $warnings.event) "Missing warning $name" }
     $expected=@($rows | Where-Object { $_.level -in 'error','warn' })
     Assert-Probe (($warnings.event -join ',') -eq ($expected.event -join ',')) 'Wrong severity'

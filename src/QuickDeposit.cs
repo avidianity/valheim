@@ -177,6 +177,12 @@ namespace ValheimQoL
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "OnDestroy")]
+        private static void OnSceneDestroy(ZNetScene __instance)
+        {
+            if (__instance && ZNetScene.instance && !ReferenceEquals(ZNetScene.instance, __instance)) return;
+            Reset();
+        }
+
         private static void Reset() { pending = null; consumedFrame = -1; }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Player), "UpdateHover")]

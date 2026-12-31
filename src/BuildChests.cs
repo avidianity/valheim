@@ -252,6 +252,7 @@ namespace ValheimQoL
             Remote.Clear();
             ScanRanges.Clear();
             SkippedStale = false;
+            BuildFromChests.ClearWorld();
             InvalidateMenus();
         }
 

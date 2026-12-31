@@ -15,10 +15,20 @@ namespace ValheimQoL
         private static bool cachedPlanting;
         private struct CheckState
         {
+            internal bool Entered;
             internal Inventory Bag;
             internal bool Planting;
         }
         [ThreadStatic] private static CheckState checking;
+        internal static bool Checking { get { return checking.Bag != null; } }
+
+        internal static void ClearWorld()
+        {
+            hammer = cultivator = null;
+            available.Clear();
+            nextCount = 0;
+            cachedPlanting = false;
+        }
 
         [HarmonyPostfix, HarmonyPatch(typeof(ZNetScene), "Awake")]
         private static void Initialize(ZNetScene __instance)
@@ -52,6 +62,7 @@ namespace ValheimQoL
         private static void Requirements(Player __instance, Player.RequirementMode __1, out CheckState __state)
         {
             __state = checking;
+            __state.Entered = true;
             bool planting;
             checking = __1 != Player.RequirementMode.IsKnown && ActiveTool(__instance, out planting)
                 ? new CheckState { Bag = __instance.GetInventory(), Planting = planting }
@@ -59,12 +70,16 @@ namespace ValheimQoL
         }
 
         [HarmonyFinalizer, HarmonyPatch(typeof(Player), "HaveRequirements", typeof(Piece), typeof(Player.RequirementMode))]
-        private static void EndRequirements(CheckState __state) { checking = __state; }
+        private static void EndRequirements(CheckState __state)
+        {
+            if (__state.Entered) checking = __state;
+        }
 
         [HarmonyPrefix, HarmonyPatch(typeof(Hud), "SetupPieceInfo")]
         private static void Preview(out CheckState __state)
         {
             __state = checking;
+            __state.Entered = true;
             Player player = Player.m_localPlayer;
             bool planting;
             checking = ActiveTool(player, out planting)
@@ -73,7 +88,10 @@ namespace ValheimQoL
         }
 
         [HarmonyFinalizer, HarmonyPatch(typeof(Hud), "SetupPieceInfo")]
-        private static void EndPreview(CheckState __state) { checking = __state; }
+        private static void EndPreview(CheckState __state)
+        {
+            if (__state.Entered) checking = __state;
+        }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Inventory), "CountItems", typeof(string), typeof(int), typeof(bool))]
         private static void Count(Inventory __instance, string __0, int __1, bool __2, ref int __result)

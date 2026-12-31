@@ -354,17 +354,23 @@ namespace ValheimQoL
         // Scope this guard to that operation so save loading never discards legacy items.
         [ThreadStatic] private static Inventory takingInto;
 
-        [HarmonyPrefix, HarmonyPatch(typeof(Inventory), "MoveAll")]
-        private static void BeginTake(Inventory __instance, out Inventory __state)
+        private struct TakeState
         {
-            __state = takingInto;
+            internal bool Entered;
+            internal Inventory Previous;
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Inventory), "MoveAll")]
+        private static void BeginTake(Inventory __instance, out TakeState __state)
+        {
+            __state = new TakeState { Entered = true, Previous = takingInto };
             takingInto = Local(__instance) ? __instance : null;
         }
 
         [HarmonyFinalizer, HarmonyPatch(typeof(Inventory), "MoveAll")]
-        private static void EndTake(Inventory __state)
+        private static void EndTake(TakeState __state)
         {
-            takingInto = __state;
+            if (__state.Entered) takingInto = __state.Previous;
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(Inventory), "AddItem", typeof(Item), typeof(int),

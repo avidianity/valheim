@@ -143,6 +143,12 @@ namespace ValheimQoL
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "OnDestroy")]
+        private static void OnSceneDestroy(ZNetScene __instance)
+        {
+            if (__instance && ZNetScene.instance && !ReferenceEquals(ZNetScene.instance, __instance)) return;
+            Close();
+        }
+
         private static void Close()
         {
             ResetWait();
@@ -224,6 +230,7 @@ namespace ValheimQoL
 
         private static int DisplayCount(Inventory bag, string name, int quality, bool world, Transform row)
         {
+            if (BuildFromChests.Checking) return bag.CountItems(name, quality, world);
             int carried;
             int total = Combined(bag, name, quality, world, out carried);
             var player = Player.m_localPlayer;

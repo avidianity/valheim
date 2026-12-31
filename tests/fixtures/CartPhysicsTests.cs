@@ -119,7 +119,7 @@ namespace ValheimQoL
             tick.Invoke(axle,null);
             AccessTools.Method(typeof(CartAxle),"OnDisable").Invoke(axle,null);
             Check(a.useGravity && !b.useGravity,"disable restores wheel state");
-            var args=new object[]{floating,0f};
+            var args=new object[]{floating,null};
             Call(t,"BeforeLift",args);
             view.data.owner=1;
             floating.transform.position.y=1;

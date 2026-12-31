@@ -15,10 +15,13 @@ using TMPro;
 using PinData = Minimap.PinData;
 
 namespace HarmonyLib {
+    [AttributeUsage(AttributeTargets.All, AllowMultiple = true)]
     class HarmonyPatch : Attribute { public HarmonyPatch(params object[] args) {} }
     class HarmonyPrefix : Attribute {}
     class HarmonyPostfix : Attribute {}
     class HarmonyFinalizer : Attribute {}
+    class HarmonyPriority : Attribute { public HarmonyPriority(int p) {} }
+    static class Priority { public const int High = 600; }
     static class AccessTools {
         public static FieldInfo Field(Type t,string name) { return t.GetField(name); }
         public static MethodInfo Method(Type t,string name) { return t.GetMethod(name); }
@@ -205,6 +208,7 @@ class ZPackage {
 class ZRpc {
     readonly Dictionary<string,Delegate> routes=new Dictionary<string,Delegate>();
     public bool broken;
+    public bool IsConnected() { return true; }
     public readonly List<Tuple<string,object[]>> outgoing=new List<Tuple<string,object[]>>();
     public void Register(string name,Action<ZRpc> handler) { routes.Add(name,handler); }
     public void Register<T>(string name,Action<ZRpc,T> handler) { routes.Add(name,handler); }
@@ -374,8 +378,8 @@ public static class MapScenario {
         CartMap.Tick(15);
         ZDOMan.instance.loading=false;
         Check(Diagnostics.events.Contains(DiagEvent.CartFailure) && MapSync.HasSubscribers,"Scan failure affected map subscribers");
-        Run(typeof(MapSync),"Disconnect",a);
-        Run(typeof(MapSync),"Disconnect",b);
+        Run(typeof(MapSync),"Disconnect",ZNet.instance,a);
+        Run(typeof(MapSync),"Disconnect",ZNet.instance,b);
         Close();
     }
     static SharedPin LastPin(ZRpc rpc) {
@@ -474,7 +478,7 @@ public static class MapScenario {
         Check(table[0]==map.m_pins && secret.m_save,"Table filtering changed profile");
         Editor(map,rpc,shared,camp);
         CartClient(map,rpc,other);
-        Run(typeof(MapSync),"Disconnect",host);
+        Run(typeof(MapSync),"Disconnect",ZNet.instance,host);
         Check(!MapSync.Ready && !MapSync.CanImport && !map.m_pins.Contains(personal),"Disconnected client kept shared pins");
         Close();
     }

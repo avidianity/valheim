@@ -56,17 +56,26 @@ namespace ValheimQoL
             Diagnostics.Count(DiagEvent.CartHitch);
         }
 
-        [HarmonyPrefix, HarmonyPatch(typeof(Floating), "TerrainCheck")]
-        private static void BeforeLift(Floating __instance, out float __state)
+        private struct LiftState
         {
-            __state = FeatureHandshake.CartHandlingAllowed ? __instance.transform.position.y : 0f;
+            internal bool Entered;
+            internal float Y;
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Floating), "TerrainCheck")]
+        private static void BeforeLift(Floating __instance, out LiftState __state)
+        {
+            __state = FeatureHandshake.CartHandlingAllowed
+                ? new LiftState { Entered = true, Y = __instance.transform.position.y }
+                : default(LiftState);
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Floating), "TerrainCheck")]
-        private static void AfterLift(Floating __instance, float __state)
+        private static void AfterLift(Floating __instance, LiftState __state)
         {
             // Vanilla only lifts when buried by over a metre, to one metre above ground.
-            if (!FeatureHandshake.CartHandlingAllowed || __instance.transform.position.y - __state < 2f) return;
+            if (!__state.Entered || !FeatureHandshake.CartHandlingAllowed ||
+                __instance.transform.position.y - __state.Y < 2f) return;
             var axle = __instance.GetComponent<CartAxle>();
             if (axle) axle.Recover(__instance.transform.position);
         }

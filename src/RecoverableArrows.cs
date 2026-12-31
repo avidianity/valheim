@@ -68,10 +68,16 @@ namespace ValheimQoL
             PendingByAttack.Add(__instance, Sanitize(__0));
         }
 
-        [HarmonyPrefix, HarmonyPatch(typeof(Attack), "FireProjectileBurst")]
-        private static void BeginBurst(Attack __instance, out Item __state)
+        private struct BurstState
         {
-            __state = firing;
+            internal bool Entered;
+            internal Item Previous;
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Attack), "FireProjectileBurst")]
+        private static void BeginBurst(Attack __instance, out BurstState __state)
+        {
+            __state = new BurstState { Entered = true, Previous = firing };
             firing = null;
             Item ammo;
             if (!PendingByAttack.TryGetValue(__instance, out ammo)) return;
@@ -80,9 +86,9 @@ namespace ValheimQoL
         }
 
         [HarmonyFinalizer, HarmonyPatch(typeof(Attack), "FireProjectileBurst")]
-        private static void EndBurst(Item __state)
+        private static void EndBurst(BurstState __state)
         {
-            firing = __state;
+            if (__state.Entered) firing = __state.Previous;
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Projectile), "Setup")]
@@ -110,9 +116,17 @@ namespace ValheimQoL
             if (!local || ___m_owner != local) return;
             Item ammo;
             if (!Tracked.TryGetValue(__instance, out ammo)) return;
-            bool target = __0 && __0.GetComponent<IHitProjectile>() != null;
-            var surface = target ? Surface.None : Classify(__0, __1, __2);
-            __state = new HitState { Tracked = true, Target = target, Ammo = ammo, Surface = surface };
+            try
+            {
+                bool target = __0 && __0.GetComponent<IHitProjectile>() != null;
+                var surface = target ? Surface.None : Classify(__0, __1, __2);
+                __state = new HitState { Tracked = true, Target = target, Ammo = ammo, Surface = surface };
+            }
+            catch (Exception error)
+            {
+                Diagnostics.Event(DiagEvent.ArrowRecoveryFailure);
+                Plugin.Log.LogError(error);
+            }
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Projectile), "OnHit")]

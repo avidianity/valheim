@@ -99,18 +99,25 @@ namespace ValheimQoL
 
         private static void Subscribe(ZNetPeer peer, int pixels)
         {
+            if (peer == null) return;
             var rpc = peer.m_rpc;
-            if (!peer.IsReady() || !FeatureHandshake.Matches(rpc) || clients.ContainsKey(rpc)) return;
+            if (rpc == null || !rpc.IsConnected() || !peer.IsReady() || !FeatureHandshake.Matches(rpc) || clients.ContainsKey(rpc)) return;
             if (receipts.Count != 0)
             {
                 waiting[peer] = pixels;
                 return;
             }
-            if (!Open(pixels)) { rpc.Invoke(Begin, 0); return; }
+            if (!Open(pixels))
+            {
+                try { rpc.Invoke(Begin, 0); }
+                catch (Exception e) { Warn(e); }
+                return;
+            }
+            try { rpc.Invoke(Begin, pixels); }
+            catch (Exception e) { Warn(e); return; }
             clients.Add(rpc, new Subscriber(store));
             Diagnostics.Event(DiagEvent.MapConnected, clients.Count);
             Plugin.Log.LogInfo("Shared map participants connected: " + clients.Count);
-            rpc.Invoke(Begin, pixels);
             CartMap.SubscriberJoined();
         }
 
@@ -372,7 +379,11 @@ namespace ValheimQoL
                 // A matching pin could be renamed or deleted later in the same batch.
                 if (result != null && result.Id != receipt.Id && !store.IsCurrent(result)) result = null;
                 if (sender == null) QueuePin(result, receipt.Id);
-                else if (clients.ContainsKey(sender)) sender.Invoke(Resolution, receipt.Id, result == null ? new ZPackage() : MapWire.Pin(result));
+                else if (clients.ContainsKey(sender))
+                {
+                    try { sender.Invoke(Resolution, receipt.Id, result == null ? new ZPackage() : MapWire.Pin(result)); }
+                    catch (Exception e) { Warn(e); clients.Remove(sender); }
+                }
                 return;
             }
             if (Ready) QueuePin(result);
@@ -418,8 +429,10 @@ namespace ValheimQoL
             nextCommit = now + (store.Dirty ? 5f : 0.5f);
             if (store.Dirty) return;
             while (receipts.Count > 0) Publish(receipts.Dequeue());
-            foreach (var join in waiting) Subscribe(join.Key, join.Value);
+            if (waiting.Count == 0) return;
+            var pending = new List<KeyValuePair<ZNetPeer, int>>(waiting);
             waiting.Clear();
+            foreach (var join in pending) Subscribe(join.Key, join.Value);
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "Save")]
@@ -441,9 +454,11 @@ namespace ValheimQoL
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "Disconnect")]
-        private static void Disconnect(ZNetPeer __0)
+        private static void Disconnect(ZNet __instance, ZNetPeer __0)
         {
+            if (!Plugin.SharedMap || (__instance && ZNet.instance && !ReferenceEquals(ZNet.instance, __instance)) || __0 == null) return;
             waiting.Remove(__0);
+            if (__0.m_rpc == null) return;
             clients.Remove(__0.m_rpc);
             if (upstream == __0.m_rpc) ResetClient();
         }
@@ -460,7 +475,13 @@ namespace ValheimQoL
             MapExploration.Reset();
         }
 
-        [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "OnDestroy")]
+        [HarmonyPrefix, HarmonyPriority(Priority.High), HarmonyPatch(typeof(ZNet), "StopAll"), HarmonyPatch(typeof(ZNet), "OnDestroy")]
+        private static void OnShutdown(ZNet __instance)
+        {
+            if (__instance && ZNet.instance && !ReferenceEquals(ZNet.instance, __instance)) return;
+            Close();
+        }
+
         private static void Close()
         {
             if (!Plugin.SharedMap) return;

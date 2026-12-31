@@ -221,6 +221,16 @@ namespace ValheimQoL
                 throw new InvalidDataException("Invalid pin label size.");
             try { pin.Name = Utf8.GetString(reader.ReadBytes(size)); }
             catch (DecoderFallbackException e) { throw new InvalidDataException("Invalid pin text.", e); }
+            if (pin.Deleted && pin.Name.Length != 0)
+            {
+                pin.Name = "";
+                Dirty = true;
+            }
+            else if (!pin.Deleted && pin.Name.IndexOf('$') >= 0)
+            {
+                pin.Name = pin.Name.Replace("$", "");
+                Dirty = true;
+            }
             if (!Valid(pin) || pin.Revision == 0 || records.ContainsKey(pin.Id))
                 throw new InvalidDataException("Invalid shared pin.");
             records.Add(pin.Id, pin);

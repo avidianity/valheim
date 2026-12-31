@@ -250,7 +250,7 @@ namespace ValheimQoL
             Plugin.Log.LogError("Cart and boat tracking stopped for this session: " + e);
         }
 
-        [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "OnDestroy")]
+        [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "StopAll"), HarmonyPatch(typeof(ZNet), "OnDestroy")]
         private static void Reset(ZNet __instance)
         {
             if (__instance && ZNet.instance && !ReferenceEquals(ZNet.instance, __instance)) return;

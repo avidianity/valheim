@@ -49,15 +49,24 @@ namespace ValheimQoL
             if (inv != null) inv.m_onChanged += Plugin.MarkDirty;
         }
 
-        [HarmonyPrefix, HarmonyPatch(typeof(Player), "Save")]
-        private static void Begin(Player __instance, out Player __state)
+        private struct SaveState
         {
-            __state = saving;
+            internal bool Entered;
+            internal Player Previous;
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Player), "Save")]
+        private static void Begin(Player __instance, out SaveState __state)
+        {
+            __state = new SaveState { Entered = true, Previous = saving };
             saving = __instance;
         }
 
         [HarmonyFinalizer, HarmonyPatch(typeof(Player), "Save")]
-        private static void End(Player __state) { saving = __state; }
+        private static void End(SaveState __state)
+        {
+            if (__state.Entered) saving = __state.Previous;
+        }
 
         // Serialize two snapshots without removing anything from the live inventory.
         [HarmonyPrefix, HarmonyPatch(typeof(Inventory), "Save")]

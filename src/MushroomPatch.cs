@@ -172,6 +172,7 @@ namespace ValheimQoL
             if (!item || !ZNetScene.instance) return;
             var refund = item.m_itemData.Clone();
             refund.m_dropPrefab = prefab;
+            refund.m_worldLevel = (byte)Game.m_worldLevel;
             // Only the current owner issues a single world drop, even for
             // simultaneous requests. Invalidate the tag before spawning it.
             removed = true;

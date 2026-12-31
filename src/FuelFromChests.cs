@@ -107,6 +107,12 @@ namespace ValheimQoL
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "OnDestroy")]
+        private static void OnNetDestroy(ZNet __instance)
+        {
+            if (__instance && ZNet.instance && !ReferenceEquals(ZNet.instance, __instance)) return;
+            Reset();
+        }
+
         private static void Reset() { waiting = null; source = null; }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Player), "UpdateHover")]
@@ -138,7 +144,11 @@ namespace ValheimQoL
                     if (now >= nextRequest)
                     {
                         nextRequest = now + 0.25f;
-                        if (view && view.IsValid() && !view.IsOwner()) view.InvokeRPC(QuickDeposit.Request);
+                        if (view && view.IsValid() && !view.IsOwner())
+                        {
+                            if (!view.HasOwner()) view.ClaimOwnership();
+                            else view.InvokeRPC(QuickDeposit.Request);
+                        }
                         if (storage && storage.IsValid() && !storage.IsOwner()) BuildChests.PrepareChest(chest, __instance, null);
                     }
                     return;

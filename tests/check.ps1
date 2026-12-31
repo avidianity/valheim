@@ -137,9 +137,10 @@ foreach ($method in $plugin.Types.Methods) {
             }
             if ($key -eq '__state') {
                 $id = "$($method.DeclaringType.FullName) $($target.FullName)"
-                if (!$states.ContainsKey($id)) { $states[$id] = @{} }
-                $side = if ($p.IsOut) { 'writer' } else { 'reader' }
-                $states[$id][$side] = $p.ParameterType.FullName.TrimEnd('&')
+                if (!$states.ContainsKey($id)) { $states[$id] = @{ readers = @() } }
+                $typeName = $p.ParameterType.FullName.TrimEnd('&')
+                if ($p.IsOut) { $states[$id]['writer'] = $typeName }
+                else { $states[$id]['readers'] += $typeName }
                 continue
             }
             $expected = switch -Regex ($key) {
@@ -165,7 +166,10 @@ foreach ($method in $plugin.Types.Methods) {
     }
 }
 foreach ($id in $states.Keys) {
-    if ($states[$id].writer -ne $states[$id].reader) { throw "Unpaired Harmony state for $id" }
+    if (!$states[$id].writer -or !$states[$id].readers.Count) { throw "Unpaired Harmony state for $id" }
+    foreach ($reader in $states[$id].readers) {
+        if ($states[$id].writer -ne $reader) { throw "Unpaired Harmony state for $id ($($states[$id].writer) vs $reader)" }
+    }
 }
 # F must be handled after targeting and before a possible guardian power.
 $player = $gameTypes.GetType('Player')

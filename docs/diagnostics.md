@@ -23,7 +23,7 @@ These options are independent of the gameplay compatibility settings.
 
 Level Off disables structured logging. Normal BepInEx and game messages have
 separate controls. A successful matching feature handshake and server offer
-are required for uploads. With all seven shared features disabled there is no
+are required for uploads. With all eight shared features disabled there is no
 handshake. The client never backfills local history. No chat, player names,
 Steam IDs, map coordinates, labels, raw packets, paths or exception text are
 fields in this diagnostic protocol. Regular game logs and save data can contain
@@ -52,7 +52,7 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 
 | Event | Values in order |
 | --- | --- |
-| Startup | Configured feature bits added together for slots 1, planting 2, map 4, chest building 8, first person 16, build camera 32, chest crafting 64, vertical melee 128, quick deposit 256, cart handling 512, boat handling 1024 and action speed 2048 |
+| Startup | Configured feature bits added together for slots 1, planting 2, map 4, chest building 8, first person 16, build camera 32, chest crafting 64, vertical melee 128, quick deposit 256, cart handling 512, boat handling 1024, action speed 2048 and chest planting 4096 |
 | SessionStart, SessionEnd | Role (solo 0, host 1, client 2), feature bits |
 | SessionHealth | Managed heap MiB, cumulative generation-zero collections |
 | PeerJoined, PeerLeft | Connection number |
@@ -73,6 +73,7 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 | CameraClip | Near plane in millimetres, changes, hidden renderer count (Debug) |
 | PlantRecipes | Registered recipes |
 | PatchUprooted, UprootDenied | Mushroom patches removed and removal attempts denied by owner checks |
+| PlantPaid | Cultivator placements charged to nearby storage |
 | BuildFailure, ChestMismatch | Failure stage (planning 1, placement 2) or requested and observed debit |
 | CraftPaid, CraftMissing, CraftWaiting | Crafts charged to storage, attempts missing materials, attempts waiting for ownership |
 | CraftFailure, CraftTiming | Exceptions during crafting and duration of station completion attempts |

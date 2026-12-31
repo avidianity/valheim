@@ -8,13 +8,13 @@ namespace ValheimQoL
     [BepInIncompatibility("shudnal.ExtraSlots")]
     public sealed class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.5.4";
+        internal const string Version = "0.5.5";
         internal static bool PerformanceSamples;
         internal static bool BoatHandling;
         internal static bool RemoveActionSlowdown;
         internal static bool CartHandling;
         private const string Id = "avidianity.ValheimQoL";
-        internal static bool EnabledSlots, PlantingEnabled, SharedMap, ChestBuilding, ChestCrafting;
+        internal static bool EnabledSlots, PlantingEnabled, SharedMap, ChestBuilding, ChestCrafting, ChestPlanting;
         internal static bool BuildToggleAllowed, FirstPersonEnabled, VerticalMelee;
         internal static KeyCode BuildKey, FirstPersonKey;
         internal static KeyCode DepositKey;
@@ -65,6 +65,8 @@ namespace ValheimQoL
                 "Enable dedicated slots on startup. Disable to empty them before removal.").Value;
             PlantingEnabled = Config.Bind("Cultivator", "Planting", true,
                 "Add planting recipes. Set the same value on server and clients.").Value;
+            ChestPlanting = Config.Bind("Cultivator", "UseNearbyChests", true,
+                "Plant crops and cultivator recipes using accessible nearby player-built storage.").Value;
             BuildToggleAllowed = Config.Bind("Camera", "BuildCamera", true, "Allow the BuildKey shortcut. The camera starts off and resets when you leave build mode.").Value;
             FirstPersonEnabled = Config.Bind("Camera", "FirstPerson", true, "Allow first person.").Value;
             BuildKey = Config.Bind("Camera", "BuildKey", KeyCode.B, "Toggle while building.").Value;
@@ -90,7 +92,7 @@ namespace ValheimQoL
             Log.LogInfo("Ready " + Version + " removeActionSlowdown=" + RemoveActionSlowdown +
                 " boats=" + BoatHandling + " carts=" + CartHandling + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
                 " verticalMelee=" + VerticalMelee + " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
-                " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap + " chestBuilding=" + ChestBuilding + " chestCrafting=" + ChestCrafting);
+                " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap + " chestBuilding=" + ChestBuilding + " chestCrafting=" + ChestCrafting + " chestPlanting=" + ChestPlanting);
         }
 
         internal static void MarkDirty() { dirty = true; }

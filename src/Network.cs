@@ -7,7 +7,7 @@ namespace ValheimQoL
     internal static class FeatureHandshake
     {
         // Vehicle simulation can move between peers as network ownership changes.
-        private static bool Required { get { return Plugin.EnabledSlots || Plugin.PlantingEnabled || Plugin.SharedMap || Plugin.ChestBuilding || Plugin.ChestCrafting || Plugin.CartHandling || Plugin.BoatHandling; } }
+        private static bool Required { get { return Plugin.EnabledSlots || Plugin.PlantingEnabled || Plugin.SharedMap || Plugin.ChestBuilding || Plugin.ChestCrafting || Plugin.ChestPlanting || Plugin.CartHandling || Plugin.BoatHandling; } }
         // Feature settings are startup-only. Cache after configuration is loaded
         // because the build menu checks compatibility for every visible piece.
         private static string protocol;
@@ -18,7 +18,7 @@ namespace ValheimQoL
                 if (protocol == null)
                     protocol = Plugin.Version + ":" + Plugin.EnabledSlots + ":" + Plugin.PlantingEnabled +
                         ":" + Plugin.SharedMap + ":" + Plugin.ChestBuilding + ":" + Plugin.ChestCrafting +
-                        ":" + Plugin.CartHandling + ":" + Plugin.BoatHandling;
+                        ":" + Plugin.CartHandling + ":" + Plugin.BoatHandling + ":" + Plugin.ChestPlanting;
                 return protocol;
             }
         }
@@ -85,7 +85,7 @@ namespace ValheimQoL
             if (!Required || !__instance.IsServer()) return true;
             if (Matches(__0)) { Diagnostics.Event(DiagEvent.Handshake); return true; }
             Diagnostics.Event(DiagEvent.VersionMismatch);
-            ZLog.LogWarning("ValheimQoL requires matching version:slots:planting:map:building:crafting:carts:boats " + Protocol);
+            ZLog.LogWarning("ValheimQoL requires matching version:slots:planting:map:building:crafting:carts:boats:chestPlanting " + Protocol);
             __0.Invoke("Error", (int)ZNet.ConnectionStatus.ErrorVersion);
             return false;
         }

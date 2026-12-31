@@ -58,7 +58,7 @@ namespace ValheimQoL {
         public static string GetPrefabName(string s){return s;}
         public static float DistanceXZ(Vector3 a,Vector3 b){return Math.Abs(a.x-b.x);}
     }
-    static class Plugin { public static bool ChestBuilding=true,ChestCrafting=true; }
+    static class Plugin { public static bool ChestBuilding=true,ChestCrafting=true,ChestPlanting=true; }
     static class FeatureHandshake { public static bool CompatibleWorld=true; }
     static class Game { public static int m_worldLevel=0; }
     static class Diagnostics {
@@ -76,7 +76,8 @@ namespace ValheimQoL {
     class PieceTable:Component {}
     class ZNetScene {
         public ItemDrop hammer=new ItemDrop("Hammer",1);
-        public Component GetPrefab(string name){return hammer;}
+        public ItemDrop cultivator=new ItemDrop("Cultivator",1);
+        public Component GetPrefab(string name){return name=="Cultivator"?cultivator:hammer;}
     }
     enum GlobalKeys { NoCraftCost,NoBuildCost }
     class ZoneSystem {
@@ -250,7 +251,7 @@ namespace ValheimQoL {
         static int Count(){return (int)Call(craft,"Count",p.bag,"Bronze",1,true);}
         static void AccessRules(){
             Register(chest);Register(chest);
-            Check(chest.view.handlers.Count==2&&BuildChests.IsChest(chest),"RPC registration");
+            Check(chest.view.handlers.Count==3&&BuildChests.IsChest(chest),"RPC registration");
             var excluded=new Container{m_privacy=Container.PrivacySetting.Private};
             Register(excluded);
             Check(excluded.view.handlers.Count==0,"private chest registration");
@@ -289,6 +290,30 @@ namespace ValheimQoL {
             chest.view.handlers["ValheimQoL.RequestBuildChest"](2);
             Check(chest.view.data.owner==2,"build handoff");
             chest.view.data.owner=1;
+            // Planting works without any workbench within 20 m horizontal.
+            CraftingStation.m_allStations.Clear();
+            Check(BuildChests.Nearby(p,false).Count==0&&BuildChests.Nearby(p,false,null,true).Count==1,"plant without workbench");
+            var worldChest=new Container();worldChest.piece.creator=0;Register(worldChest);
+            Check(BuildChests.Nearby(p,false,null,true).Count==1,"world chest excluded from planting");
+            Call(access,"Forget",worldChest.view);
+            chest.transform.position.x=19.9f;
+            Check(BuildChests.Nearby(p,false,null,true).Count==1,"inside plant radius");
+            chest.transform.position.x=20f;
+            Check(BuildChests.Nearby(p,false,null,true).Count==0,"outside plant radius");
+            chest.transform.position.x=0;
+            var plantGrant=chest.view.handlers["ValheimQoL.RequestPlantChest"];
+            friend.transform.position.x=20f;plantGrant(2);
+            Check(chest.view.data.owner==1,"distant plant handoff denied");
+            friend.transform.position.x=0;
+            ward.permit=0;PrivateArea.m_allAreas.Add(ward);
+            plantGrant(2);Check(chest.view.data.owner==1,"warded plant handoff denied");
+            ward.permit=2;
+            BuildIntent.Current.Begin(Time.unscaledTime);BuildIntent.Current.Include(chest.bag);
+            plantGrant(2);Check(chest.view.data.owner==1,"plant intent contention respected");
+            BuildChests.EndIntent();plantGrant(2);
+            Check(chest.view.data.owner==2&&ZDOMan.instance.last==2,"plant handoff");
+            chest.view.data.owner=1;PrivateArea.m_allAreas.Clear();
+            CraftingStation.m_allStations.Add(bench);
         }
 
         static void Building(){
@@ -338,6 +363,90 @@ namespace ValheimQoL {
             oversized.Put("Wood",int.MaxValue);oversized.Put("Wood",1);
             var draw=new BuildPayment.Draw{Source=oversized,Name="Wood",Quality=-1};
             Check((int)Call(build,"Measure",draw)==-1,"overflow reported as a valid stock count");
+        }
+        static void PlantingFromChests(){
+            var scene=new ZNetScene();Call(build,"Initialize",scene);
+            // Remove all workbenches to prove planting needs no workbench and hammer cache stays isolated.
+            CraftingStation.m_allStations.Clear();
+            p.tool=scene.cultivator.m_itemData.m_shared.m_buildPieces;
+            var carrot=new Piece{m_resources=new[]{new Piece.Requirement("CarrotSeeds",3)}};
+            p.bag.Put("CarrotSeeds",1);
+            var stored=chest.bag.Put("CarrotSeeds",4);
+            object[] state={p,Player.RequirementMode.CanBuild,null};Call(build,"Requirements",state);
+            object[] count={p.bag,"CarrotSeeds",-1,true,1};Call(build,"Count",count);
+            Check((int)count[4]==5,"cultivator combined requirements");
+            Call(build,"EndRequirements",state[2]);
+            // Switching immediately to Hammer without workbench must not reuse cultivator chest cache.
+            p.tool=scene.hammer.m_itemData.m_shared.m_buildPieces;
+            object[] hState={p,Player.RequirementMode.CanBuild,null};Call(build,"Requirements",hState);
+            object[] hCount={p.bag,"CarrotSeeds",-1,true,1};Call(build,"Count",hCount);
+            Check((int)hCount[4]==1,"hammer did not inherit cultivator cache");
+            Call(build,"EndRequirements",hState[2]);
+            p.tool=scene.cultivator.m_itemData.m_shared.m_buildPieces;
+            object[] preview={null};Call(build,"Preview",preview);
+            object[] have={p.bag,"CarrotSeeds",true,false};Call(build,"Have",have);
+            Check((bool)have[3],"cultivator preview");Call(build,"EndPreview",preview[0]);
+            // Remote ownership requests use PlantRequest and spend nothing on wait.
+            chest.view.data.owner=2;chest.view.request=null;
+            Check(!(bool)Call(build,"AuthorizeBuild",p,carrot)&&
+                chest.view.request=="ValheimQoL.RequestPlantChest"&&
+                p.message.Contains("Try planting again"),"remote plant request");
+            Check(stored.m_stack==4,"waiting plant charged chest");
+            chest.view.data.owner=1;
+            // Failed placement spends nothing.
+            object[] scope={null};Call(build,"BeginPlacement",scope);
+            Check((bool)Call(build,"AuthorizeBuild",p,carrot),"approved plant");
+            Call(build,"AfterPlace",false);
+            Call(build,"EndPlacement",scope[0],null);
+            Check(stored.m_stack==4,"failed plant charged chest");
+            // Successful placement debits exact shortfall and records PlantPaid.
+            Call(build,"BeginPlacement",scope);
+            Check((bool)Call(build,"AuthorizeBuild",p,carrot),"retry plant");
+            Call(build,"AfterPlace",true);
+            Call(build,"EndPlacement",scope[0],null);
+            Check(stored.m_stack==2&&p.bag.CountItems("CarrotSeeds")==1,"exact plant shortfall");
+            // Empty-cost terrain action (e.g. Cultivate) passes without touching chests.
+            var cultivate=new Piece{m_resources=new Piece.Requirement[0]};
+            Check((bool)Call(build,"AuthorizeBuild",p,cultivate),"zero-cost cultivate action");
+            // Cheated seeds from chest propagate provenance on placement.
+            stored.m_cheated=true;
+            Call(build,"BeginPlacement",scope);
+            Check((bool)Call(build,"AuthorizeBuild",p,carrot),"cheated seed plan");
+            object[] cheated={p.bag,carrot.m_resources,false};Call(build,"IncludeChestMaterials",cheated);
+            Check((bool)cheated[2],"planted chest provenance");
+            Call(build,"AfterPlace",false);
+            Call(build,"EndPlacement",scope[0],null);
+            stored.m_cheated=false;
+            // Stale chest is skipped for planting.
+            chest.Sync(2,true);
+            Check(!BuildChests.Nearby(p,true,null,true).Contains(chest)&&BuildChests.SkippedStale,"stale plant chest");
+            Check(!BuildChests.PrepareChest(chest,p,null,true),"stale prepare plant");
+            chest.Sync(2);
+            // Missing materials and backpack-only planting.
+            var pricey=new Piece{m_resources=new[]{new Piece.Requirement("CarrotSeeds",10)}};
+            Check(!(bool)Call(build,"AuthorizeBuild",p,pricey),"missing plant seeds");
+            var single=new Piece{m_resources=new[]{new Piece.Requirement("CarrotSeeds",1)}};
+            Check((bool)Call(build,"AuthorizeBuild",p,single),"backpack-only plant");
+            // Config gates: ChestPlanting=false disables planting; ChestBuilding=false keeps ChestPlanting working.
+            Plugin.ChestPlanting=false;
+            Check(BuildChests.Nearby(p,false,null,true).Count==0,"disabled chest planting scan");
+            object[] offState={p,Player.RequirementMode.CanBuild,null};Call(build,"Requirements",offState);
+            object[] offCount={p.bag,"CarrotSeeds",-1,true,1};Call(build,"Count",offCount);
+            Check((int)offCount[4]==1,"disabled chest planting requirements");
+            Call(build,"EndRequirements",offState[2]);
+            var plantOnly=new Container();
+            Plugin.ChestBuilding=false;Plugin.ChestCrafting=false;Plugin.ChestPlanting=true;
+            Register(plantOnly);
+            Check(plantOnly.view.handlers.Count==1&&plantOnly.view.handlers.ContainsKey("ValheimQoL.RequestPlantChest"),"plant-only RPC registration");
+            Call(access,"Forget",plantOnly.view);
+            Plugin.ChestBuilding=true;Plugin.ChestCrafting=true;
+            FeatureHandshake.CompatibleWorld=false;
+            object[] incompat={p,Player.RequirementMode.CanBuild,null};Call(build,"Requirements",incompat);
+            object[] incompatCount={p.bag,"CarrotSeeds",-1,true,1};Call(build,"Count",incompatCount);
+            Check((int)incompatCount[4]==1,"incompatible world blocks chest planting");
+            Call(build,"EndRequirements",incompat[2]);
+            FeatureHandshake.CompatibleWorld=true;
+            CraftingStation.m_allStations.Add(bench);
         }
         static bool TryCraft(Recipe recipe,int batches,bool commit){
             object[] args={p,recipe,null,true,batches,2f,null};
@@ -417,14 +526,14 @@ namespace ValheimQoL {
             unrelated.view.data.owner=2;
             unrelated.bag.Put("Stone",5);
             Register(unrelated);
-            Building();Crafting();PaymentHooks();
+            Building();PlantingFromChests();Crafting();PaymentHooks();
             Check(unrelated.view.request==null,"unrelated chest claimed");
             Call(access,"Forget",unrelated.view);
             Call(access,"Forget",chest.view);
             Check(BuildChests.Nearby(p,false).Count==0,"stale registered container");
             foreach(var code in new[]{DiagEvent.ChestGranted,DiagEvent.ChestDenied,DiagEvent.BuildFailure,
-                DiagEvent.ChestStale,DiagEvent.BuildBlocked,DiagEvent.BuildPlaced,DiagEvent.CraftMissing,
-                DiagEvent.CraftPaid,DiagEvent.CraftWaiting,DiagEvent.CraftTiming})
+                DiagEvent.ChestStale,DiagEvent.BuildBlocked,DiagEvent.BuildPlaced,DiagEvent.PlantPaid,
+                DiagEvent.CraftMissing,DiagEvent.CraftPaid,DiagEvent.CraftWaiting,DiagEvent.CraftTiming})
                 Check(Diagnostics.seen.Contains(code),"missing "+code);
         }
     }

@@ -9,70 +9,94 @@ namespace ValheimQoL
     [HarmonyPatch]
     internal static class BuildFromChests
     {
-        private static PieceTable hammer;
+        private static PieceTable hammer, cultivator;
         private static readonly Dictionary<string, int> available = new Dictionary<string, int>();
         private static float nextCount;
-        [ThreadStatic] private static Inventory checking;
+        private static bool cachedPlanting;
+        private struct CheckState
+        {
+            internal Inventory Bag;
+            internal bool Planting;
+        }
+        [ThreadStatic] private static CheckState checking;
 
         [HarmonyPostfix, HarmonyPatch(typeof(ZNetScene), "Awake")]
         private static void Initialize(ZNetScene __instance)
         {
             available.Clear();
             nextCount = 0;
+            cachedPlanting = false;
             var tool = __instance.GetPrefab("Hammer");
             hammer = tool ? tool.GetComponent<ItemDrop>().m_itemData.m_shared.m_buildPieces : null;
+            var plant = __instance.GetPrefab("Cultivator");
+            cultivator = plant ? plant.GetComponent<ItemDrop>().m_itemData.m_shared.m_buildPieces : null;
         }
 
-        private static bool Building(Player player)
+        private static bool ActiveTool(Player player, out bool planting)
         {
-            return Plugin.ChestBuilding && player && player == Player.m_localPlayer &&
-                hammer && player.GetBuildTool() == hammer && FeatureHandshake.CompatibleWorld;
+            planting = false;
+            if (!player || player != Player.m_localPlayer || !FeatureHandshake.CompatibleWorld) return false;
+            var tool = player.GetBuildTool();
+            if (!tool) return false;
+            if (Plugin.ChestPlanting && tool == cultivator)
+            {
+                planting = true;
+                return true;
+            }
+            return Plugin.ChestBuilding && tool == hammer;
         }
 
-        // Change material queries only inside hammer requirements and the build HUD.
+        // Change material queries only inside hammer/cultivator requirements and the build HUD.
         // Vanilla still checks station type, discovery, DLC, stamina and placement.
         [HarmonyPrefix, HarmonyPatch(typeof(Player), "HaveRequirements", typeof(Piece), typeof(Player.RequirementMode))]
-        private static void Requirements(Player __instance, Player.RequirementMode __1, out Inventory __state)
+        private static void Requirements(Player __instance, Player.RequirementMode __1, out CheckState __state)
         {
             __state = checking;
-            checking = __1 != Player.RequirementMode.IsKnown && Building(__instance) ? __instance.GetInventory() : null;
+            bool planting;
+            checking = __1 != Player.RequirementMode.IsKnown && ActiveTool(__instance, out planting)
+                ? new CheckState { Bag = __instance.GetInventory(), Planting = planting }
+                : default(CheckState);
         }
 
         [HarmonyFinalizer, HarmonyPatch(typeof(Player), "HaveRequirements", typeof(Piece), typeof(Player.RequirementMode))]
-        private static void EndRequirements(Inventory __state) { checking = __state; }
+        private static void EndRequirements(CheckState __state) { checking = __state; }
 
         [HarmonyPrefix, HarmonyPatch(typeof(Hud), "SetupPieceInfo")]
-        private static void Preview(out Inventory __state)
+        private static void Preview(out CheckState __state)
         {
             __state = checking;
             Player player = Player.m_localPlayer;
-            checking = Building(player) ? player.GetInventory() : null;
+            bool planting;
+            checking = ActiveTool(player, out planting)
+                ? new CheckState { Bag = player.GetInventory(), Planting = planting }
+                : default(CheckState);
         }
 
         [HarmonyFinalizer, HarmonyPatch(typeof(Hud), "SetupPieceInfo")]
-        private static void EndPreview(Inventory __state) { checking = __state; }
+        private static void EndPreview(CheckState __state) { checking = __state; }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Inventory), "CountItems", typeof(string), typeof(int), typeof(bool))]
         private static void Count(Inventory __instance, string __0, int __1, bool __2, ref int __result)
         {
-            if (checking == __instance && __1 == -1 && __2 && __0 != null) __result += Available(__0);
+            if (checking.Bag == __instance && __1 == -1 && __2 && __0 != null) __result += Available(__0);
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Inventory), "HaveItem", typeof(string), typeof(bool))]
         private static void Have(Inventory __instance, string __0, bool __1, ref bool __result)
         {
-            if (!__result && checking == __instance && __1 && __0 != null) __result = Available(__0) > 0;
+            if (!__result && checking.Bag == __instance && __1 && __0 != null) __result = Available(__0) > 0;
         }
 
         internal static void Invalidate() { nextCount = 0; }
 
         private static int Available(string name)
         {
-            if (Time.unscaledTime >= nextCount)
+            if (Time.unscaledTime >= nextCount || cachedPlanting != checking.Planting)
             {
                 nextCount = Time.unscaledTime + 0.3f;
+                cachedPlanting = checking.Planting;
                 available.Clear();
-                foreach (Container chest in BuildChests.Nearby(Player.m_localPlayer, false))
+                foreach (Container chest in BuildChests.Nearby(Player.m_localPlayer, false, null, cachedPlanting))
                     if (chest) AddContents(chest.GetInventory());
             }
             int total;
@@ -94,10 +118,12 @@ namespace ValheimQoL
         // Vanilla checks the backpack just before recording build stats and
         // spawning the piece. Keep the game's own bypass and tagging rules.
         [ThreadStatic] private static BuildPayment active;
+        [ThreadStatic] private static bool activePlanting;
 
         private struct PlacementState
         {
             internal BuildPayment Previous;
+            internal bool PreviousPlanting;
             internal long Start;
         }
 
@@ -112,8 +138,9 @@ namespace ValheimQoL
         [HarmonyPrefix, HarmonyPatch(typeof(Player), "TryPlacePiece")]
         private static void BeginPlacement(out PlacementState __state)
         {
-            __state = new PlacementState { Previous = active, Start = Diagnostics.StartTimer() };
+            __state = new PlacementState { Previous = active, PreviousPlanting = activePlanting, Start = Diagnostics.StartTimer() };
             active = null;
+            activePlanting = false;
         }
 
         [HarmonyFinalizer, HarmonyPatch(typeof(Player), "TryPlacePiece")]
@@ -122,6 +149,7 @@ namespace ValheimQoL
             bool planned = active != null;
             if (planned) BuildChests.EndIntent();
             active = __state.Previous;
+            activePlanting = __state.PreviousPlanting;
             if (!planned) return;
             Diagnostics.Elapsed(DiagEvent.BuildTiming, __state.Start);
             if (__exception != null) Diagnostics.Event(DiagEvent.BuildFailure, 2);
@@ -150,9 +178,14 @@ namespace ValheimQoL
 
         private static bool AuthorizeBuild(Player player, Piece piece)
         {
-            if (!Building(player) || player.PlacementCostDisabled ||
+            bool planting;
+            if (!ActiveTool(player, out planting) || player.PlacementCostDisabled ||
                 ZoneSystem.instance.GetGlobalKey(piece.FreeBuildKey())) return true;
-            try { return PlanPayment(player, piece, out active); }
+            try
+            {
+                activePlanting = planting;
+                return PlanPayment(player, piece, planting, out active);
+            }
             catch (Exception)
             {
                 Diagnostics.Event(DiagEvent.BuildFailure, 1);
@@ -160,7 +193,7 @@ namespace ValheimQoL
             }
         }
 
-        private static bool PlanPayment(Player player, Piece piece, out BuildPayment plan)
+        private static bool PlanPayment(Player player, Piece piece, bool planting, out BuildPayment plan)
         {
             plan = null;
             var payment = new BuildPayment();
@@ -171,11 +204,11 @@ namespace ValheimQoL
             var sources = new List<Inventory>();
             var bag = player.GetInventory();
             if (payment.Plan(bag, sources)) return true;
-            var chests = BuildChests.Nearby(player, true);
+            var chests = BuildChests.Nearby(player, true, null, planting);
             foreach (var chest in chests) sources.Add(chest.GetInventory());
             if (!payment.Plan(bag, sources)) return Reject(player, "$msg_missingrequirement", DiagEvent.BuildMissing);
-            if (!PrepareSources(chests, player, payment, sources))
-                return Reject(player, "Waiting for chest access. Try building again.", DiagEvent.ChestWaiting);
+            if (!PrepareSources(chests, player, payment, sources, null, planting))
+                return Reject(player, planting ? "Waiting for chest access. Try planting again." : "Waiting for chest access. Try building again.", DiagEvent.ChestWaiting);
             if (!payment.Plan(bag, sources)) return Reject(player, "$msg_missingrequirement", DiagEvent.BuildMissing);
             payment.Requirements = piece.m_resources;
             plan = payment;
@@ -183,7 +216,7 @@ namespace ValheimQoL
         }
 
         internal static bool PrepareSources(List<Container> chests, Player player, BuildPayment payment, List<Inventory> sources,
-            CraftingStation station = null)
+            CraftingStation station = null, bool planting = false)
         {
             bool ready = true;
             BuildChests.RegisterIntent(chests, payment);
@@ -191,7 +224,7 @@ namespace ValheimQoL
             foreach (Container chest in chests)
             {
                 if (!payment.Uses(chest.GetInventory())) continue;
-                if (BuildChests.PrepareChest(chest, player, station)) sources.Add(chest.GetInventory());
+                if (BuildChests.PrepareChest(chest, player, station, planting)) sources.Add(chest.GetInventory());
                 else ready = false;
             }
             return ready;
@@ -216,7 +249,7 @@ namespace ValheimQoL
                 return;
             }
             Debit(charges);
-            Diagnostics.Count(DiagEvent.BuildPlaced);
+            Diagnostics.Count(activePlanting ? DiagEvent.PlantPaid : DiagEvent.BuildPlaced);
         }
 
         internal static void Debit(List<BuildPayment.Draw> charges)

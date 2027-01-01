@@ -48,7 +48,7 @@ namespace ValheimQoL
             Harmony.fail=false;
             AccessTools.Method(typeof(Plugin),"Awake").Invoke(plugin,null);
             Check(Plugin.EnabledSlots && Plugin.CanUseCamera(player) && Plugin.BuildRadius==10,"defaults");
-            Movement(); Handshake(); Plants(); Deposits(); Refuel(); Machines(); Carts(); Boats(); CartPhysics(); ShipPhysics();
+            Movement(); BlockCancelTests(); BowAimTests(); Handshake(); Plants(); Deposits(); Refuel(); Machines(); Carts(); Boats(); CartPhysics(); ShipPhysics();
             InventoryTests(plugin);
             TestPerformance();
             foreach(var key in new[]{"OnApplicationQuit","OnDestroy"}) AccessTools.Method(typeof(Plugin),key).Invoke(plugin,null);
@@ -115,6 +115,23 @@ namespace ValheimQoL
             Check(Call(t,"Resolve",template)==scene.prefabs["RaspberryBush"],"original spawn prefab");
             var piece=template.GetComponent<Piece>();
             Check(piece.m_resources[0].m_amount==5&&!piece.m_resources[0].m_recover,"seed cost");
+            Check(piece.m_description.Contains("150"),"planted berry bush regrowth tooltip");
+            foreach(var berryId in new[]{"RaspberryBush","BlueberryBush","CloudberryBush","LingonberryBush"})
+                Check((bool)Call(t,"IsBerry",berryId.GetStableHashCode()),"berry bush recognized: "+berryId);
+            Check(!(bool)Call(t,"IsBerry","Pickable_Thistle".GetStableHashCode()),"non-berry excluded");
+            var berryPlant=new GameObject();
+            var berryCrop=berryPlant.AddComponent<Pickable>();
+            berryCrop.m_respawnTimeMinutes=300;
+            var berryView=berryPlant.AddComponent<ZNetView>();
+            berryView.data.prefab="RaspberryBush";
+            Call(t,"RestoreBerry",berryCrop,berryView);
+            Check(berryCrop.m_respawnTimeMinutes==300,"wild berry bush keeps vanilla regrowth");
+            berryView.data.owner=1;
+            Call(t,"MarkPlaced",berryPlant,piece);
+            Check(berryCrop.m_respawnTimeMinutes==150,"planted berry bush reduces regrowth");
+            berryCrop.m_respawnTimeMinutes=300;
+            Call(t,"RestoreBerry",berryCrop,berryView);
+            Check(berryCrop.m_respawnTimeMinutes==150,"planted berry bush restores reduced regrowth");
             var args=new object[]{player,piece,0L};
             Check((bool)Call(t,"CheckServer",args)&&(long)args[2]>0,"enabled planting");
             Call(t,"EndPlanting",args[2],true,null);

@@ -4,8 +4,20 @@ using System.Collections.Generic;
 using UnityEngine;
 
 class MonoUpdaters {}
-class Character {
+class Character : Component {
     public static List<Character> GetAllCharacters(){return new List<Character>{new Character()};}
+    public bool attached,staggering,dodging,placeMode,encumbered,minorAction;
+    public Vector3 lookDir=new Vector3(0,0,1);
+    public bool IsAttached(){return attached;}
+    public Vector3 GetLookDir(){return lookDir;}
+    public bool IsStaggering(){return staggering;}
+    public bool InPlaceMode(){return placeMode;}
+    public bool IsEncumbered(){return encumbered;}
+    public bool InMinorAction(){return minorAction;}
+    public virtual bool IsBlocking(){return false;}
+    public virtual bool InAttack(){return false;}
+    public virtual bool IsDrawingBow(){return false;}
+    public virtual bool InDodge(){return dodging;}
 }
 enum GlobalKeys { NoBuildCost }
 class ZoneSystem : Component {

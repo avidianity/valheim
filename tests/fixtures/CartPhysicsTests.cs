@@ -28,7 +28,7 @@ namespace UnityEngine
         public bool useGravity=true,isKinematic;
         public Vector3 centerOfMass,position,linearVelocity,angularVelocity;
         public Quaternion rotation;
-        public float angularDamping;
+        public float angularDamping,mass;
         public Vector3 GetPointVelocity(Vector3 target){return linearVelocity;}
     }
     struct SoftJointLimitSpring { public float spring,damper; }
@@ -42,7 +42,10 @@ class Vagon : Component,Interactable
 {
     public Container m_container;
     public bool attached;
+    public Player puller;
     public bool InUse(){return attached||m_container.busy;}
+    public bool IsAttached(){return puller!=null;}
+    public bool IsAttached(Player character){return puller==character;}
     public float m_spring=100,m_springDamping=10;
     public Rigidbody[] m_wheels;
 }
@@ -133,6 +136,68 @@ namespace ValheimQoL
             Call(t,"AfterLift",args);
             Check(root.position.y==3 && a.position.y==3 && b.position.y==3 &&
                 a.linearVelocity.z==0 && root.linearVelocity.z==0,"whole assembly recovered");
+
+            // Proximity co-op mass scaling: 2 players = 50%, 3 = 33%, 4 = 25%.
+            root.position=new Vector3(10,0,0);
+            var h1=new GameObject("H1").AddComponent<Player>();
+            var h2=new GameObject("H2").AddComponent<Player>();
+            var h3=new GameObject("H3").AddComponent<Player>();
+            h1.transform.position=new Vector3(8,0,0);
+            h2.transform.position=new Vector3(12,0,0);
+            h3.transform.position=new Vector3(10,0,-2);
+            Player.allPlayers.Clear();
+            Player.allPlayers.Add(player);
+            Player.allPlayers.Add(h1);
+
+            // Unhitched cart stays at 100% mass.
+            var massArgs=new object[]{cart,300f};
+            Call(t,"ScaleMass",massArgs);
+            Check(Mathf.Approximately((float)massArgs[1],300f),"solo or unhitched mass unchanged");
+            tick.Invoke(axle,null);
+            Check(root.mass==0,"unhitched cart does not lighten");
+
+            // Hitch puller: 2 players -> 50% (150 total = 50 per body).
+            cart.puller=player;
+            tick.Invoke(axle,null);
+            Check(Mathf.Approximately(root.mass,50f) && Mathf.Approximately(a.mass,50f) && Mathf.Approximately(b.mass,50f),"2 players = 50% mass");
+            massArgs[1]=300f;
+            Call(t,"ScaleMass",massArgs);
+            Check(Mathf.Approximately((float)massArgs[1],150f),"SetMass prefix divides by 2");
+
+            // 3 players -> 33.3% (100 total = 33.33 per body).
+            Player.allPlayers.Add(h2);
+            tick.Invoke(axle,null);
+            Check(Mathf.Approximately(root.mass,300f/9f),"3 players = 33% mass");
+
+            // 4 players -> 25% (75 total = 25 per body).
+            Player.allPlayers.Add(h3);
+            tick.Invoke(axle,null);
+            Check(Mathf.Approximately(root.mass,25f),"4 players = 25% mass");
+
+            // Exclusions: dead, swimming, attached, too close (inside bed), too far, too high.
+            h1.dead=true;
+            h2.transform.position=new Vector3(10.2f,0,0);
+            h3.transform.position=new Vector3(10,3,0);
+            tick.Invoke(axle,null);
+            Check(Mathf.Approximately(root.mass,100f),"excluded helpers restore 100% mass");
+
+            h1.dead=false;
+            h2.transform.position=new Vector3(12,0,0);
+            h2.swimming=true;
+            h3.transform.position=new Vector3(20,0,0);
+            tick.Invoke(axle,null);
+            Check(Mathf.Approximately(root.mass,50f),"only valid close helper counts");
+
+            // Disabled cart handling restores vanilla mass.
+            Plugin.CartHandling=false;
+            massArgs[1]=300f;
+            Call(t,"ScaleMass",massArgs);
+            Check(Mathf.Approximately((float)massArgs[1],300f),"disabled cart handling uses vanilla mass");
+            tick.Invoke(axle,null);
+            Check(Mathf.Approximately(root.mass,100f),"disabled cart handling restores full mass");
+            Plugin.CartHandling=true;
+            Player.allPlayers.Clear();
+
             view.data=null;
             tick.Invoke(axle,null);
         }

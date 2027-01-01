@@ -63,7 +63,7 @@ namespace UnityEngine
 
     class Transform : Component
     {
-        public Vector3 forward;
+        public Vector3 forward,right=new Vector3(1,0,0);
         public Transform parent;
         public Vector3 localScale;
         public Vector3 position;
@@ -71,6 +71,7 @@ namespace UnityEngine
         public void SetPositionAndRotation(Vector3 p,Quaternion r){position=p;rotation=r;}
         public void SetParent(Transform p,bool world){parent=p;}
         public Transform Find(string name){return gameObject.transform;}
+        public Vector3 TransformDirection(Vector3 dir){return dir;}
     }
     struct Vector2
     {
@@ -137,6 +138,9 @@ namespace UnityEngine
     {
         public static bool Approximately(float a,float b){return Math.Abs(a-b)<0.00001;}
         public static float Clamp(float x,float min,float max){return Math.Max(min,Math.Min(max,x));}
+        public static float Abs(float x){return Math.Abs(x);}
+        public static float Sqrt(float x){return (float)Math.Sqrt(x);}
+        public static float Max(float a,float b){return Math.Max(a,b);}
     }
 }
 namespace TMPro

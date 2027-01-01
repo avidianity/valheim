@@ -15,7 +15,7 @@ namespace ValheimQoL
         internal static bool CartHandling;
         private const string Id = "avidianity.ValheimQoL";
         internal static bool EnabledSlots, PlantingEnabled, SharedMap, ChestBuilding, ChestCrafting, ChestPlanting;
-        internal static bool BuildToggleAllowed, FirstPersonEnabled, VerticalMelee, RecoverableArrows;
+        internal static bool BuildToggleAllowed, FirstPersonEnabled, VerticalMelee, BowAim, ResponsiveBlock, RecoverableArrows;
         internal static KeyCode BuildKey, FirstPersonKey;
         internal static KeyCode DepositKey;
         internal static float BuildRadius;
@@ -54,6 +54,10 @@ namespace ValheimQoL
                 "Stack matching materials and trophies or fill the machine input under the crosshair. None disables.").Value;
             VerticalMelee = Config.Bind("Combat", "VerticalMelee", true,
                 "Aim local melee swings up and down slopes with the crosshair.").Value;
+            BowAim = Config.Bind("Combat", "ExpandedBowAim", true,
+                "Tilt bow aim animation and steep ranged aim up and down to match the crosshair.").Value;
+            ResponsiveBlock = Config.Bind("Combat", "ResponsiveBlock", true,
+                "Allow blocking immediately after an attack lands and cancel buffered attacks when blocking.").Value;
             RecoverableArrows = Config.Bind("Combat", "RecoverableArrows", true,
                 "Recover fired arrows and crossbow bolts based on impact surface. Match on all peers.").Value;
             CameraDiagnostics = Config.Bind("Diagnostics", "CameraSamples", true,
@@ -96,7 +100,7 @@ namespace ValheimQoL
             Diagnostics.Event(DiagEvent.Startup, Diagnostics.Features);
             Log.LogInfo("Ready " + Version + " removeActionSlowdown=" + RemoveActionSlowdown +
                 " boats=" + BoatHandling + " carts=" + CartHandling + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
-                " verticalMelee=" + VerticalMelee + " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
+                " verticalMelee=" + VerticalMelee + " bowAim=" + BowAim + " responsiveBlock=" + ResponsiveBlock + " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
                 " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap + " chestBuilding=" + ChestBuilding + " chestCrafting=" + ChestCrafting + " chestPlanting=" + ChestPlanting + " recoverableArrows=" + RecoverableArrows);
         }
 

@@ -21,7 +21,7 @@ namespace ValheimQoL
                 return;
             }
 
-            __instance.gameObject.AddComponent<CartAxle>().Initialize(___m_nview, ___m_body, wheels);
+            __instance.gameObject.AddComponent<CartAxle>().Initialize(__instance, ___m_nview, ___m_body, wheels);
             var center = ___m_body.centerOfMass;
             center.y -= 0.12f;
             ___m_body.centerOfMass = center;
@@ -79,6 +79,13 @@ namespace ValheimQoL
             var axle = __instance.GetComponent<CartAxle>();
             if (axle) axle.Recover(__instance.transform.position);
         }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Vagon), "SetMass")]
+        private static void ScaleMass(Vagon __instance, ref float mass)
+        {
+            var axle = __instance.GetComponent<CartAxle>();
+            if (axle) mass = axle.ScaleMass(mass);
+        }
     }
 
     // Run after the network transform has applied its pose. Only loaded vanilla
@@ -86,10 +93,17 @@ namespace ValheimQoL
     [DefaultExecutionOrder(1000)]
     internal sealed class CartAxle : MonoBehaviour
     {
+        private const float MinHelperRange = 0.75f;
+        private const float MaxHelperRange = 3.0f;
+        private const float VerticalRange = 1.8f;
+
+        private Vagon wagon;
         private ZNetView view;
         private Rigidbody chassis;
         private Wheel left, right;
         private bool remote;
+        private float baseMass;
+        private int haulers = 1;
 
         private sealed class Wheel
         {
@@ -119,12 +133,19 @@ namespace ValheimQoL
             }
         }
 
-        internal void Initialize(ZNetView net, Rigidbody body, Rigidbody[] wheels)
+        internal void Initialize(Vagon cart, ZNetView net, Rigidbody body, Rigidbody[] wheels)
         {
+            wagon = cart;
             view = net;
             chassis = body;
             left = new Wheel(wheels[0], body);
             right = new Wheel(wheels[1], body);
+        }
+
+        internal float ScaleMass(float mass)
+        {
+            baseMass = mass;
+            return FeatureHandshake.CartHandlingAllowed ? mass / haulers : mass;
         }
 
         private bool DynamicBodies()
@@ -137,23 +158,61 @@ namespace ValheimQoL
         {
             if (!view || !view.IsValid()) { Release(); return; }
             bool owner = view.IsOwner();
-            if (owner && !remote) return;
             if (!DynamicBodies()) { Release(); return; }
             if (owner)
             {
-                Release();
-                Align(true);
-                Diagnostics.Count(DiagEvent.CartHandoff);
+                if (remote)
+                {
+                    Release();
+                    Align(true);
+                    Diagnostics.Count(DiagEvent.CartHandoff);
+                }
+                UpdateHaulers();
                 return;
             }
 
             if (!remote)
             {
                 remote = true;
+                haulers = 1;
                 left.Follow(true);
                 right.Follow(true);
             }
             if (Align(false)) Diagnostics.Count(DiagEvent.CartWheelCorrection);
+        }
+
+        private void UpdateHaulers()
+        {
+            int next = CountHaulers();
+            if (next == haulers) return;
+            haulers = next;
+            if (baseMass <= 0f) return;
+            float perBody = baseMass / (3f * haulers);
+            chassis.mass = left.Body.mass = right.Body.mass = perBody;
+        }
+
+        private int CountHaulers()
+        {
+            if (!FeatureHandshake.CartHandlingAllowed || !wagon || !wagon.IsAttached()) return 1;
+            var players = Player.GetAllPlayers();
+            if (players == null) return 1;
+            int count = 1;
+            for (int i = 0; i < players.Count; i++)
+            {
+                if (IsHelper(players[i])) count++;
+            }
+            return count;
+        }
+
+        private bool IsHelper(Player player)
+        {
+            if (!player || player.IsDead() || player.IsTeleporting() || player.IsSwimming() ||
+                player.IsAttached() || wagon.IsAttached(player)) return false;
+            var delta = chassis.position - player.transform.position;
+            if (Mathf.Abs(delta.y) > VerticalRange) return false;
+            delta.y = 0f;
+            float sq = delta.sqrMagnitude;
+            return sq >= MinHelperRange * MinHelperRange && sq <= MaxHelperRange * MaxHelperRange;
         }
 
         private bool Align(bool force)
@@ -175,6 +234,7 @@ namespace ValheimQoL
 
         private void Release()
         {
+            haulers = 1;
             if (!remote) return;
             left.Follow(false);
             right.Follow(false);

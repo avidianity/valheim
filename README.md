@@ -42,8 +42,10 @@ The stock cart has a firmer hitch, a 12 cm lower center of mass and more
 angular damping. The wheels follow remote carts and inherit chassis motion
 when simulation ownership transfers. If Valheim lifts a buried cart, the
 wheels move with it. The game still decides when to recover the cart.
-Cargo mass, damage rules and hitch break force are unchanged. Nearby players
-do not provide a hauling bonus.
+Cargo mass, damage rules and hitch break force are unchanged when hauling solo.
+When teammates stay in close proximity (within 3 m) of a hitched cart, the
+effective cart mass is divided by the total number of players helping
+(2 players = 50%, 3 players = 33%, 4 players = 25%).
 
 Design references include [Tenemo's hitch and wheel fixes](https://github.com/Tenemo/valheim-epicloot-progression-fix/tree/master/movement)
 and [Passenger Cart](https://github.com/bobisme/valheim-mods/tree/main/mods/PassengerCart).
@@ -152,6 +154,32 @@ The implementation uses the game's melee direction hook. References include
 [Digitalroot's patch](https://github.com/Digitalroot-Valheim/Digitalroot.Valheim.SlopeCombatFix/blob/main/src/Digitalroot.SlopeCombatAssistance/Patch.cs),
 [SlopeCombat](https://github.com/mugshot-source/SlopeCombat/blob/main/HitboxFix/HitboxFix.cs)
 and [FreeAngleMelee](https://thunderstore.io/c/valheim/p/AreaZ/FreeAngleMelee/).
+
+## Expanded bow aim and animation
+
+Set `[Combat] ExpandedBowAim = true` (default) to let the bow-drawing torso
+animation pitch smoothly up to 80 degrees upward or downward (instead of
+stopping at Valheim's ~35–45 degree LookAt IK clamp) while holding the pose
+briefly through arrow release. Projectiles that lock to character facing with
+vertical aim also preserve up to 85 degrees of vertical elevation instead of
+capping at 45 degrees. Works for both the local player and remote teammates
+in third-person and first-person views.
+
+## Responsive post-attack blocking
+
+Set `[Combat] ResponsiveBlock = true` (default) to remove the lock-out delay
+when blocking right after an attack connects:
+
+- Once an attack has triggered its hit (melee, area, or single-burst
+  projectile), pressing Block engages immediately during the recovery tail—so
+  both blocking and the 250 ms timed parry window start right away, hitstop
+  freeze-frames unfreeze, and full turn speed is restored while blocking.
+- Holding Block clears previously buffered attack inputs and suppresses stale
+  hold-chaining so an earlier click won't swing instead of raising your shield,
+  while still letting a fresh attack click counter-attack out of a block or
+  parry.
+- Wind-up cannot be cancelled and `InAttack()` stays intact, so blocking cannot
+  be used to swing faster than vanilla.
 
 ## Recoverable arrows and bolts
 
@@ -328,6 +356,10 @@ press **E** to pick it. The first harvest and each regrowth take 60 minutes
 of world time. Wild
 mushrooms and older unmarked patches keep their original timing because
 older saves do not record which mushrooms were planted.
+
+Newly planted berry bushes (raspberry, blueberry, cloudberry and lingonberry)
+regrow in 150 minutes instead of the vanilla 300 minutes. Wild berry bushes and
+older unmarked bushes keep their original timing.
 
 With a cultivator equipped, aim inside the ring and press Remove (middle
 mouse by default) to uproot the patch, even between harvests. Three matching

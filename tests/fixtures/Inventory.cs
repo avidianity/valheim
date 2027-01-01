@@ -106,15 +106,18 @@ class Inventory {
     }
 }
 class TombStone:Component {}
-class Humanoid:Component {
+class Humanoid:Character {
     public Item rightItem;
     public Item GetRightItem(){return rightItem;}
+    public Vector3 GetAimDir(Vector3 fromPoint){return lookDir;}
 }
 class Player:Humanoid {
     public float m_maxPlaceDistance=5,m_removePressedTime;
     public int m_placeRayMask,m_buildRemoveDebt;
     public enum PlacementStatus { Valid, Invalid, MoreSpace }
     public static Player m_localPlayer;
+    public static List<Player> allPlayers=new List<Player>();
+    public static List<Player> GetAllPlayers(){return allPlayers;}
     public Inventory inventory=new Inventory();
     public Dictionary<string,string> m_customData=new Dictionary<string,string>();
     public string rows,message;
@@ -128,12 +131,12 @@ class Player:Humanoid {
     public bool IsDead(){return dead;}
     public bool IsTeleporting(){return false;}
     public bool InCutscene(){return false;}
-    public bool InAttack(){return attacking;}
+    public override bool InAttack(){return attacking;}
     public bool swimming,blocking,drawing;
     public bool IsSwimming(){return swimming;}
-    public bool IsBlocking(){return blocking;}
-    public bool IsDrawingBow(){return drawing;}
-    public bool InDodge(){return false;}
+    public override bool IsBlocking(){return blocking;}
+    public override bool IsDrawingBow(){return drawing;}
+    public override bool InDodge(){return dodging;}
     public bool TakeInput(){return !dead;}
     public bool IsItemEquiped(Item item){return item.m_equipped;}
     public bool IsEquipActionQueued(Item item){return false;}

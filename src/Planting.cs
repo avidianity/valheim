@@ -8,6 +8,13 @@ namespace ValheimQoL
     [HarmonyPatch]
     internal static class Planting
     {
+        internal const int BerryMinutes = 150;
+        private static readonly int PlantedBerry = "avidianity.valheim.berry".GetStableHashCode();
+        private static readonly int Raspberry = "RaspberryBush".GetStableHashCode();
+        private static readonly int Blueberry = "BlueberryBush".GetStableHashCode();
+        private static readonly int Cloudberry = "CloudberryBush".GetStableHashCode();
+        private static readonly int Lingonberry = "LingonberryBush".GetStableHashCode();
+
         // Only the cultivator and its placement preview need Piece components.
         // Never register a new network prefab or add components to wild plants.
         private static readonly Dictionary<GameObject, GameObject> Originals =
@@ -15,6 +22,11 @@ namespace ValheimQoL
         private static ZNetScene owner;
         private static PieceTable table;
         private static GameObject templates;
+
+        internal static bool IsBerry(int hash)
+        {
+            return hash == Raspberry || hash == Blueberry || hash == Cloudberry || hash == Lingonberry;
+        }
 
         [HarmonyPostfix, HarmonyPatch(typeof(ZNetScene), "Awake")]
         private static void BeginScene()
@@ -106,10 +118,14 @@ namespace ValheimQoL
             var piece = recipe.AddComponent<Piece>();
             piece.m_name = label;
             piece.m_icon = cost.m_itemData.GetIcon();
-            bool mushroom = MushroomPatch.IsMushroom(prefab.GetStableHashCode());
+            int hash = prefab.GetStableHashCode();
+            bool mushroom = MushroomPatch.IsMushroom(hash);
+            bool berry = IsBerry(hash);
             if (mushroom) recipe.AddComponent<MushroomPreview>();
             piece.m_description = mushroom
                 ? "Marked patch. First harvest and regrowth in " + MushroomPatch.Minutes + " minutes. Use Remove inside the ring to uproot."
+                : berry
+                ? "Regrows after harvest in " + BerryMinutes + " minutes."
                 : pickable && pickable.m_respawnTimeMinutes > 0f
                 ? "Regrows after harvest in " + pickable.m_respawnTimeMinutes + " minutes."
                 : "Places a full-sized " + label.ToLowerInvariant() + ".";
@@ -176,8 +192,28 @@ namespace ValheimQoL
 
         private static void MarkPlaced(GameObject spawned, Piece recipe)
         {
-            if (Originals.ContainsKey(recipe.gameObject) && spawned)
-                MushroomPatch.Mark(spawned.GetComponent<ZNetView>());
+            if (!Originals.ContainsKey(recipe.gameObject) || !spawned) return;
+            var view = spawned.GetComponent<ZNetView>();
+            MushroomPatch.Mark(view);
+            MarkBerry(view);
+        }
+
+        private static void MarkBerry(ZNetView view)
+        {
+            if (!view || !view.IsValid() || !view.IsOwner() || !IsBerry(view.GetZDO().GetPrefab())) return;
+            var crop = view.GetComponent<Pickable>();
+            if (!crop) return;
+            view.GetZDO().Set(PlantedBerry, true);
+            crop.m_respawnTimeMinutes = BerryMinutes;
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Pickable), "Awake")]
+        private static void RestoreBerry(Pickable __instance, ZNetView ___m_nview)
+        {
+            if (!FeatureHandshake.PlantingAllowed || !__instance || !___m_nview || !___m_nview.IsValid()) return;
+            var data = ___m_nview.GetZDO();
+            if (!IsBerry(data.GetPrefab()) || !data.GetBool(PlantedBerry, false)) return;
+            __instance.m_respawnTimeMinutes = BerryMinutes;
         }
 
         [HarmonyTranspiler, HarmonyPatch(typeof(Player), "PlacePiece")]

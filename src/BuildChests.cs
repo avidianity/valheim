@@ -6,14 +6,17 @@ using UnityEngine;
 namespace ValheimQoL
 {
     [HarmonyPatch]
-    internal static class BuildChests
+    internal static partial class BuildChests
     {
         private const string CraftRequest = "ValheimQoL.RequestCraftChest";
         private const string PlantRequest = "ValheimQoL.RequestPlantChest";
         private const string FuelRequest = "ValheimQoL.RequestFuelChest";
         private const string Request = "ValheimQoL.RequestBuildChest";
+        private const string DepositNearbyRequest = "ValheimQoL.DepositNearbyAccess";
+        // Upper bound of InventoryDepositRange. The owner cannot see the requester's setting.
+        private const float DepositLimit = 40f;
         private const float PlantRange = 20f;
-        private enum Scope { Build = 1, Craft = 2, Fuel = 4, Plant = 5 }
+        private enum Scope { Build = 1, Craft = 2, Deposit = 3, Fuel = 4, Plant = 5 }
         private static readonly HashSet<string> ChestPrefabs = new HashSet<string>
         {
             "piece_chest_wood", "piece_chest", "piece_chest_blackmetal", "piece_chest_grausten",
@@ -31,6 +34,7 @@ namespace ValheimQoL
         private static readonly List<Container> Cached = new List<Container>();
         private static readonly List<Container> Remote = new List<Container>();
         private static readonly List<StationRange> ScanRanges = new List<StationRange>();
+        private static readonly List<NearbyChest> InRange = new List<NearbyChest>();
         private static BuildIntent Intent { get { return BuildIntent.Current; } }
         private static readonly Func<PrivateArea, bool> Enabled =
             (Func<PrivateArea, bool>)Delegate.CreateDelegate(typeof(Func<PrivateArea, bool>),
@@ -45,7 +49,7 @@ namespace ValheimQoL
         private static void Register(Container __instance, ZNetView ___m_nview, Piece ___m_piece)
         {
             // The creator is assigned after Awake when a new piece is built.
-            if (!Plugin.ChestBuilding && !Plugin.ChestCrafting && !Plugin.ChestPlanting) return;
+            // Nearby deposits need every chest tracked even when all material features are off.
             if (!___m_nview || !___m_nview.IsValid() || !___m_piece ||
                 !ChestPrefabs.Contains(Utils.GetPrefabName(__instance.gameObject)) ||
                 __instance.m_privacy != Container.PrivacySetting.Public || Storage.ContainsKey(___m_nview)) return;
@@ -61,7 +65,12 @@ namespace ValheimQoL
             if (Plugin.ChestBuilding) view.Register(FuelRequest, sender => Grant(chest, piece, view, sender, Scope.Fuel));
             if (Plugin.ChestCrafting) view.Register(CraftRequest, sender => Grant(chest, piece, view, sender, Scope.Craft));
             if (Plugin.ChestPlanting) view.Register(PlantRequest, sender => Grant(chest, piece, view, sender, Scope.Plant));
+            RegisterDeposit(chest, piece, view);
         }
+
+        // Implemented beside the feature in InventoryDeposit.cs. Peers can disable their own
+        // hotkey independently, so every owner answers regardless of local settings.
+        static partial void RegisterDeposit(Container chest, Piece piece, ZNetView view);
 
         [HarmonyPostfix, HarmonyPatch(typeof(ZNetView), "OnDestroy")]
         private static void Forget(ZNetView __instance)
@@ -195,10 +204,61 @@ namespace ValheimQoL
 
         private static int Eligibility(Container chest, Piece piece, ZNetView view, Player player, List<StationRange> ranges)
         {
-            if (!chest || !piece || !piece.IsPlacedByPlayer()) return 6;
-            if (!view || !view.IsValid() || !view.HasOwner()) return 1;
+            int reason = Standing(chest, piece, view);
+            if (reason != 0) return reason;
             if (!Covered(ranges, chest.transform.position)) return 4;
             return AccessReason(chest, view, player);
+        }
+
+        private static int Standing(Container chest, Piece piece, ZNetView view)
+        {
+            if (!chest || !piece || !piece.IsPlacedByPlayer()) return 6;
+            return !view || !view.IsValid() || !view.HasOwner() ? 1 : 0;
+        }
+
+        private static int DepositReason(ChestEntry entry, ZNetView view, Player player, float radius)
+        {
+            int reason = Standing(entry.Chest, entry.Piece, view);
+            if (reason != 0) return reason;
+            if (Utils.DistanceXZ(player.transform.position, entry.Chest.transform.position) > radius) return 4;
+            return AccessReason(entry.Chest, view, player);
+        }
+
+        // Accessible public chests around the player, closest first. The list is reused by the next scan.
+        internal static List<NearbyChest> NearbyInRange(Player player, float radius)
+        {
+            InRange.Clear();
+            if (!CanAccess(player)) return InRange;
+            Vector3 origin = player.transform.position;
+            foreach (var entry in Storage)
+            {
+                Container chest = entry.Value.Chest;
+                if (DepositReason(entry.Value, entry.Key, player, radius) != 0) continue;
+                InRange.Add(new NearbyChest {
+                    Chest = chest, View = entry.Key, Distance = Utils.DistanceXZ(origin, chest.transform.position)
+                });
+            }
+            InRange.Sort(Closest);
+            return InRange;
+        }
+
+        private static int Closest(NearbyChest a, NearbyChest b)
+        {
+            int order = a.Distance.CompareTo(b.Distance);
+            return order != 0 ? order : a.View.GetZDO().m_uid.CompareTo(b.View.GetZDO().m_uid);
+        }
+
+        internal static bool CanDeposit(NearbyChest target, Player player, float radius)
+        {
+            ChestEntry entry;
+            return CanAccess(player) && Registered(target.Chest, target.View, out entry) &&
+                DepositReason(entry, target.View, player, radius) == 0;
+        }
+
+        internal static void RequestDeposit(ZNetView view)
+        {
+            view.InvokeRPC(DepositNearbyRequest);
+            Diagnostics.Count(DiagEvent.ChestRequest);
         }
 
         private static int AccessReason(Container chest, ZNetView view, Player player)
@@ -275,6 +335,7 @@ namespace ValheimQoL
             Cached.Clear();
             Remote.Clear();
             ScanRanges.Clear();
+            InRange.Clear();
             SkippedStale = false;
             PendingSource = null;
             BuildFromChests.ClearWorld();
@@ -344,6 +405,14 @@ namespace ValheimQoL
             return name == "piece_chest_private" || ChestPrefabs.Contains(name);
         }
 
+        private static int GrantReason(Container chest, Piece piece, ZNetView view, Player player, Scope scope)
+        {
+            if (!CanAccess(player)) return 1;
+            return scope == Scope.Deposit
+                ? DepositReason(new ChestEntry { Chest = chest, Piece = piece }, view, player, DepositLimit)
+                : Eligibility(chest, piece, view, player, ScopeRanges(player, scope));
+        }
+
         private static void Grant(Container chest, Piece piece, ZNetView view, long sender, Scope scope)
         {
             if (!view || !view.IsValid() || !view.IsOwner() || sender == 0)
@@ -352,8 +421,7 @@ namespace ValheimQoL
                 return;
             }
             Player player = Requester(sender);
-            var ranges = ScopeRanges(player, scope);
-            int reason = CanAccess(player) ? Eligibility(chest, piece, view, player, ranges) : 1;
+            int reason = GrantReason(chest, piece, view, player, scope);
             if (reason != 0)
             {
                 Denied(scope, view, reason);
@@ -372,6 +440,13 @@ namespace ValheimQoL
             zdo.SetOwner(sender);
             Diagnostics.Count(DiagEvent.ChestGranted);
         }
+    }
+
+    internal struct NearbyChest
+    {
+        internal Container Chest;
+        internal ZNetView View;
+        internal float Distance;
     }
 
     internal static class ChestState

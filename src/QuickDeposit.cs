@@ -446,11 +446,17 @@ namespace ValheimQoL
         private static bool ReadyOwned(Player player, Container chest, ZNetView view)
         {
             if (!chest || ChestState.Current(chest, view.GetZDO().DataRevision)) return true;
-            // Movement and ownership changes can advance the revision before
-            // the next scheduled container refresh. Never re-enter a load.
+            return Synced(chest, view) && Allowed(chest, view, player);
+        }
+
+        // Movement and ownership changes can advance the revision before
+        // the next scheduled container refresh. Never re-enter a load.
+        internal static bool Synced(Container chest, ZNetView view)
+        {
+            if (OwnsCurrent(chest, view)) return true;
             if (ChestState.IsLoading(chest)) return false;
             RefreshStorage(chest);
-            return OwnsCurrent(chest, view) && Allowed(chest, view, player);
+            return OwnsCurrent(chest, view);
         }
 
         private static bool Ready(Player player, Component input, ZNetView view, bool pressed)
@@ -506,11 +512,35 @@ namespace ValheimQoL
 
         private static int DepositChest(Player player, Container chest, ZNetView view)
         {
+            return DepositInto(player, chest, view, () => Allowed(chest, view, player), item => Protected(player, item));
+        }
+
+        // Nearby chests are beyond interaction reach, so the caller supplies the access rule.
+        internal static int DepositNearby(Player player, Container chest, ZNetView view, Func<bool> allowed)
+        {
+            return DepositInto(player, chest, view, allowed, item => KeptNearby(player, item));
+        }
+
+        // One press can reach every chest in a base. Unlike a deposit into one
+        // chosen chest, which follows vanilla Place Stacks, it spares the hotbar.
+        private static bool KeptNearby(Player player, Item item)
+        {
+            return item.m_gridPos.y == 0 || Protected(player, item);
+        }
+
+        private static int DepositInto(Player player, Container chest, ZNetView view, Func<bool> allowed, Predicate<Item> skip)
+        {
             var inventory = chest.GetInventory();
             return StackFor(player.GetInventory(), inventory, () =>
-                chest && view && view.IsValid() && view.IsOwner() && inventory == chest.GetInventory() &&
-                Allowed(chest, view, player) && ChestState.Current(chest, view.GetZDO().DataRevision),
-                item => Protected(player, item));
+                OwnsCurrent(chest, view) && inventory == chest.GetInventory() && allowed(), skip);
+        }
+
+        internal static bool HasDepositableItems(Player player)
+        {
+            var bag = player.GetInventory();
+            foreach (var item in bag.GetAllItems())
+                if (InPack(bag, item) && !KeptNearby(player, item)) return true;
+            return false;
         }
 
         internal static int Stack(Inventory bag, Inventory chest, Func<bool> writable)

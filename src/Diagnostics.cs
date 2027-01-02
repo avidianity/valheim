@@ -107,7 +107,7 @@ namespace ValheimQoL
                 Plugin.DepositKey != UnityEngine.KeyCode.None, Plugin.CartHandling, Plugin.BoatHandling,
                 Plugin.RemoveActionSlowdown, Plugin.ChestPlanting, Plugin.RecoverableArrows,
                 Plugin.BowAim, Plugin.ResponsiveBlock, Plugin.InventoryDeposit,
-                Plugin.MassHarvest, Plugin.NeckDropBoost
+                Plugin.MassHarvest, Plugin.NeckDropBoost, Plugin.SleepProgress
             };
             int mask = 0;
             for (int i = 0; i < enabled.Length; i++)

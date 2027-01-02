@@ -18,6 +18,8 @@ namespace ValheimQoL
         internal static bool EnabledSlots, PlantingEnabled, SharedMap, ChestBuilding, ChestCrafting, ChestPlanting;
         internal static bool BuildToggleAllowed, FirstPersonEnabled, VerticalMelee, BowAim, ResponsiveBlock, RecoverableArrows;
         internal static bool InventoryDeposit, MassHarvest, MassHarvestSameTypeOnly, NeckDropBoost;
+        internal static bool SleepProgress, SleepProgressWildPickables, SleepProgressGuardianPower;
+        internal static float SleepProgressScale = 3f, SleepProgressMaxSeconds = 1800f;
         internal static KeyCode BuildKey, FirstPersonKey;
         internal static KeyCode DepositKey;
         internal static float BuildRadius, InventoryDepositRange = 20f, MassHarvestRange = 6f;
@@ -66,6 +68,7 @@ namespace ValheimQoL
                 "Only mass harvest pickables that drop the same item as the targeted pickable.").Value;
             NeckDropBoost = Config.Bind("Gameplay", "NeckDropBoost", true,
                 "Guarantee Neck Tail drops (100% chance, 1-2 tails per 0-star Neck). Match on all peers.").Value;
+            BindSleepConfig();
             VerticalMelee = Config.Bind("Combat", "VerticalMelee", true,
                 "Aim local melee swings up and down slopes with the crosshair.").Value;
             BowAim = Config.Bind("Combat", "ExpandedBowAim", true,
@@ -76,6 +79,20 @@ namespace ValheimQoL
                 "Timed parry window in seconds (vanilla 0.25, range 0.25 to 0.60).").Value, 0.25f, 0.60f);
             RecoverableArrows = Config.Bind("Combat", "RecoverableArrows", true,
                 "Recover fired arrows and crossbow bolts based on impact surface. Match on all peers.").Value;
+        }
+
+        private void BindSleepConfig()
+        {
+            SleepProgress = Config.Bind("Gameplay", "SleepProgress", true,
+                "Advance crops, honey, fermenters, machines, animals, and cooldowns when sleeping. Match on all peers.").Value;
+            SleepProgressScale = Mathf.Clamp(Config.Bind("Gameplay", "SleepProgressScale", 3f,
+                "Multiplier applied to skipped sleep duration for productive timers (1.0 to 10.0).").Value, 1f, 10f);
+            SleepProgressMaxSeconds = Mathf.Clamp(Config.Bind("Gameplay", "SleepProgressMaxSeconds", 1800f,
+                "Maximum effective seconds advanced per completed sleep (540 to 7200).").Value, 540f, 7200f);
+            SleepProgressWildPickables = Config.Bind("Gameplay", "SleepProgressWildPickables", false,
+                "Also apply bonus sleep progress to wild (unplanted) pickable bushes, mushrooms, and forage.").Value;
+            SleepProgressGuardianPower = Config.Bind("Gameplay", "SleepProgressGuardianPower", true,
+                "Advance local Forsaken Power cooldown by effective sleep duration.").Value;
         }
 
         private void BindInterfaceConfig()
@@ -131,7 +148,8 @@ namespace ValheimQoL
                 " boats=" + BoatHandling + " carts=" + CartHandling + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
                 " verticalMelee=" + VerticalMelee + " bowAim=" + BowAim + " responsiveBlock=" + ResponsiveBlock + " parryWindow=" + ParryWindow.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
                 " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap + " chestBuilding=" + ChestBuilding + " chestCrafting=" + ChestCrafting + " chestPlanting=" + ChestPlanting + " recoverableArrows=" + RecoverableArrows +
-                " inventoryDeposit=" + InventoryDeposit + " massHarvest=" + MassHarvest + " neckDropBoost=" + NeckDropBoost);
+                " inventoryDeposit=" + InventoryDeposit + " massHarvest=" + MassHarvest + " neckDropBoost=" + NeckDropBoost +
+                " sleepProgress=" + SleepProgress);
         }
 
         internal static void MarkDirty() { dirty = true; }

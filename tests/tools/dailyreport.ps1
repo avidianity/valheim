@@ -64,6 +64,7 @@ function Add-Gameplay {
     Add-Row InventoryDeposit 15 3 2 1
     Add-Row MassHarvest 1809630058 8 60 3
     Add-Row NeckDropBoost 2 4 100 2
+    Add-Row SleepProgress 1500 12 340 8
     Add-Row BoatDestroyed 3 2 40 500
     Add-Row CartCoopAssist 1 2 100
     Add-Row FrameWindow 16000 20000 45000 60
@@ -133,6 +134,7 @@ function Test-Payloads($Report) {
     Assert-Equal $storage.InventoryDeposit.Detail 'moved=15 chestsUpdated=3 skipped=2 remoteWaits=1' 'inventory deposit'
     Assert-Equal $Report.Farming.Events.MassHarvest.Detail 'prefab=RaspberryBush (1809630058) harvested=8 radiusTenths=60 skipped=3' 'mass harvest'
     Assert-Equal $Report.Combat.Events.NeckDropBoost.Detail 'level=2 tails=4 chancePct=100 maxRoll=2' 'Neck tails'
+    Assert-Equal $Report.Farming.Events.SleepProgress.Detail 'effectiveSec=1500 loaded=12 unloaded=340 flags=8' 'Sleep progress'
     Assert-Equal $storage.AccessTimeout.Detail 'scope=plant prefab=RaspberryBush (1809630058) waitedMs=2300 lastState=1' 'access timeout'
     Assert-Equal $Report.Pipeline.Events.DepositFailure.Detail 'stage=machineRefund requested=15 accepted=6' 'machine refund'
     Assert-Equal $Report.Performance.Events.SpikePhase.Detail 'worstUpdateUs=20 worstLateUs=30 worstScriptsUs=40 zoneDelta=-5' 'spike'

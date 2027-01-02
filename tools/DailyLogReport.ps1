@@ -41,7 +41,7 @@ $prefabs=Get-PrefabIndex
 $domains=[ordered]@{
     Pipeline='RuntimeError ConfigSnapshot WriterEviction WriterDrainTimeout DiagnosticsDropped UploadDropped PacketRejected UploadReceived PatchFailure VersionMismatch DiagnosticConnectionFailure MapStopped MapSaveFailed MapJournalFailed SamplerFailure InventoryFailure InventoryIntegrity SlotRejected ChestMismatch BuildFailure CraftFailure RepairFailure DepositFailure ChestSaveFailed CartFailure BoatPhysicsFailure BowAimFailure ArrowRecoveryFailure'
     Combat='BlockOutcome BlockCancelDetail BlockCancelRejected BlockRecoveryCancel BlockUnfreeze BlockQueueCleared CombatStagger PlayerDeath BowClothHook BowShot BowAimSteep BowAimRestored BowAimAnomaly ArrowRecovered ArrowBroken ArrowSurfaceSummary MeleeRaised MeleeLowered MeleeFallback MeleeAimSummary ActionSpeedMaintained ActionSlowdownUnknown NeckDropBoost'
-    Farming='PlantResult PlantPlaced PlantFailed PlantBlocked PlantPaid BerryPlanted BerryRestored CropHarvest CropRegrown CropStunted UprootResult PatchUprooted UprootDenied CropTagFailed MassHarvest'
+    Farming='PlantResult PlantPlaced PlantFailed PlantBlocked PlantPaid BerryPlanted BerryRestored CropHarvest CropRegrown CropStunted UprootResult PatchUprooted UprootDenied CropTagFailed MassHarvest SleepProgress'
     Mining='ResourceHit ResourceDestroyed ToolTooWeak ToolBroken PickupBlocked EncumberedChanged'
     Storage='BuildResult BuildPlaced BuildBlocked BuildMissing CraftResult CraftPaid CraftMissing CraftWaiting AccessDenied AccessTimeout QuickDeposit InventoryDeposit DepositBlocked DepositWaiting DepositTimeout DepositCancelled ChestBusy ChestStale ChestStored FuelLoaded InputLoaded ChestRefuel RefuelRejected RepairAll SlotDeferred SlotSave SlotRestore InventoryTake InventoryDeath GraveFit'
     Vehicles='BoatCapsized BoatObstructed BoatRecovered BoatDestroyed BoatQueryFull BoatPopulation CartCoopAssist CartRecovered CartUnsupported CartDetach CartExpired CartInvalid CartPopulation'
@@ -59,6 +59,7 @@ $labels=@{
     InventoryDeposit='moved chestsUpdated skipped remoteWaits'
     MassHarvest='prefab harvested radiusTenths skipped'
     NeckDropBoost='level tails chancePct maxRoll'
+    SleepProgress='effectiveSec loaded unloaded flags'
     DepositCancelled='reason'; BuildResult='pieceHash outcome chestsUsed'; CraftResult='itemHash quality batches result'
     ChestSaveFailed='itemCount'; SlotDeferred='reason storedCount'; SlotBackup='loaded'; SlotLayoutFallback='stage'
     BlockCancelDetail='kind cooldownMs flags normPermille'; BlockCancelRejected='reason subflags stateI cooldownMs'

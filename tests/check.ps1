@@ -152,6 +152,18 @@ function Assert-UiTranspilerAnchor($name,$type,$il) {
     Assert-UpdateGamepadSequence $start[0] $end[0]
 }
 
+# The last "= 0" must clear the same local that is compared with m_secPerUnit.
+function Assert-RemainderAnchor($name,$il) {
+    $unit = @($il | Where-Object { $_.OpCode.Name -eq 'ldfld' -and $_.Operand.Name -eq 'm_secPerUnit' })[0]
+    $wipe = @($il | Where-Object {
+        $_.OpCode.Name -eq 'ldc.r4' -and $_.Operand -eq 0 -and $_.Next.OpCode.Name -like 'stloc*'
+    })
+    if (!$unit -or $wipe.Count -ne 1 -or $wipe[0].Offset -le $unit.Offset) { throw "Review leftover production in $name" }
+    $product = $unit.Previous.Previous
+    $around = "$($product.OpCode.Name.Replace('ldloc','stloc')) $($product.Operand) $($unit.Previous.OpCode.Name) $($unit.Next.OpCode.Name)"
+    if ($around -ne "$($wipe[0].Next.OpCode.Name) $($wipe[0].Next.Operand) ldarg.0 ble.un.s") { throw "Review leftover production in $name" }
+}
+
 function Assert-TranspilerAnchor($type,$name,$target,$gameTypes) {
     $il = $target.Body.Instructions
     switch ($name) {
@@ -159,6 +171,7 @@ function Assert-TranspilerAnchor($type,$name,$target,$gameTypes) {
         'DoCrafting' { Assert-DoCraftingAnchor $il }
         { $_ -in 'TryPlacePiece','PlacePiece','UpdatePlacement' } { Assert-PlacementAnchor $name $type $target $il $gameTypes }
         { $_ -in 'UpdateGui','UpdateGamepad' } { Assert-UiTranspilerAnchor $name $type $il }
+        { $_ -in 'UpdateBees','UpdateTick' } { Assert-RemainderAnchor $name $il }
         default { throw "Unchecked transpiler for $type.$name" }
     }
 }
@@ -361,7 +374,14 @@ function Test-ReflectedMembers($gameTypes) {
         @('Minimap', 'm_fogTexture', 'UnityEngine.Texture2D', $false),
         @('Minimap', 'm_visibleIconTypes', 'System.Boolean[]', $false),
         @('Minimap', 'm_namePin', 'Minimap/PinData', $false),
-        @('Minimap', 'm_pins', 'System.Collections.Generic.List`1<Minimap/PinData>', $false)
+        @('Minimap', 'm_pins', 'System.Collections.Generic.List`1<Minimap/PinData>', $false),
+        @('ZDOMan', 'm_objectsByID', 'System.Collections.Generic.Dictionary`2<ZDOID,ZDO>', $false),
+        @('ZNetScene', 'm_instances', 'System.Collections.Generic.Dictionary`2<ZDO,ZNetView>', $false),
+        @('Plant', 'm_updateTime', 'System.Single', $false),
+        @('Fermenter', 'm_exposed', 'System.Boolean', $false),
+        @('Fermenter', 'm_hasRoof', 'System.Boolean', $false),
+        @('Pickable', 'm_pickedTime', 'System.Int64', $false),
+        @('Vine', 'm_plantTime', 'System.Int64', $false)
     )) {
         $found = @($gameTypes.GetType($refField[0]).Fields | Where-Object {
             $_.Name -eq $refField[1] -and $_.IsStatic -eq $refField[3] -and $_.FieldType.FullName -eq $refField[2]
@@ -379,7 +399,26 @@ function Test-ReflectedMembers($gameTypes) {
         'System.Void InventoryGui::set_IsSplitDropping(System.Boolean)',
         'System.Void Inventory::UpdateTotalWeight()',
         'System.Int32 Inventory::CountItems(System.String,System.Int32,System.Boolean)',
-        'System.Void Player::ConsumeResources(Piece/Requirement[],System.Int32,System.Int32,System.Int32)'
+        'System.Void Player::ConsumeResources(Piece/Requirement[],System.Int32,System.Int32,System.Int32)',
+        'System.Void ZNet::SendNetTime()',
+        'System.Int64 ZRoutedRpc::GetServerPeerID()',
+        'System.Void Plant::SUpdate(System.Single,Vector2s)',
+        'System.Boolean Beehive::CheckBiome()',
+        'System.Boolean Beehive::HaveFreeSpace()',
+        'System.Void Beehive::UpdateBees()',
+        'Fermenter/Status Fermenter::GetStatus()',
+        'System.Void Fermenter::SlowUpdate()',
+        'System.Void Pickable::UpdateRespawn()',
+        'System.Void Smelter::UpdateSmelter()',
+        'System.Void ResourceRoot::UpdateTick()',
+        'System.Void SapCollector::UpdateTick()',
+        'System.Void Growup::GrowUpdate()',
+        'System.Boolean EggGrow::CanGrow()',
+        'System.Void EggGrow::GrowUpdate()',
+        'System.Single Tameable::GetRemainingTime()',
+        'System.Void Tameable::DecreaseRemainingTime(System.Single)',
+        'System.Void Tameable::Tame()',
+        'System.Void Procreation::MakePregnant()'
     ) 'Review reflected method'
 }
 

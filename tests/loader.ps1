@@ -9,6 +9,24 @@ function Import-TestAssembly([string]$Path) {
     [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($Path))
 }
 
+# Compiles production files together with a suite's doubles and loads the result.
+function Import-SourceFixture([string]$Name, [string]$Doubles, [string[]]$Sources, [string[]]$References) {
+    $temp = Join-Path $env:TEMP ("$Name-" + [guid]::NewGuid().ToString('N'))
+    $files = @($Sources | ForEach-Object { (Resolve-Path "$PSScriptRoot\..\src\$_.cs").Path }) + "$temp.cs"
+    try {
+        [IO.File]::WriteAllText("$temp.cs", $Doubles)
+        if (Test-Path Function:\Import-CoveredFixture) {
+            Import-CoveredFixture -Files $files -References $References
+            return
+        }
+        & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library "/out:$temp.dll" @References @files
+        if ($LASTEXITCODE) { throw "$Name tests did not compile" }
+        $null = Import-TestAssembly "$temp.dll"
+    } finally {
+        foreach ($file in "$temp.cs","$temp.dll") { if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file } }
+    }
+}
+
 function Import-ValheimTestCore([string]$GameDir, [string[]]$ManagedNames) {
     $managed = "$GameDir\valheim_Data\Managed"
     $last = $null

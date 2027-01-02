@@ -28,7 +28,7 @@ $newEvents=@('RuntimeError','ConfigSnapshot','WriterEviction','WriterDrainTimeou
     'BowClothHook','BowShot','ArrowSurfaceSummary','MeleeAimSummary',
     'ActionSlowdownUnknown','BowAimAnomaly','CartDetach',
     'AccessDenied','AccessTimeout','CraftResult','BuildResult','ChestSaveFailed','SlotDeferred',
-    'InventoryDeposit','MassHarvest','NeckDropBoost')
+    'InventoryDeposit','MassHarvest','NeckDropBoost','SleepProgress')
 
 function Test-NewEventContract([object]$events) {
     $first=[int][Enum]::Parse($events,'BoatDestroyed')+1

@@ -59,6 +59,36 @@ all clients. A zero-star Neck drops 1–2 base tails (100% chance) before
 star multipliers and world resource rate scaling apply. Trophy odds stay
 unchanged.
 
+## Sleep progress
+
+`[Gameplay] SleepProgress` defaults to `true`. Match it on the server and all
+clients. When everyone sleeps through the night, farms and machines move
+forward by more time than the night itself. Morning still comes at its normal
+time, because the world clock never changes.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `SleepProgressScale` | 3 | Multiplies the skipped time, 1 to 10. The server's value applies to everyone. |
+| `SleepProgressMaxSeconds` | 1800 | Most progress one sleep can give, 540 to 7200 seconds. The server's value applies to everyone. |
+| `SleepProgressWildPickables` | `false` | Also regrows wild bushes, mushrooms and vine grapes. The server's value applies to everyone. |
+| `SleepProgressGuardianPower` | `true` | Shortens your own Forsaken Power cooldown. |
+
+- Progress covers crops, saplings, vines, planted pickables, beehives,
+  fermenters, smelters, kilns and similar machines, sap collectors, ancient
+  roots, eggs, young animals and pregnancies, both near players and far away.
+- Taming and breeding move forward only near players, and only for as long as
+  the animal's last meal lasts. Alerted animals make no progress.
+- Machines use their normal fuel and ore. Cold eggs, uncovered fermenters and
+  blocked beehives wait, as they do in the normal game.
+- Beehives and sap collectors keep the time left over after each unit. The
+  normal game drops it. This applies all day while the feature is on.
+- Food, rested time, fires, cooking stations, dropped items, raids, creature
+  spawns, building decay and ward shields keep their normal time.
+- The `sleep` console command does not count as sleeping.
+- In solo and hosted worlds, objects about 96 to 160 m from the host can miss
+  the extra progress. They still get the normal night. Dedicated servers are
+  not affected.
+
 ## Cart handling
 
 `[Carts] ImprovedHandling` defaults to `true`. Match this setting on the server
@@ -460,7 +490,7 @@ Back up the world and characters. Use a disposable world and fresh characters
 on a test server. Copy the DLL into BepInEx/plugins on each stopped instance.
 Servers running shared features require the same plugin version and matching
 dedicated slot, planting, chest planting, workbench chest, station chest, cart handling, boat handling,
-recoverable arrows, neck drop boost and shared map settings on clients.
+recoverable arrows, neck drop boost, sleep progress and shared map settings on clients.
 AutoModSync 2.6.1 updated an older DLL and installed a missing DLL on a
 previously trusted Windows client during local dedicated-server tests.
 Verify the first connection's trust code against the server log. After a
@@ -514,7 +544,7 @@ backup is loaded automatically. Rollback discards progress since the checkpoint.
    in `BepInEx/config/avidianity.ValheimQoL.cfg` on the server and clients.
    Restart with the plugin still installed, empty the extra cells, save,
    reconnect and check counts before removing the DLL. If planting, all three chest features,
-   cart handling, boat handling, recoverable arrows, neck drop boost and map sharing are also off, use a closed solo world for this step. With all ten
+   cart handling, boat handling, recoverable arrows, neck drop boost, sleep progress and map sharing are also off, use a closed solo world for this step. With all eleven
    shared features disabled the server does not reject vanilla or mismatched clients,
    though matching plugin peers still negotiate compatibility and centralized
    diagnostics unless `Centralized = false`.

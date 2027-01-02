@@ -322,10 +322,15 @@ namespace ValheimQoL
         public static int ConfigFlags(){return 99;}
         public static readonly List<DiagEvent> events=new List<DiagEvent>();
         public static readonly Dictionary<DiagEvent,int[]> samples=new Dictionary<DiagEvent,int[]>();
+        public static readonly Dictionary<DiagEvent,int[]> tallies=new Dictionary<DiagEvent,int[]>();
         public static bool Allows(DiagEvent e){return Enabled;}
         public static void Event(DiagEvent e,params int[] values){events.Add(e);samples[e]=values;}
         public static void Count(DiagEvent e,int n=1){if(n>0)events.Add(e);}
-        public static void Tally(DiagEvent e,int bucket,int amount=1){Count(e,amount);}
+        public static void Tally(DiagEvent e,int bucket,int amount=1){
+            if(amount<=0||(uint)bucket>3u)return;
+            int[] b;if(!tallies.TryGetValue(e,out b)){b=new int[4];tallies[e]=b;}
+            b[bucket]+=amount;Count(e,amount);
+        }
         public static void Elapsed(DiagEvent e,long start){events.Add(e);}
         public static long StartTimer(){return 1;}
         public static void Tick(double now){}
@@ -348,7 +353,9 @@ class Hud : Component {
     public static bool InRadial(){return false;}
     public static bool IsPieceSelectionVisible(){return false;}
 }
-class Heightmap:Component {}
+class Heightmap:Component {
+    public enum Biome { None=0, Meadows=1, Swamp=2, Mountain=4, BlackForest=8, Plains=16, AshLands=32, DeepNorth=64, Ocean=256, Mistlands=512 }
+}
 class Location {public static bool blocked; public static bool IsInsideNoBuildLocation(Vector3 p){return blocked;}}
 class GameCamera:Component {public static GameCamera instance;public static bool InFreeFly(){return false;}}
 class Game {public static int m_worldLevel=0;}

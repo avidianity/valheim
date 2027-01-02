@@ -106,7 +106,12 @@ class Inventory {
         }
     }
 }
-class HitData {}
+class HitData {
+    public enum HitType { Undefined=0, EnemyHit=1, PlayerHit=2, Fall=3, Drowning=4, Burning=5, Freezing=6, Poisoned=7, Water=8, Smoke=9, EdgeOfWorld=10, Impact=11, Cart=12, Tree=13, Self=14, Structural=15, Turret=16, Boat=17, Stagger=18 }
+    public HitType m_hitType;
+    public float totalDamage;
+    public float GetTotalDamage(){return totalDamage;}
+}
 class TombStone:Component {}
 class Humanoid:Character {
     public Attack m_currentAttack,m_previousAttack;
@@ -120,6 +125,11 @@ class Player:Humanoid {
     public float m_maxPlaceDistance=5,m_removePressedTime;
     public int m_placeRayMask,m_buildRemoveDebt;
     public enum PlacementStatus { Valid, Invalid, MoreSpace }
+    public PlacementStatus m_placementStatus;
+    public Heightmap.Biome biome=Heightmap.Biome.Meadows;
+    public float staminaPct=1f;
+    public Heightmap.Biome GetCurrentBiome(){return biome;}
+    public float GetStaminaPercentage(){return staminaPct;}
     public static Player m_localPlayer;
     public static List<Player> allPlayers=new List<Player>();
     public static List<Player> GetAllPlayers(){return allPlayers;}

@@ -7,6 +7,9 @@ class MonoUpdaters {}
 class Character : Component {
     public static List<Character> GetAllCharacters(){return new List<Character>{new Character()};}
     public Animator m_animator;
+    public HitData m_lastHit;
+    public float healthPct=1f;
+    public float GetHealthPercentage(){return healthPct;}
     public bool attached,staggering,dodging,placeMode,encumbered,minorAction,teleporting,emoting,sitting;
     public Vector3 lookDir=new Vector3(0,0,1);
     public bool IsAttached(){return attached;}

@@ -55,7 +55,7 @@ namespace ValheimQoL
                 nextSend = now + 1.0;
                 Publish(now);
             }
-            catch (Exception e) { Disable(e); }
+            catch (Exception e) { Disable(1, e); }
         }
 
         internal static void SubscriberJoined() { heartbeat = 0; }
@@ -86,7 +86,7 @@ namespace ValheimQoL
             Append(vehicles[0], Limit);
             int carts = pending.Count;
             for (int i = 1; i < vehicles.Length; ++i) Append(vehicles[i], carts + Limit);
-            bool changed = Commit(carts);
+            bool changed = Commit(carts, true);
             if (!MapSync.HasSubscribers || (!changed && now < heartbeat)) return;
             MapSync.SendCarts(Encode(positions, cartCount));
             heartbeat = now + 10.0;
@@ -110,15 +110,16 @@ namespace ValheimQoL
             return true;
         }
 
-        private static bool Commit(int carts)
+        private static bool Commit(int carts, bool isServer)
         {
             bool changed = cartCount != carts || positions.Count != pending.Count;
             for (int i = 0; !changed && i < pending.Count; ++i)
                 changed = positions[i] != pending[i];
             if (!changed) return false;
-            if (cartCount != carts) Diagnostics.Event(DiagEvent.CartPopulation, cartCount, carts);
+            int source = isServer ? 0 : 1;
+            if (cartCount != carts) Diagnostics.Event(DiagEvent.CartPopulation, cartCount, carts, source);
             int boats = positions.Count - cartCount;
-            if (boats != pending.Count - carts) Diagnostics.Event(DiagEvent.BoatPopulation, boats, pending.Count - carts);
+            if (boats != pending.Count - carts) Diagnostics.Event(DiagEvent.BoatPopulation, boats, pending.Count - carts, source);
             cartCount = carts;
             positions.Clear();
             positions.AddRange(pending);
@@ -170,7 +171,7 @@ namespace ValheimQoL
             pending.Clear();
             for (int i = 0; i < carts + boats; ++i)
                 if (!Collect(packet.ReadVector3())) throw new InvalidDataException("Invalid vehicle position");
-            Commit(carts);
+            Commit(carts, false);
             Diagnostics.Count(DiagEvent.CartReceived);
             expires = now + 30.0;
         }
@@ -203,7 +204,7 @@ namespace ValheimQoL
                     Diagnostics.Count(DiagEvent.CartRendered);
                 }
             }
-            catch (Exception e) { Disable(e); }
+            catch (Exception e) { Disable(2, e); }
         }
 
         // Valheim creates visible pin transforms here, including after zoom or mode changes.
@@ -264,10 +265,11 @@ namespace ValheimQoL
             return changed;
         }
 
-        private static void Disable(Exception e)
+        private static void Disable(int stage, Exception e)
         {
             failed = true;
-            Diagnostics.Event(DiagEvent.CartFailure);
+            int isServer = ZNet.instance && ZNet.instance.IsServer() ? 1 : 0;
+            Diagnostics.Event(DiagEvent.CartFailure, stage, cartCount, positions.Count - cartCount, isServer);
             Plugin.Log.LogError("Cart and boat tracking stopped for this session: " + e);
         }
 

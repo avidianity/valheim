@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 
 namespace ValheimQoL
@@ -22,12 +23,20 @@ namespace ValheimQoL
             if (elapsed >= 10f) Reset();
         }
 
+        private static int Microseconds(double seconds)
+        {
+            if (!(seconds > 0d)) return 0;
+            double us = seconds * 1000000d;
+            return us >= int.MaxValue ? int.MaxValue : (int)Math.Min(int.MaxValue, (long)us);
+        }
+
         internal static void Reset()
         {
             if (frames == 0) return;
-            Diagnostics.Event(DiagEvent.CameraFrames, frames, (int)(elapsed * 1000000f / frames),
-                (int)(longest * 1000000f), slow);
-            Diagnostics.Event(DiagEvent.CameraClip, (int)(near * 1000), changes, lastHidden);
+            Diagnostics.Event(DiagEvent.CameraFrames, frames, Microseconds((double)elapsed / frames),
+                Microseconds(longest), slow);
+            Diagnostics.Event(DiagEvent.CameraClip, (int)Math.Round(Mathf.Clamp(near * 1000f, 0f, 1000000f)),
+                changes, lastHidden);
             Plugin.Log.LogInfo(string.Format(
                 "First person: frames={0} avgMs={1:F2} peakMs={2:F2} over50ms={3} near={4:F3} clipChanges={5} hidden={6}",
                 frames, elapsed * 1000f / frames, longest * 1000f, slow, near, changes, lastHidden));

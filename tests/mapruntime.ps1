@@ -286,8 +286,9 @@ namespace Fixture.ValheimQoL {
     }
     static class Diagnostics {
         public static List<DiagEvent> events=new List<DiagEvent>();
+        public static Dictionary<DiagEvent,int[]> samples=new Dictionary<DiagEvent,int[]>();
         public static void Count(DiagEvent code,int amount=1) { events.Add(code); }
-        public static void Event(DiagEvent code,params int[] args) { events.Add(code); }
+        public static void Event(DiagEvent code,params int[] args) { events.Add(code); samples[code]=args; }
         public static void Elapsed(DiagEvent code,long start) { events.Add(code); }
         public static long StartTimer() { return 1; }
     }
@@ -371,7 +372,7 @@ public static class MapScenario {
         CartMap.Tick(5);
         CartMap.Tick(6);
         int deliveries=second.Count("Carts");
-        Check(deliveries>0,"No cart snapshot");
+        Check(deliveries>0 && Diagnostics.samples[DiagEvent.CartPopulation][2]==0,"Server CartPopulation records c=0");
         CartMap.Tick(7);
         Check(second.Count("Carts")==deliveries,"Stationary cart spam");
         first.broken=true;
@@ -386,7 +387,9 @@ public static class MapScenario {
         ZDOMan.instance.loading=true;
         CartMap.Tick(15);
         ZDOMan.instance.loading=false;
-        Check(Diagnostics.events.Contains(DiagEvent.CartFailure) && MapSync.HasSubscribers,"Scan failure affected map subscribers");
+        var tickFail=Diagnostics.samples[DiagEvent.CartFailure];
+        Check(Diagnostics.events.Contains(DiagEvent.CartFailure) && tickFail[0]==1 && tickFail[3]==1 &&
+            MapSync.HasSubscribers,"Scan failure packed stage=1 isServer=1 without affecting subscribers");
         Run(typeof(MapSync),"Disconnect",ZNet.instance,a);
         Run(typeof(MapSync),"Disconnect",ZNet.instance,b);
         Close();
@@ -718,6 +721,7 @@ public static class MapScenario {
         other.Receive("Carts",CartMap.Encode(positions,positions.Count));
         Check(!Render(map) && map.m_pins.Count==before,"Foreign sender placed a cart");
         rpc.Receive("Carts",CartMap.Encode(positions,positions.Count));
+        Check(Diagnostics.samples[DiagEvent.CartPopulation][2]==1,"Client CartPopulation records c=1");
         Application.isBatchMode=true;
         Check(!Render(map),"Headless render");
         Application.isBatchMode=false;
@@ -745,8 +749,12 @@ public static class MapScenario {
         Texture2D.unavailable=true;
         try {
             rpc.Receive("Carts",CartMap.Encode(positions,positions.Count));
-            Check(!Render(map) && Diagnostics.events.Contains(DiagEvent.CartFailure) && MapSync.Ready,
-                "Graphics failure stopped shared map or escaped the cart renderer");
+            Check(!Render(map) && Diagnostics.events.Contains(DiagEvent.CartFailure) &&
+                Diagnostics.samples[DiagEvent.CartFailure][0]==2 &&
+                Diagnostics.samples[DiagEvent.CartFailure][1]==1 &&
+                Diagnostics.samples[DiagEvent.CartFailure][2]==0 &&
+                Diagnostics.samples[DiagEvent.CartFailure][3]==0 && MapSync.Ready,
+                "Graphics failure packed stage=2, counts and isServer=0 without escaping");
             Diagnostics.events.Clear();
             rpc.Receive("Carts",CartMap.Encode(positions,positions.Count));
             Check(!Diagnostics.events.Contains(DiagEvent.CartReceived),"Disabled cart map still accepted packets");

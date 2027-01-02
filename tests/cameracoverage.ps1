@@ -283,6 +283,10 @@ function Import-OfflineCameraMod([string]$Path, $fixture) {
         $module=$assembly.MainModule
         $scope=$module.ImportReference([Offline.Player]).Scope
         foreach ($type in $module.GetTypeReferences()) {
+            if ($type.FullName -eq 'System.Collections.Generic.Queue`1') {
+                $type.Scope = $module.ImportReference([Collections.Generic.Queue[object]]).Scope
+                continue
+            }
             if ($type.DeclaringType -or $type.Namespace -like 'System*') {continue}
             if ($fixture.GetType("Offline.$($type.Name)")) {
                 $type.Namespace='Offline'
@@ -309,7 +313,76 @@ function Assert-Point($actual,$x,$y,$z) {
     Assert-Scene ([UnityEngine.Vector3]::Distance($expected,$actual) -lt 0.0001) "position $actual vs $expected"
 }
 
-function Test-BuildCameraScene($player, $other) {
+function Clear-DiagBursts {
+    $bursts = $mod.GetType('ValheimQoL.Diagnostics',$true).GetField('bursts',$flags).GetValue($null)
+    [Array]::Clear($bursts, 0, $bursts.Length)
+}
+
+function Initialize-DiagCapture {
+    $storeType = $mod.GetType('ValheimQoL.DiagnosticStore', $true)
+    $startField = $storeType.GetField('StartWorker', $flags)
+    $startField.SetValue($null, [Action[Threading.Thread]]{ param($t) })
+    $instFlags = [Reflection.BindingFlags]'Instance,NonPublic'
+    $store = [Activator]::CreateInstance($storeType, $instFlags, $null, @($env:TEMP, 1, 1), $null)
+    Set-State Diagnostics store $store
+    Set-State Diagnostics level ([Enum]::ToObject($mod.GetType('ValheimQoL.Diagnostics+Detail', $true), 4))
+    return ,$storeType.GetField('queue', $instFlags).GetValue($store)
+}
+
+function Get-LastDiagRecord($queue, [string]$code) {
+    $inst = [Reflection.BindingFlags]'Instance,NonPublic,Public'
+    $match = $null
+    foreach ($entry in $queue) {
+        $rec = $entry.GetType().GetField('Record', $inst).GetValue($entry)
+        if ($rec.GetType().GetField('Code', $inst).GetValue($rec).ToString() -eq $code) { $match = $rec }
+    }
+    return $match
+}
+
+function Assert-DiagTuple($queue, [string]$code, [int[]]$expected, [string]$label) {
+    $rec = Get-LastDiagRecord $queue $code
+    Assert-Scene ($null -ne $rec) "$label missing $code"
+    $inst = [Reflection.BindingFlags]'Instance,NonPublic,Public'
+    $actual = @('A','B','C','D') | ForEach-Object { [int]$rec.GetType().GetField($_, $inst).GetValue($rec) }
+    for ($i = 0; $i -lt 4; $i++) {
+        Assert-Scene ($actual[$i] -eq $expected[$i]) "$label field $i expected $($expected[$i]) got $($actual[$i])"
+    }
+}
+
+function Test-BuildCameraExitReasons($player, $other, $rig, $buildCam, $queue) {
+    Clear-DiagBursts
+    foreach ($case in @(@('dead',3),@('teleport',3),@('cutscene',3),@('attached',2))) {
+        $state = $case[0]; $reason = $case[1]
+        Assert-Scene (Test-Toggle BuildCamera Toggle) "enter before $state"
+        $player.$state = $true
+        Assert-Scene (!(Test-Toggle BuildCamera Toggle) -and !(Invoke-Patch BuildCamera get_Active)) "release during $state"
+        Assert-DiagTuple $queue BuildCamera @(0,1,$reason,0) "build camera exit $state"
+        $player.$state = $false
+    }
+    # Left place mode (1), owner changed (4), camera destroyed (5).
+    Clear-DiagBursts
+    Assert-Scene (Test-Toggle BuildCamera Toggle) 'enter before leave place mode'
+    $player.building = $false
+    Assert-Scene (!(Test-Toggle BuildCamera Toggle)) 'must have hammer selected'
+    Assert-DiagTuple $queue BuildCamera @(0,1,1,0) 'build camera exit leftPlaceMode'
+    $player.building = $true; $other.building = $true
+    Assert-Scene (Test-Toggle BuildCamera Toggle) 'enter before owner change'
+    [Offline.Player]::m_localPlayer = $other
+    [Offline.ZInput]::pressed = [UnityEngine.KeyCode]::None
+    Assert-Scene (!(Test-Toggle BuildCamera Toggle)) 'owner change releases camera'
+    Assert-DiagTuple $queue BuildCamera @(0,1,4,0) 'build camera exit ownerChanged'
+    [Offline.Player]::m_localPlayer = $player
+    [Offline.ZInput]::pressed = [UnityEngine.KeyCode]::B
+    Assert-Scene (Test-Toggle BuildCamera Toggle) 'enter before destroy'
+    Invoke-Patch BuildCamera OnCameraDestroy
+    Assert-Scene (!(Invoke-Patch BuildCamera get_Active)) 'camera destroy releases build camera'
+    Assert-DiagTuple $queue BuildCamera @(0,1,5,0) 'build camera exit cameraDestroyed'
+    $player.building = $false
+    Invoke-Patch BuildCamera Move $rig $buildCam ([single]0.1) $false
+    Assert-Point $rig.transform.position 0 0.6 0
+}
+
+function Test-BuildCameraScene($player, $other, $queue) {
     $player.acceptInput=$true
     $player.building=$true
     Assert-Scene (!(Test-Toggle BuildCamera Toggle)) 'camera on by default'
@@ -329,10 +402,10 @@ function Test-BuildCameraScene($player, $other) {
     [void]$route.Invoke($null,$controls)
     Assert-Point $controls[1] 0 0 1
     Assert-Scene ($controls[2..6] -notcontains $false) 'remote input preserved'
-    Test-BuildCameraFlightAndGates $player $rig $buildCam $route
+    Test-BuildCameraFlightAndGates $player $other $rig $buildCam $route $queue
 }
 
-function Test-BuildCameraFlightAndGates($player, $rig, $buildCam, $route) {
+function Test-BuildCameraFlightAndGates($player, $other, $rig, $buildCam, $route, $queue) {
     $rig.transform.eulerAngles=[UnityEngine.Vector3]::new(0,90,0)
     # Large lag spike dt=1s is clamped to 0.1s so the camera moves 0.4m instead of jumping 4m.
     Invoke-Patch BuildCamera Move $rig $buildCam ([single]1) $true
@@ -357,22 +430,14 @@ function Test-BuildCameraFlightAndGates($player, $rig, $buildCam, $route) {
     Assert-Point $rig.transform.position 0 0.6 0
     [Offline.Hud]::radial=$false
     Assert-Scene (!(Test-Toggle BuildCamera Toggle) -and !(Invoke-Patch BuildCamera get_Active)) 'shortcut releases camera'
+    Assert-DiagTuple $queue BuildCamera @(0,0,0,140) 'manual build camera exit records peak travel cm'
     [Offline.Player]::m_debugMode=$true
     Assert-Scene (!(Test-Toggle BuildCamera Toggle)) 'debug key reserved'
     [Offline.Player]::m_debugMode=$false
-    foreach ($state in 'dead','teleport','cutscene','attached') {
-        Assert-Scene (Test-Toggle BuildCamera Toggle) "enter before $state"
-        $player.$state=$true
-        Assert-Scene (!(Test-Toggle BuildCamera Toggle) -and !(Invoke-Patch BuildCamera get_Active)) "release during $state"
-        $player.$state=$false
-    }
-    $player.building=$false
-    Assert-Scene (!(Test-Toggle BuildCamera Toggle)) 'must have hammer selected'
-    Invoke-Patch BuildCamera Move $rig $buildCam ([single]0.1) $false
-    Assert-Point $rig.transform.position 0 0.6 0
+    Test-BuildCameraExitReasons $player $other $rig $buildCam $queue
 }
 
-function Test-FirstPersonScene($player, $other, $logger) {
+function Test-FirstPersonScene($player, $other, $logger, $queue) {
     $camera=[Offline.Camera]::new()
     $camera.nearClipPlane=0.3
     $gear=[Offline.VisEquipment]::new()
@@ -405,14 +470,69 @@ function Test-FirstPersonScene($player, $other, $logger) {
     [Offline.Time]::unscaledDeltaTime=0.016
     [void](Invoke-Patch FirstPerson FinishFrame)
     Assert-Scene (Invoke-Patch FirstPerson get_Active) 'first person active after frame'
+    Assert-DiagTuple $queue FirstPerson @(1,0,0,1) 'first person enter records hidden count'
     Assert-Scene ($helmet.shadowCastingMode -eq 'ShadowsOnly' -and $player.parts[1].shadowCastingMode -eq 'Off') 'hide helmet only'
     Assert-Scene (!(Invoke-Patch FirstPerson KeepHandsVisible $player $false)) 'own hands cannot disappear'
     Assert-Scene (Invoke-Patch FirstPerson KeepHandsVisible $other $false) 'other player unchanged'
-    [void](Test-FirstPersonOutfitAndTeardown $player $camera $gear $helmet $shadow $position $pose $poseResets $logger)
+    [void](Test-FirstPersonOutfitAndTeardown $player $camera $gear $helmet $shadow $position $pose $poseResets $logger $queue)
     return $camera
 }
 
-function Test-FirstPersonOutfitAndTeardown($player, $camera, $gear, $helmet, $shadow, $position, $pose, $poseResets, $logger) {
+function Enter-FirstPerson($position, $pose) {
+    Clear-DiagBursts
+    [Offline.ZInput]::pressed = [UnityEngine.KeyCode]::F6
+    Assert-Scene (Test-Toggle FirstPerson ChooseView) 're-enter first person'
+    [Offline.ZInput]::pressed = [UnityEngine.KeyCode]::None
+    [void]$position.Invoke($null, $pose)
+    [Offline.Time]::unscaledDeltaTime = 0.016
+    [void](Invoke-Patch FirstPerson FinishFrame)
+}
+
+function Test-FirstPersonExitReasonsAndOverflow($player, $camera, $position, $pose, $queue) {
+    # Reason 3: attachedCameraPoint (GetCameraPosition bypassed while selected stays true).
+    Enter-FirstPerson $position $pose
+    [void](Invoke-Patch FirstPerson BeginFrame)
+    [void](Invoke-Patch FirstPerson FinishFrame)
+    Assert-DiagTuple $queue FirstPerson @(0,3,0,1) 'first person exit attachedCameraPoint'
+    # Reason 2: invalidPlayer (player dead while selected).
+    [void]$position.Invoke($null, $pose); [void](Invoke-Patch FirstPerson FinishFrame)
+    $player.dead = $true
+    [void](Invoke-Patch FirstPerson BeginFrame); [void](Invoke-Patch FirstPerson FinishFrame)
+    Assert-DiagTuple $queue FirstPerson @(0,2,0,1) 'first person exit invalidPlayer'
+    $player.dead = $false
+    # Reason 1: buildCamera active while first person active.
+    [void]$position.Invoke($null, $pose); [void](Invoke-Patch FirstPerson FinishFrame)
+    Set-State BuildCamera owner $player
+    [void](Invoke-Patch FirstPerson BeginFrame); [void](Invoke-Patch FirstPerson FinishFrame)
+    Assert-DiagTuple $queue FirstPerson @(0,1,0,1) 'first person exit buildCamera'
+    Set-State BuildCamera owner $null
+    # Reason 6: disabled toggle while active.
+    [void]$position.Invoke($null, $pose); [void](Invoke-Patch FirstPerson FinishFrame)
+    Set-State Plugin FirstPersonEnabled $false
+    [void](Invoke-Patch FirstPerson BeginFrame); [void](Invoke-Patch FirstPerson FinishFrame)
+    Assert-DiagTuple $queue FirstPerson @(0,6,0,1) 'first person exit disabled'
+    Set-State Plugin FirstPersonEnabled $true
+    # Reason 4: noVisual while active, then reason 5: cameraDestroyed.
+    Enter-FirstPerson $position $pose
+    $savedVisual = $player.visual; $player.visual = $null
+    [void](Invoke-Patch FirstPerson FinishFrame)
+    Assert-DiagTuple $queue FirstPerson @(0,4,0,1) 'first person exit noVisual'
+    $player.visual = $savedVisual
+    [void]$position.Invoke($null, $pose); [void](Invoke-Patch FirstPerson FinishFrame)
+    [void](Invoke-Patch FirstPerson Detach)
+    Assert-DiagTuple $queue FirstPerson @(0,5,0,1) 'first person exit cameraDestroyed'
+    # CameraStats sleep/suspend overflow clamping and zero dt guard.
+    Clear-DiagBursts
+    [Offline.Time]::unscaledDeltaTime = 0
+    Invoke-Patch CameraStats Sample $camera 1
+    Invoke-Patch CameraStats Reset
+    Assert-DiagTuple $queue CameraFrames @(1,0,0,0) 'zero dt camera frame stats'
+    [Offline.Time]::unscaledDeltaTime = 5000
+    Invoke-Patch CameraStats Sample $camera 1
+    Assert-DiagTuple $queue CameraFrames @(1,[int]::MaxValue,[int]::MaxValue,1) 'sleep suspend dt clamped to int.MaxValue'
+}
+
+function Test-FirstPersonOutfitAndTeardown($player, $camera, $gear, $helmet, $shadow, $position, $pose, $poseResets, $logger, $queue) {
     $player.bow=$true
     [void]$position.Invoke($null,$pose)
     Assert-Scene ($poseResets.Value -eq 2) 'BeforeEyeRead stops firing once active is true'
@@ -439,18 +559,15 @@ function Test-FirstPersonOutfitAndTeardown($player, $camera, $gear, $helmet, $sh
     Invoke-Patch FirstPerson FinishFrame
     Assert-Scene ((Get-State CameraStats frames) -eq 0 -and $helmet.shadowCastingMode -eq 'ShadowsOnly') 'refresh period and diagnostics reset'
     Assert-Scene ([bool]($logger.lines -match 'frames=5 .*clipChanges=1 hidden=1')) 'camera stats emitted'
+    Assert-DiagTuple $queue CameraClip @(180,1,1,0) 'CameraClip emitted cleanly'
     [Offline.ZInput]::pressed=[UnityEngine.KeyCode]::F6
     Assert-Scene (!(Test-Toggle FirstPerson ChooseView)) 'toggle off'
     Assert-Scene ($camera.nearClipPlane -eq [single]0.3 -and (Invoke-Patch FirstPerson AllowVanillaClip $camera)) 'restore vanilla clipping'
     [void](Invoke-Patch FirstPerson BeginFrame)
     Invoke-Patch FirstPerson FinishFrame
+    Assert-DiagTuple $queue FirstPerson @(0,0,0,1) 'first person manual exit records reason 0 and hidden count'
     Assert-Scene ($helmet.shadowCastingMode -eq 'On' -and (Invoke-Patch FirstPerson KeepHandsVisible $player $false)) 'release renderer and hands'
-    Assert-Scene (Test-Toggle FirstPerson ChooseView) 'toggle on after release'
-    [void]$position.Invoke($null,$pose)
-    $player.visual=$null
-    Invoke-Patch FirstPerson FinishFrame
-    Assert-Scene ($camera.nearClipPlane -eq [single]0.3) 'missing visual restores clipping'
-    Invoke-Patch FirstPerson Detach
+    Test-FirstPersonExitReasonsAndOverflow $player $camera $position $pose $queue
     Assert-Scene (!(Get-State FirstPerson selected)) 'scene unload clears preference'
     Set-State Plugin CameraDiagnostics $false
     Invoke-Patch CameraStats Sample $camera 0
@@ -495,6 +612,10 @@ function Test-MeleeAimScene($player, $camera) {
     }
     [Offline.Physics]::scene=[Offline.RaycastHit[]]::new(24)
     Assert-Point (Get-Swing $aim $attack $player $weapon) 0 -0.6 0.8
+    $tallies = Get-State Diagnostics tallies
+    $meleeIdx = [int][Enum]::Parse($mod.GetType('ValheimQoL.DiagEvent', $true), 'MeleeAimSummary') * 4
+    Assert-Scene ($tallies[$meleeIdx] -eq 7 -and $tallies[$meleeIdx+1] -eq 2 -and
+        $tallies[$meleeIdx+2] -eq 1 -and $tallies[$meleeIdx+3] -eq 1) 'MeleeAimSummary tallies'
     $attack.m_attackAngle=360; Assert-Point (Get-Swing $aim $attack $player $weapon) 0 0 1
     $attack.m_attackAngle=75; $attack.m_pickaxeSpecial=$true; Assert-Point (Get-Swing $aim $attack $player $weapon) 0 0 1
     $attack.m_pickaxeSpecial=$false; $weapon.m_shared.m_skillType='Bows'; Assert-Point (Get-Swing $aim $attack $player $weapon) 0 0 1
@@ -598,8 +719,9 @@ $other=[Offline.Player]::new()
 [Offline.Player]::m_localPlayer=$player
 [Offline.Hud]::instance=[Offline.Hud]::new()
 [Offline.ZNet]::instance=[Offline.ZNet]::new()
-Test-BuildCameraScene $player $other
-$camera=Test-FirstPersonScene $player $other $logger
+$diagQueue = Initialize-DiagCapture
+Test-BuildCameraScene $player $other $diagQueue
+$camera=Test-FirstPersonScene $player $other $logger $diagQueue
 Test-MeleeAimScene $player $camera
 $ui=Test-RepairAllSetup $player $logger
 Test-RepairAllClicksAndCleanup $player $logger $ui

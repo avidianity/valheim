@@ -21,8 +21,9 @@ namespace ValheimQoL
             new ConditionalWeakTable<CharacterAnimEvent, AimState>();
         private static readonly List<AimState> Active = new List<AimState>();
         private static readonly Action PreSimCallback = BeforeClothSimulation;
+        private static string clothManagerType = "MagicaCloth2.MagicaManager";
         private static FieldInfo clothPreSimField;
-        private static bool clothFieldResolved;
+        private static bool clothFieldResolved, clothHookAttachedOnce;
         private static float nextClothHookCheck;
         private static WeakReference lastSteepAttack, localState;
 
@@ -40,6 +41,7 @@ namespace ValheimQoL
         internal static void Detach()
         {
             UnbindClothHook();
+            clothHookAttachedOnce = false;
             nextClothHookCheck = 0f;
             for (int i = Active.Count - 1; i >= 0; i--)
             {
@@ -107,7 +109,24 @@ namespace ValheimQoL
             {
                 lastSteepAttack = new WeakReference(__instance);
                 Diagnostics.Count(DiagEvent.BowAimSteep);
+                RecordSteepShot(vertical, maxPitch, __instance.m_launchAngle);
             }
+        }
+
+        private static bool IsClothActive()
+        {
+            return clothPreSimField != null && HasCallback(clothPreSimField.GetValue(null) as Action);
+        }
+
+        private static void RecordSteepShot(float vertical, float maxPitch, float launchAngle)
+        {
+            double rawDeg = Math.Asin(Mathf.Clamp(vertical, -1f, 1f)) * (180.0 / Math.PI);
+            double limit = Mathf.Clamp(maxPitch, 0f, MaxAimPitch);
+            double clampedDeg = Math.Max(-limit, Math.Min(limit, rawDeg));
+            int flags = (Math.Abs(rawDeg) > limit ? 1 : 0) |
+                (FirstPerson.Active ? 2 : 0) | (IsClothActive() ? 4 : 0);
+            Diagnostics.Event(DiagEvent.BowShot, (int)Math.Round(rawDeg * 10d),
+                (int)Math.Round(clampedDeg * 10d), (int)Math.Round(launchAngle * 10f), flags);
         }
 
         // Fade out vanilla LookAt IK while spine pitch is active so the two do not stack.
@@ -163,8 +182,8 @@ namespace ValheimQoL
 
             state = TrackState(__instance, player, ___m_animator, ___m_headLookDir);
             if (state.Failed || state.PreSimFrame == Time.frameCount) return;
-            EnsureClothHook();
-            RunPose(state, player, ___m_animator, ___m_headLookDir, deltaTime);
+            EnsureClothHook(player == Player.m_localPlayer);
+            RunPose(state, player, ___m_animator, ___m_headLookDir, deltaTime, false);
         }
 
         // Apply bow pitch immediately before MagicaCloth2 reads skeleton and collider
@@ -194,7 +213,7 @@ namespace ValheimQoL
                 ResetPose(state);
                 return;
             }
-            RunPose(state, state.Player, state.Animator, state.HeadLookDir, deltaTime);
+            RunPose(state, state.Player, state.Animator, state.HeadLookDir, deltaTime, true);
         }
 
         private static AimState TrackState(CharacterAnimEvent animEvent, Player player, Animator animator,
@@ -213,40 +232,52 @@ namespace ValheimQoL
             return state;
         }
 
+        private static int BoneMask(AimState state)
+        {
+            return (state.Spine ? 1 : 0) | (state.Chest ? 2 : 0) | (state.UpperChest ? 4 : 0);
+        }
+
         private static void RunPose(AimState state, Player player, Animator animator, Vector3 headLookDir,
-            float deltaTime)
+            float deltaTime, bool preSim)
         {
             try { UpdatePose(state, player, animator, headLookDir, deltaTime); }
             catch (Exception error)
             {
                 state.Failed = true;
+                int pitch10 = (int)Math.Round(state.Pitch * 10f);
                 ResetPose(state);
-                Diagnostics.Event(DiagEvent.BowAimFailure);
+                Diagnostics.Event(DiagEvent.BowAimFailure, preSim ? 1 : 2,
+                    player == Player.m_localPlayer ? 1 : 0, BoneMask(state), pitch10);
                 Plugin.Log.LogError(error);
             }
         }
 
-        private static FieldInfo ResolveClothField()
+        private static FieldInfo ResolveClothField(bool isLocal)
         {
             if (clothFieldResolved) return clothPreSimField;
             clothFieldResolved = true;
-            var manager = AccessTools.TypeByName("MagicaCloth2.MagicaManager");
+            var manager = AccessTools.TypeByName(clothManagerType);
             var field = manager != null ? AccessTools.Field(manager, "OnPreSimulation") : null;
             if (field != null && field.IsStatic && field.FieldType == typeof(Action))
                 clothPreSimField = field;
+            else
+                Diagnostics.Event(DiagEvent.BowClothHook, 3, Active.Count, isLocal ? 1 : 0, 0);
             return clothPreSimField;
         }
 
-        private static void EnsureClothHook()
+        private static void EnsureClothHook(bool isLocal)
         {
             float now = Time.unscaledTime;
             if (now < nextClothHookCheck) return;
             nextClothHookCheck = now + 1f;
-            var field = ResolveClothField();
+            var field = ResolveClothField(isLocal);
             if (field == null) return;
             var current = field.GetValue(null) as Action;
             if (HasCallback(current)) return;
             field.SetValue(null, Delegate.Combine(current, PreSimCallback));
+            Diagnostics.Event(DiagEvent.BowClothHook, clothHookAttachedOnce ? 2 : 1,
+                Active.Count, isLocal ? 1 : 0, 0);
+            clothHookAttachedOnce = true;
         }
 
         private static void UnbindClothHook()
@@ -336,7 +367,7 @@ namespace ValheimQoL
             bool drawing = !blocked && animator.GetBool(BowAimHash);
             if (!drawing && state.Hold <= 0f && state.Blend <= 0f) return;
 
-            ResolveBones(state, animator);
+            ResolveBones(state, animator, player == Player.m_localPlayer);
             if (!HasAnyBone(state))
             {
                 state.Hold = 0f;
@@ -352,6 +383,7 @@ namespace ValheimQoL
         {
             if (state.Applied && (!state.AnimUpdated || MatchesApplied(state)))
             {
+                if (state.AnimUpdated) Diagnostics.Count(DiagEvent.BowAimAnomaly);
                 RestoreBase(state);
                 Diagnostics.Count(DiagEvent.BowAimRestored);
             }
@@ -403,13 +435,15 @@ namespace ValheimQoL
             return current + (target > current ? maxDelta : -maxDelta);
         }
 
-        private static void ResolveBones(AimState state, Animator animator)
+        private static void ResolveBones(AimState state, Animator animator, bool isLocal)
         {
             if (state.Resolved) return;
             state.Resolved = true;
             state.Spine = animator.GetBoneTransform(HumanBodyBones.Spine);
             state.Chest = animator.GetBoneTransform(HumanBodyBones.Chest);
             state.UpperChest = animator.GetBoneTransform(HumanBodyBones.UpperChest);
+            if (!HasAnyBone(state))
+                Diagnostics.Event(DiagEvent.BowClothHook, 4, Active.Count, isLocal ? 1 : 0, 0);
         }
 
         private static void ApplyPitch(AimState state, Vector3 axis, float angle)

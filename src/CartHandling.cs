@@ -18,9 +18,10 @@ namespace ValheimQoL
                 ___m_nview.GetZDO().GetPrefab() != cart || __instance.GetComponent<CartAxle>()) return;
 
             var wheels = __instance.m_wheels;
-            if (!Supported(___m_body, wheels))
+            int reason = UnsupportedReason(___m_body, wheels);
+            if (reason != 0)
             {
-                Diagnostics.Count(DiagEvent.CartUnsupported);
+                Diagnostics.Event(DiagEvent.CartUnsupported, reason, wheels != null ? wheels.Length : 0, 0, 0);
                 return;
             }
 
@@ -32,17 +33,20 @@ namespace ValheimQoL
             Diagnostics.Count(DiagEvent.CartStabilized);
         }
 
-        private static bool Supported(Rigidbody chassis, Rigidbody[] wheels)
+        private static int UnsupportedReason(Rigidbody chassis, Rigidbody[] wheels)
         {
-            return chassis && !chassis.isKinematic && wheels != null && wheels.Length == 2 &&
-                wheels[0] != wheels[1] && Attached(wheels[0], chassis) && Attached(wheels[1], chassis);
+            if (!chassis || chassis.isKinematic) return 1;
+            if (wheels == null || wheels.Length != 2) return 2;
+            if (wheels[0] == wheels[1]) return 3;
+            int left = WheelFailure(wheels[0], chassis);
+            return left != 0 ? left : WheelFailure(wheels[1], chassis);
         }
 
-        private static bool Attached(Rigidbody wheel, Rigidbody chassis)
+        private static int WheelFailure(Rigidbody wheel, Rigidbody chassis)
         {
-            if (!wheel || wheel == chassis || wheel.isKinematic) return false;
+            if (!wheel || wheel == chassis || wheel.isKinematic) return 4;
             var joint = wheel.GetComponent<ConfigurableJoint>();
-            return joint && joint.connectedBody == chassis;
+            return joint && joint.connectedBody == chassis ? 0 : 5;
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Vagon), "AttachTo")]
@@ -57,6 +61,16 @@ namespace ValheimQoL
             spring.damper = __instance.m_springDamping * 1.5f;
             ___m_attachJoin.linearLimitSpring = spring;
             Diagnostics.Count(DiagEvent.CartHitch);
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Vagon), "Detach")]
+        private static void RecordDetach(Vagon __instance, ConfigurableJoint ___m_attachJoin,
+            GameObject ___m_attachedObject, ZNetView ___m_nview)
+        {
+            if ((!___m_attachJoin && !___m_attachedObject) ||
+                !___m_nview || !___m_nview.IsValid() || !___m_nview.IsOwner()) return;
+            var axle = __instance.GetComponent<CartAxle>();
+            if (axle) axle.RecordDetach((bool)___m_attachJoin);
         }
 
         private struct LiftState
@@ -77,10 +91,10 @@ namespace ValheimQoL
         private static void AfterLift(Floating __instance, LiftState __state)
         {
             // Vanilla only lifts when buried by over a metre, to one metre above ground.
-            if (!__state.Entered || !FeatureHandshake.CartHandlingAllowed ||
-                !(__instance.transform.position.y - __state.Y >= 1.9f)) return;
+            float lift = __instance.transform.position.y - __state.Y;
+            if (!__state.Entered || !FeatureHandshake.CartHandlingAllowed || !(lift >= 1.9f)) return;
             var axle = __instance.GetComponent<CartAxle>();
-            if (axle) axle.Recover(__instance.transform.position);
+            if (axle) axle.Recover(__instance.transform.position, lift);
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(Vagon), "SetMass")]
@@ -270,7 +284,8 @@ namespace ValheimQoL
             if ((prev > 1 || next > 1) && now - lastAssistLog >= AssistLogCooldown)
             {
                 lastAssistLog = now;
-                Diagnostics.Event(DiagEvent.CartCoopAssist, prev, next, (int)baseMass);
+                Diagnostics.Event(DiagEvent.CartCoopAssist, prev, next, (int)baseMass,
+                    (int)Math.Round(baseMass / next));
             }
             if (baseMass <= 0f) return;
             float perBody = baseMass / (3f * haulers);
@@ -334,7 +349,7 @@ namespace ValheimQoL
             return left.Align(chassis, force) | right.Align(chassis, force);
         }
 
-        internal void Recover(Vector3 target)
+        internal void Recover(Vector3 target, float lift)
         {
             if (!view || !view.IsValid() || !view.IsOwner() || !DynamicBodies()) return;
             ReleaseRemote();
@@ -342,7 +357,16 @@ namespace ValheimQoL
             chassis.linearVelocity = chassis.angularVelocity = Vector3.zero;
             left.Body.angularVelocity = right.Body.angularVelocity = Vector3.zero;
             Align(true);
-            Diagnostics.Count(DiagEvent.CartRecovered);
+            int liftCm = (int)Math.Round(Mathf.Clamp(lift * 100f, 0f, 100000f));
+            Diagnostics.Event(DiagEvent.CartRecovered, liftCm, (int)baseMass, haulers, 0);
+        }
+
+        internal void RecordDetach(bool hasJoint)
+        {
+            float speed = chassis ? chassis.linearVelocity.magnitude : 0f;
+            int speedCm = !float.IsNaN(speed) && !float.IsInfinity(speed)
+                ? (int)Math.Round(Mathf.Clamp(speed * 100f, 0f, 100000f)) : 0;
+            Diagnostics.Event(DiagEvent.CartDetach, hasJoint ? 1 : 2, (int)baseMass, haulers, speedCm);
         }
 
         private void RestoreMass()

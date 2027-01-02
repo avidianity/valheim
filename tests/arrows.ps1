@@ -192,8 +192,15 @@ namespace ValheimQoL {
     }
     static class Diagnostics {
         public static readonly List<DiagEvent> events=new List<DiagEvent>();
+        public static readonly Dictionary<DiagEvent,int[]> samples=new Dictionary<DiagEvent,int[]>();
+        public static readonly Dictionary<DiagEvent,int[]> tallies=new Dictionary<DiagEvent,int[]>();
         public static void Count(DiagEvent code){events.Add(code);}
-        public static void Event(DiagEvent code,params int[] args){events.Add(code);}
+        public static void Event(DiagEvent code,params int[] args){events.Add(code);samples[code]=args;}
+        public static void Tally(DiagEvent code,int bucket,int amount=1){
+            int[] buckets;
+            if(!tallies.TryGetValue(code,out buckets)){buckets=new int[4];tallies[code]=buckets;}
+            buckets[bucket]+=amount;
+        }
     }
 }
 '@ + "`n#line 1 `"$PSScriptRoot\..\src\DiagRecord.cs`"`n" +
@@ -268,6 +275,8 @@ namespace ValheimQoL {
             ItemDrop.throwOnDrop=false;
             ItemDrop.returnNullDrop=false;
             Diagnostics.events.Clear();
+            Diagnostics.samples.Clear();
+            Diagnostics.tallies.Clear();
             Plugin.Log.errors.Clear();
             UnityEngine.Random.nextValue=0.1f;
         }
@@ -355,6 +364,7 @@ namespace ValheimQoL {
                 dropped.m_cheated && dropped.m_quality==2 && dropped.m_dropPrefab.name=="BoltBone","sanitized bolt");
             Check(ZNetScene.instance.destroyed.Count==1 && ZNetScene.instance.destroyed[0]==primary.gameObject,"stuck projectile destroyed");
             Check(Diagnostics.events.Count==1 && Diagnostics.events[0]==DiagEvent.ArrowRecovered,"recovered metric");
+            Check(Diagnostics.tallies[DiagEvent.ArrowSurfaceSummary][0]==1,"ground recovery tallied in bucket 0");
 
             // 4. Pass-through hit (m_didHit == false) preserves tracking until real hit
             ResetEnv();
@@ -368,7 +378,8 @@ namespace ValheimQoL {
             view.valid=false; // creature hit already destroyed projectile before Postfix
             CallAfter(passProj,Vector3.zero,Vector3.up,view,new Vector3(0,-10,0),true,hsReal);
             view.valid=true;
-            Check(ItemDrop.drops.Count==1 && ZNetScene.instance.destroyed.Count==0,"creature hit recovered without double destroy");
+            Check(ItemDrop.drops.Count==1 && ZNetScene.instance.destroyed.Count==0 &&
+                Diagnostics.tallies[DiagEvent.ArrowSurfaceSummary][1]==1,"creature hit recovered and tallied in bucket 1");
 
             // 5. BeforeHit guard branches: batchMode, handshake, didHit, null/invalid/non-owner view, null local, wrong owner
             ResetEnv();
@@ -401,7 +412,8 @@ namespace ValheimQoL {
             targetCol.gameObject.AddComponent(new ArcheryTarget());
             var hsTarget=CallBefore(targetProj,targetCol,Vector3.zero,false,view,local,false);
             CallAfter(targetProj,Vector3.zero,Vector3.up,view,new Vector3(0,-10,0),true,hsTarget);
-            Check(ItemDrop.drops.Count==0 && Diagnostics.events.Count==1 && Diagnostics.events[0]==DiagEvent.ArrowBroken,"archery target 0%");
+            Check(ItemDrop.drops.Count==0 && Diagnostics.events.Count==1 && Diagnostics.events[0]==DiagEvent.ArrowBroken &&
+                Diagnostics.tallies[DiagEvent.ArrowSurfaceSummary][3]==1,"archery target 0% tallied in bucket 3");
 
             ResetEnv();
             var passTargetProj=FireArrow(local,woodArrow);
@@ -434,7 +446,8 @@ namespace ValheimQoL {
             var shallowProj=FireArrow(local,woodArrow);
             var hsShallow=CallBefore(shallowProj,groundCol,new Vector3(0,3.4f,0),false,view,local,false);
             CallAfter(shallowProj,new Vector3(0,3.4f,0),new Vector3(0,-1,0),view,new Vector3(0,-5,0),true,hsShallow);
-            Check(ItemDrop.drops.Count==1 && Math.Abs(ItemDrop.drops[0].pos.y-3.7f)<1e-4f,"shallow water 50% hit with seabed clamp");
+            Check(ItemDrop.drops.Count==1 && Math.Abs(ItemDrop.drops[0].pos.y-3.7f)<1e-4f &&
+                Diagnostics.tallies[DiagEvent.ArrowSurfaceSummary][2]==1,"shallow water 50% hit tallied in bucket 2");
 
             ResetEnv();
             Floating.waterLevel=5f;
@@ -563,34 +576,42 @@ namespace ValheimQoL {
             var ndProj=FireArrow(local,noDropAmmo);
             var hsNd=CallBefore(ndProj,groundCol,Vector3.zero,false,view,local,false);
             CallAfter(ndProj,Vector3.zero,Vector3.up,view,new Vector3(0,-5,0),true,hsNd);
+            var f3=Diagnostics.samples[DiagEvent.ArrowRecoveryFailure];
             Check(ItemDrop.drops.Count==0 && Diagnostics.events.Count==1 &&
-                Diagnostics.events[0]==DiagEvent.ArrowRecoveryFailure,"CanDrop logs failure");
+                Diagnostics.events[0]==DiagEvent.ArrowRecoveryFailure &&
+                f3[0]==3 && f3[1]==1 && f3[2]==0 && f3[3]==0,"CanDrop logs packed failure stage 3");
 
             ResetEnv();
             ItemDrop.returnNullDrop=true;
-            var nullDropProj=FireArrow(local,woodArrow);
+            var nullDropProj=FireArrow(local,bolt,ProjectileType.Bolt);
             var hsNullDrop=CallBefore(nullDropProj,groundCol,Vector3.zero,false,view,local,false);
             CallAfter(nullDropProj,Vector3.zero,Vector3.up,view,new Vector3(0,-5,0),true,hsNullDrop);
             ItemDrop.returnNullDrop=false;
+            var f4=Diagnostics.samples[DiagEvent.ArrowRecoveryFailure];
             Check(ItemDrop.drops.Count==0 && ZNetScene.instance.destroyed.Count==0 &&
-                Diagnostics.events.Count==1 && Diagnostics.events[0]==DiagEvent.ArrowRecoveryFailure,"null DropItem logs failure without destroying projectile");
+                Diagnostics.events.Count==1 && Diagnostics.events[0]==DiagEvent.ArrowRecoveryFailure &&
+                f4[0]==4 && f4[1]==1 && f4[2]==1 && f4[3]==0,"null DropItem logs packed bolt failure stage 4");
 
             ResetEnv();
             ItemDrop.throwOnDrop=true;
             var errProj=FireArrow(local,woodArrow);
             var hsErr=CallBefore(errProj,groundCol,Vector3.zero,false,view,local,false);
             CallAfter(errProj,Vector3.zero,Vector3.up,view,new Vector3(0,-5,0),true,hsErr);
+            var f2=Diagnostics.samples[DiagEvent.ArrowRecoveryFailure];
             Check(Diagnostics.events.Count==1 && Diagnostics.events[0]==DiagEvent.ArrowRecoveryFailure &&
-                Plugin.Log.errors.Count==1,"exception isolation");
+                f2[0]==2 && f2[1]==1 && f2[2]==0 && f2[3]==0 &&
+                Plugin.Log.errors.Count==1,"AfterHit exception packed stage 2");
 
             ResetEnv();
             Floating.throwOnQuery=true;
-            var beforeErrProj=FireArrow(local,woodArrow);
+            var beforeErrProj=FireArrow(local,bolt,ProjectileType.Bolt);
             var hsBeforeErr=CallBefore(beforeErrProj,groundCol,Vector3.zero,false,view,local,false);
             Floating.throwOnQuery=false;
+            var f1=Diagnostics.samples[DiagEvent.ArrowRecoveryFailure];
             Check(!IsTracked(hsBeforeErr) && Diagnostics.events.Count==1 &&
-                Diagnostics.events[0]==DiagEvent.ArrowRecoveryFailure && Plugin.Log.errors.Count==1,
-                "BeforeHit exception isolation");
+                Diagnostics.events[0]==DiagEvent.ArrowRecoveryFailure &&
+                f1[0]==1 && f1[1]==0 && f1[2]==1 && f1[3]==0 && Plugin.Log.errors.Count==1,
+                "BeforeHit bolt exception packed stage 1");
 
             Console.WriteLine("Verified recoverable arrows with "+assertions+" assertions.");
         }

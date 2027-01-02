@@ -44,7 +44,8 @@ namespace ValheimQoL
         {
             internal double LastStep, Retry;
             internal float Inverted, ObstructedAt;
-            internal bool Blocked, Failed;
+            internal int Kind, BlockReason;
+            internal bool Blocked, Yielded, Failed;
             internal WaterVolume Water;
         }
 
@@ -64,7 +65,8 @@ namespace ValheimQoL
         private static void Register(Ship __instance, ZNetView ___m_nview)
         {
             if (!FeatureHandshake.BoatHandlingAllowed || !___m_nview || !___m_nview.IsValid()) return;
-            if (BoatKind(Utils.GetPrefabName(__instance.gameObject)) > 0) states.Add(__instance, new Rescue());
+            int kind = BoatKind(Utils.GetPrefabName(__instance.gameObject));
+            if (kind > 0) states.Add(__instance, new Rescue { Kind = kind });
         }
 
         private static bool IsFinite(float value)
@@ -104,6 +106,12 @@ namespace ValheimQoL
             if (!___m_nview || !___m_nview.IsValid() || !___m_nview.IsOwner()) return;
             int kind = BoatKind(Utils.GetPrefabName(__instance.gameObject));
             int flags = DestroyedFlags(__instance, ___m_speed, ___m_ashlandsReady, ___m_ashdamageEffects, ___m_body);
+            Rescue state;
+            if (states.TryGetValue(__instance, out state))
+            {
+                if (state.Blocked) flags |= 16;
+                if (state.Failed) flags |= 32;
+            }
             int depthCm = ___m_body ? MeasureDepthCm(___m_body) : 0;
             int speedCm = ___m_body ? MeasureSpeedCm(___m_body) : 0;
             Diagnostics.Event(DiagEvent.BoatDestroyed, kind, flags, depthCm, speedCm);
@@ -118,14 +126,28 @@ namespace ValheimQoL
         private static bool HandleUpsideDown(Ship ship, float dt, ZNetView view, Rigidbody body, Rescue state,
             ref Ship.Speed speed, ref float rudder, ref float upsideTimer)
         {
-            if (RescueReady(state, dt) && Recover(ship, body, view, state))
+            if (RescueReady(ship, body, state, dt))
             {
-                speed = Ship.Speed.Stop;
-                rudder = 0f;
-                Reset(state);
-                Diagnostics.Count(DiagEvent.BoatRecovered);
+                int depthCm = MeasureDepthCm(body);
+                if (Recover(ship, body, view, state))
+                {
+                    int invertedMs = (int)Math.Round(state.Inverted * 1000f);
+                    speed = Ship.Speed.Stop;
+                    rudder = 0f;
+                    Reset(state);
+                    Diagnostics.Event(DiagEvent.BoatRecovered, state.Kind, invertedMs, depthCm, 0);
+                }
             }
-            if (YieldObstructed(ship, state)) return true;
+            if (YieldObstructed(ship, state))
+            {
+                if (!state.Yielded)
+                {
+                    state.Yielded = true;
+                    Diagnostics.Event(DiagEvent.BoatObstructed, state.Kind, 6,
+                        MeasureDepthCm(body), (int)Math.Round(state.Inverted));
+                }
+                return true;
+            }
             upsideTimer = 0f;
             return false;
         }
@@ -150,7 +172,8 @@ namespace ValheimQoL
             catch (Exception error)
             {
                 state.Failed = true;
-                Diagnostics.Event(DiagEvent.BoatPhysicsFailure);
+                Diagnostics.Event(DiagEvent.BoatPhysicsFailure, state.Kind, state.Inverted > 0f ? 1 : 0,
+                    MeasureDepthCm(___m_body), MeasureSpeedCm(___m_body));
                 Plugin.Log.LogError(error);
                 return true;
             }
@@ -167,16 +190,20 @@ namespace ValheimQoL
             state.ObstructedAt = 0f;
             state.Retry = 0d;
             state.Blocked = false;
+            state.BlockReason = 0;
+            state.Yielded = false;
         }
 
-        private static bool RescueReady(Rescue state, float dt)
+        private static bool RescueReady(Ship ship, Rigidbody body, Rescue state, float dt)
         {
             // A gap in owner updates must not count as time spent capsized.
             // A float clock jumps by 31.25 ms after ~3 days of server uptime.
             double now = Time.fixedTimeAsDouble;
             if (now - state.LastStep > 1.5f * dt) Reset(state);
             state.LastStep = now;
-            if (state.Inverted == 0f) Diagnostics.Count(DiagEvent.BoatCapsized);
+            if (state.Inverted == 0f)
+                Diagnostics.Event(DiagEvent.BoatCapsized, state.Kind, ship.HasPlayerOnboard() ? 1 : 0,
+                    MeasureDepthCm(body), MeasureSpeedCm(body));
             state.Inverted += dt;
             if (state.Inverted < Delay || now < state.Retry) return false;
             state.Retry = now + 1f;
@@ -205,16 +232,18 @@ namespace ValheimQoL
 
         private static bool TryRecover(Ship ship, Rigidbody body, ZNetView view, Rescue state)
         {
-            if (ship.HasPlayerOnboard()) return Blocked(state);
+            if (ship.HasPlayerOnboard()) return Blocked(body, state, 1);
             WaterVolume volume = null;
             float water = Floating.GetWaterLevel(body.position, ref volume);
             float depth = water - body.position.y;
-            if (!(depth >= -3f && depth <= 3f)) return Blocked(state);
+            if (!(depth >= -3f && depth <= 3f)) return Blocked(body, state, 2);
             var target = body.position + Vector3.up * Mathf.Clamp(depth + 0.25f, 0f, 1.25f);
             var heading = Vector3.ProjectOnPlane(body.rotation * Vector3.forward, Vector3.up);
-            if (!(heading.sqrMagnitude >= 0.0001f)) return Blocked(state);
+            if (!(heading.sqrMagnitude >= 0.0001f)) return Blocked(body, state, 3);
             var upright = Quaternion.LookRotation(heading, Vector3.up);
-            if (!Clear(body, target, upright) || !view.IsOwner()) return Blocked(state);
+            int clearFail;
+            if (!Clear(body, target, upright, out clearFail) || !view.IsOwner())
+                return Blocked(body, state, clearFail != 0 ? clearFail : 4);
 
             body.linearVelocity = body.angularVelocity = Vector3.zero;
             body.position = target;
@@ -228,14 +257,16 @@ namespace ValheimQoL
             return true;
         }
 
-        private static bool Blocked(Rescue state)
+        private static bool Blocked(Rigidbody body, Rescue state, int reason)
         {
-            if (!state.Blocked)
-            {
-                state.ObstructedAt = state.Inverted;
-                Diagnostics.Count(DiagEvent.BoatObstructed);
-            }
+            if (!state.Blocked) state.ObstructedAt = state.Inverted;
             state.Blocked = true;
+            if (state.BlockReason != reason)
+            {
+                state.BlockReason = reason;
+                Diagnostics.Event(DiagEvent.BoatObstructed, state.Kind, reason,
+                    MeasureDepthCm(body), (int)Math.Round(state.Inverted));
+            }
             return false;
         }
 
@@ -251,38 +282,52 @@ namespace ValheimQoL
             return mask;
         }
 
+        private static float CollectHullRadius(Rigidbody body, Vector3 origin)
+        {
+            body.GetComponentsInChildren<Collider>(false, parts);
+            float radius = 0f;
+            foreach (var part in parts)
+            {
+                if (!Solid(part, body)) continue;
+                var shape = new Shape(part, origin);
+                hull.Add(shape);
+                radius = Math.Max(radius, shape.Center.magnitude + shape.Radius);
+            }
+            return radius;
+        }
+
+        private static bool HasClearRoll(Rigidbody body, Vector3 origin, Vector3 target, Quaternion upright)
+        {
+            Vector3 axis;
+            float angle;
+            (upright * Quaternion.Inverse(body.rotation)).ToAngleAxis(out angle, out axis);
+            if (angle > 180f) angle -= 360f;
+            return ClearArc(origin, target, axis, angle) ||
+                ClearArc(origin, target, axis, angle - Math.Sign(angle) * 360f);
+        }
+
         // Test hypothetical poses without rotating any live collider. Only
         // inverted boats pay for the geometry queries, at most once a second.
-        private static bool Clear(Rigidbody body, Vector3 target, Quaternion upright)
+        private static bool Clear(Rigidbody body, Vector3 target, Quaternion upright, out int reason)
         {
+            reason = 4;
             try
             {
                 var origin = body.position;
-                body.GetComponentsInChildren<Collider>(false, parts);
-                float radius = 0f;
-                foreach (var part in parts)
-                {
-                    if (!Solid(part, body)) continue;
-                    var shape = new Shape(part, origin);
-                    hull.Add(shape);
-                    radius = Math.Max(radius, shape.Center.magnitude + shape.Radius);
-                }
+                float radius = CollectHullRadius(body, origin);
                 if (!(radius > 0f)) return false;
                 int count = Physics.OverlapSphereNonAlloc(origin, radius + 1.3f, nearby, HullLayerMask(), QueryTriggerInteraction.Ignore);
                 if (count == nearby.Length)
                 {
+                    reason = 5;
                     Diagnostics.Count(DiagEvent.BoatQueryFull);
                     return false;
                 }
                 for (int i = 0; i < count; ++i)
                     if (nearby[i].attachedRigidbody != body) obstacles.Add(new Shape(nearby[i], Vector3.zero));
-                if (obstacles.Count == 0) return true;
-                Vector3 axis;
-                float angle;
-                (upright * Quaternion.Inverse(body.rotation)).ToAngleAxis(out angle, out axis);
-                if (angle > 180f) angle -= 360f;
-                return ClearArc(origin, target, axis, angle) ||
-                    ClearArc(origin, target, axis, angle - Math.Sign(angle) * 360f);
+                bool ok = obstacles.Count == 0 || HasClearRoll(body, origin, target, upright);
+                if (ok) reason = 0;
+                return ok;
             }
             finally
             {

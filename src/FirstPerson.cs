@@ -84,44 +84,58 @@ namespace ValheimQoL
             clipped = null;
         }
 
+        private static int ExitReason()
+        {
+            if (!Plugin.FirstPersonEnabled) return 6;
+            if (BuildCamera.Active) return 1;
+            Player player = Player.m_localPlayer;
+            if (!Plugin.CanUseCamera(player) || !player.m_eye) return 2;
+            return selected ? 3 : 0;
+        }
+
         [HarmonyPostfix, HarmonyPatch(typeof(GameCamera), "LateUpdate")]
         private static void FinishFrame()
         {
             if (!view || !Player.m_localPlayer || BuildCamera.Active)
             {
-                if (active || clipped) Leave();
+                if (active || clipped) Leave(ExitReason());
                 return;
             }
             var player = Player.m_localPlayer;
             var visual = player.GetVisual();
-            if (!visual) { Leave(); return; }
-            if (!active)
-            {
-                SetVisible(player, true);
-                Diagnostics.Event(DiagEvent.FirstPerson, 1);
-                Plugin.Log.LogInfo("First person entered");
-            }
+            if (!visual) { Leave(4); return; }
+            bool entering = !active;
+            if (entering) SetVisible(player, true);
             active = true;
             long start = Diagnostics.StartTimer();
             RefreshOutfit(player, visual);
             EnforceHidden();
             Diagnostics.Elapsed(DiagEvent.CameraTiming, start);
+            if (entering)
+            {
+                Diagnostics.Event(DiagEvent.FirstPerson, 1, 0, 0, hidden.Count);
+                Plugin.Log.LogInfo("First person entered");
+            }
             CameraStats.Sample(view, hidden.Count);
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(GameCamera), "OnDestroy")]
         private static void Detach()
         {
-            Leave();
+            Leave(5);
             selected = false;
         }
 
-        private static void Leave()
+        private static void Leave(int reason)
         {
+            int hiddenCount = hidden.Count;
             RestoreClip();
             Restore();
-            if (active) Diagnostics.Event(DiagEvent.FirstPerson, 0);
-            if (active) Plugin.Log.LogInfo("First person exited");
+            if (active)
+            {
+                Diagnostics.Event(DiagEvent.FirstPerson, 0, reason, 0, hiddenCount);
+                Plugin.Log.LogInfo("First person exited");
+            }
             CameraStats.Reset();
             active = false;
             view = null;

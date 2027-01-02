@@ -9,18 +9,34 @@ namespace ValheimQoL
         private static Player owner;
         private static Vector3 position;
         private static Vector3 movement;
+        private static float peakDist;
 
         internal static bool Active
         {
             get { return owner && owner == Player.m_localPlayer; }
         }
 
-        [HarmonyPrefix, HarmonyPatch(typeof(GameCamera), "OnDestroy")]
-        private static void Release()
+        private static void Release(int reason)
         {
-            if (!ReferenceEquals(owner, null)) Diagnostics.Event(DiagEvent.BuildCamera, 0, 1);
+            if (!ReferenceEquals(owner, null))
+                Diagnostics.Event(DiagEvent.BuildCamera, 0, 1, reason, (int)System.Math.Round(peakDist * 100f));
             owner = null;
             movement = Vector3.zero;
+            peakDist = 0f;
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(GameCamera), "OnDestroy")]
+        private static void OnCameraDestroy()
+        {
+            Release(5);
+        }
+
+        private static int ExitReason(Player player)
+        {
+            if (!Plugin.BuildToggleAllowed || !Plugin.CanUseCamera(player)) return 3;
+            if (!player.InPlaceMode()) return 1;
+            if (player.IsAttached()) return 2;
+            return 0;
         }
 
         // Decide before the game computes its normal view so other camera
@@ -31,14 +47,14 @@ namespace ValheimQoL
         {
             __state = false;
             Player player = Player.m_localPlayer;
-            if (!Plugin.BuildToggleAllowed || !Plugin.CanUseCamera(player) ||
-                !player.InPlaceMode() || player.IsAttached())
+            int reason = ExitReason(player);
+            if (reason != 0)
             {
-                Release();
+                Release(reason);
                 return;
             }
 
-            if (owner != player) Release();
+            if (owner != player) Release(4);
             if (!ShortcutPressed()) return;
 
             __state = !Active;
@@ -54,8 +70,10 @@ namespace ValheimQoL
 
         private static void SetActive(Player player, bool enable)
         {
-            Diagnostics.Event(DiagEvent.BuildCamera, enable ? 1 : 0);
+            int peakCm = enable ? 0 : (int)System.Math.Round(peakDist * 100f);
+            Diagnostics.Event(DiagEvent.BuildCamera, enable ? 1 : 0, 0, 0, peakCm);
             owner = enable ? player : null;
+            peakDist = 0f;
             if (enable)
             {
                 movement = Vector3.zero;
@@ -109,7 +127,9 @@ namespace ValheimQoL
 
             // PieceRayTest uses the camera for aiming and the avatar for reach.
             Vector3 center = owner.transform.position;
-            position = center + Vector3.ClampMagnitude(position - center, Plugin.BuildRadius);
+            Vector3 offset = Vector3.ClampMagnitude(position - center, Plugin.BuildRadius);
+            position = center + offset;
+            peakDist = Mathf.Max(peakDist, offset.magnitude);
             view.position = position;
             if (___m_camera) UpdateNearClip(__instance, ___m_camera);
         }

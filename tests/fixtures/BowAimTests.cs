@@ -60,14 +60,20 @@ namespace ValheimQoL
             player.lookDir=new Vector3(0,(float)Math.Sin(70*Math.PI/180),(float)Math.Cos(70*Math.PI/180));
             Call(t,"ExpandProjectileAim",aimArgs);
             Call(t,"ExpandProjectileAim",aimArgs); // second call from FireProjectileBurst for same shot
+            var shot=Diagnostics.samples[DiagEvent.BowShot];
             Check(Mathf.Approximately(((Vector3)aimArgs[2]).y,(float)Math.Sin(70*Math.PI/180)) &&
-                Seen(DiagEvent.BowAimSteep)==steepBefore+1,"steep aim expanded and counted once per attack");
+                Seen(DiagEvent.BowAimSteep)==steepBefore+1 &&
+                shot[0]==700 && shot[1]==700 && shot[2]==0 && (shot[3]&1)==0,"steep aim expanded and BowShot emitted once");
             // Non-zero launchAngle reduces max pitch so pitch + |m_launchAngle| never crosses 90 degrees.
             var lob=new Attack{m_useCharacterFacing=true,m_useCharacterFacingYAim=true,m_launchAngle=-20f};
             player.lookDir=new Vector3(0,1f,0);
+            FirstPerson.Active=true;
             var lobArgs=new object[]{lob,Vector3.zero,Vector3.forward,player};
             Call(t,"ExpandProjectileAim",lobArgs);
-            Check(Mathf.Approximately(((Vector3)lobArgs[2]).y,(float)Math.Sin(65*Math.PI/180)),"launchAngle reserves headroom below zenith");
+            FirstPerson.Active=false;
+            shot=Diagnostics.samples[DiagEvent.BowShot];
+            Check(Mathf.Approximately(((Vector3)lobArgs[2]).y,(float)Math.Sin(65*Math.PI/180)) &&
+                shot[0]==900 && shot[1]==650 && shot[2]==-200 && (shot[3]&3)==3,"launchAngle clamps and BowShot captures clamped+FP flags");
             attack.m_useCharacterFacingYAim=false;
             aimArgs[2]=Vector3.forward;
             Call(t,"ExpandProjectileAim",aimArgs);
@@ -110,7 +116,10 @@ namespace ValheimQoL
                 Mathf.Approximately(upper.rotation.bank,80f*0.4f*0.30f),"partial blend 3-bone pitch");
             Call(t,"BlendLookAt",ev,player,anim,1f,0.5f,1f,0f,0.5f);
             Check(anim.lookCalls==1 && Mathf.Approximately(anim.lastLookWeight,0.6f) && Mathf.Approximately(anim.lastBodyWeight,0.5f),"LookAt IK fades out linearly as spine pitch blends in");
+        }
 
+        static void TestBowPoseNonPhysicsAndCull(Type t,CharacterAnimEvent ev,Animator anim,Transform spine,Transform chest,Transform upper)
+        {
             // Consecutive LateUpdates without an Animator step (AnimatePhysics >50 FPS) must NOT stack pitch!
             Call(t,"PitchBowPose",ev,0.1f,player,anim,Vector3.zero); // blend = 1.0 without OnAnimatorMove
             Call(t,"PitchBowPose",ev,0.01f,player,anim,Vector3.zero); // another render frame, still no OnAnimatorMove
@@ -118,10 +127,11 @@ namespace ValheimQoL
                 Mathf.Approximately(upper.rotation.bank,24f),"non-physics render frames do not double-rotate bones");
 
             // CullUpdateTransforms: OnAnimatorMove fires while bones stay at Applied* -> must restore Base* instead of stacking!
+            int anomalies=Seen(DiagEvent.BowAimAnomaly);
             Call(t,"MarkAnimUpdated",ev);
             Call(t,"PitchBowPose",ev,0.01f,player,anim,Vector3.zero);
             Check(Mathf.Approximately(spine.rotation.bank,28f) && Mathf.Approximately(chest.rotation.bank,28f) &&
-                Mathf.Approximately(upper.rotation.bank,24f),"culled animator bones do not stack pitch");
+                Mathf.Approximately(upper.rotation.bank,24f) && Seen(DiagEvent.BowAimAnomaly)==anomalies+1,"culled animator bones do not stack pitch and emit anomaly");
         }
 
         static void TestBowPoseResetAndRelease(Type t,CharacterAnimEvent ev,Animator anim,Transform spine,Transform chest,Transform upper)
@@ -204,12 +214,16 @@ namespace ValheimQoL
             Check(anim.lookCalls==0,"dodge clears hold and restores LookAt IK");
 
             // Custom rig without humanoid spine/chest bones keeps Blend at 0 so LookAt IK is never zeroed.
+            int hookBefore=Seen(DiagEvent.BowClothHook);
             var evEmpty=new GameObject("AnimEmpty").AddComponent<CharacterAnimEvent>();
             var animEmpty=evEmpty.gameObject.AddComponent<Animator>();
             animEmpty.bowAim=true;
             Call(t,"PitchBowPose",evEmpty,0.1f,player,animEmpty,Vector3.zero);
+            Call(t,"PitchBowPose",evEmpty,0.1f,player,animEmpty,Vector3.zero);
             Call(t,"BlendLookAt",evEmpty,player,animEmpty,1f,0.5f,1f,0f,0.5f);
-            Check(animEmpty.lookCalls==0,"boneless custom rig leaves LookAt IK untouched");
+            var hookSample=Diagnostics.samples[DiagEvent.BowClothHook];
+            Check(animEmpty.lookCalls==0 && Seen(DiagEvent.BowClothHook)==hookBefore+1 &&
+                hookSample[0]==4 && hookSample[2]==1 && hookSample[3]==0,"boneless custom rig reports BowClothHook(4) once");
         }
 
         static void TestBowRemoteRigsAndFaults(Type t)
@@ -248,14 +262,16 @@ namespace ValheimQoL
             Call(t,"PitchBowPose",ev4,0.1f,remotePlayer,anim4,new Vector3(0,1f,0));
             Check(Mathf.Approximately(c4.rotation.bank,-80f),"chest-only fallback pitch without stacking");
 
-            // Telemetry & fault isolation: exception disables BowAim only for that character and emits BowAimFailure.
+            // Telemetry & fault isolation: exception disables BowAim only for that character and emits packed BowAimFailure.
             var evFail=new GameObject("AnimFail").AddComponent<CharacterAnimEvent>();
             var animFail=evFail.gameObject.AddComponent<Animator>();
             animFail.bowAim=true;animFail.failBones=true;
             int failures=Seen(DiagEvent.BowAimFailure);
             Call(t,"PitchBowPose",evFail,0.1f,remotePlayer,animFail,new Vector3(0,1f,0));
             Call(t,"PitchBowPose",evFail,0.1f,remotePlayer,animFail,new Vector3(0,1f,0));
-            Check(Seen(DiagEvent.BowAimFailure)==failures+1,"bow aim exception isolated and reported once");
+            var failSample=Diagnostics.samples[DiagEvent.BowAimFailure];
+            Check(Seen(DiagEvent.BowAimFailure)==failures+1 && failSample[0]==2 &&
+                failSample[1]==0 && failSample[2]==0 && failSample[3]==0,"bow aim exception isolated with packed BowAimFailure");
             Check(Diagnostics.events.Contains(DiagEvent.BowAimSteep) &&
                 Diagnostics.events.Contains(DiagEvent.BowAimRestored) &&
                 Diagnostics.events.Contains(DiagEvent.BowAimTiming),"bow aim telemetry emitted");
@@ -278,7 +294,8 @@ namespace ValheimQoL
             player.lookDir=new Vector3(0,-1f,0);
             Call(t,"PitchBowPose",ev,0.1f,player,anim,Vector3.zero);
             Check(MagicaCloth2.MagicaManager.OnPreSimulation!=null &&
-                MagicaCloth2.MagicaManager.OnPreSimulation.GetInvocationList().Length==2,"attaches alongside existing subscriber");
+                MagicaCloth2.MagicaManager.OnPreSimulation.GetInvocationList().Length==2 &&
+                Diagnostics.samples[DiagEvent.BowClothHook][0]==1,"attaches alongside existing subscriber and reports initial attach");
             Time.frameCount=101;Time.unscaledTime=11.5f;
             Call(t,"PitchBowPose",ev,0.1f,player,anim,Vector3.zero);
             Check(MagicaCloth2.MagicaManager.OnPreSimulation.GetInvocationList().Length==2,"no duplicate OnPreSimulation subscription");
@@ -360,7 +377,15 @@ namespace ValheimQoL
             Check(MagicaCloth2.MagicaManager.OnPreSimulation==null,"EnsureClothHook throttled within 1s window");
             Time.frameCount=112;Time.unscaledTime=13f;
             Call(t,"PitchBowPose",ev,0.1f,player,anim,Vector3.zero);
-            Check(MagicaCloth2.MagicaManager.OnPreSimulation!=null,"re-attaches after MagicaManager reset");
+            Check(MagicaCloth2.MagicaManager.OnPreSimulation!=null &&
+                Diagnostics.samples[DiagEvent.BowClothHook][0]==2,"re-attaches after MagicaManager reset and reports A=2");
+            // Steep shot while cloth hook active sets bit 4 on BowShot.
+            var clothShot=new Attack{m_useCharacterFacing=true,m_useCharacterFacingYAim=true};
+            player.lookDir=new Vector3(0,(float)Math.Sin(70*Math.PI/180),(float)Math.Cos(70*Math.PI/180));
+            Call(t,"ExpandProjectileAim",new object[]{clothShot,Vector3.zero,Vector3.forward,player});
+            Check((Diagnostics.samples[DiagEvent.BowShot][3]&4)==4,"BowShot records active cloth hook");
+            // Missing reflection field emits BowClothHook(3).
+            TestMissingClothReflection(t,ev,anim);
             Time.frameCount=113;Time.unscaledTime=15f;
             Call(t,"PitchBowPose",ev,0.1f,player,anim,Vector3.zero);
             Check(MagicaCloth2.MagicaManager.OnPreSimulation.GetInvocationList().Length==1,"sole subscriber fast path avoids duplicate");
@@ -380,6 +405,29 @@ namespace ValheimQoL
             int before=otherCalls;
             MagicaCloth2.MagicaManager.OnPreSimulation();
             Check(otherCalls==before+1,"other subscriber remains callable after Detach");
+        }
+
+        static void TestMissingClothReflection(Type t,CharacterAnimEvent ev,Animator anim)
+        {
+            var typeField=HarmonyLib.AccessTools.Field(t,"clothManagerType");
+            var resolvedField=HarmonyLib.AccessTools.Field(t,"clothFieldResolved");
+            var fieldField=HarmonyLib.AccessTools.Field(t,"clothPreSimField");
+            var nextCheck=HarmonyLib.AccessTools.Field(t,"nextClothHookCheck");
+            var savedField=fieldField.GetValue(null);
+            typeField.SetValue(null,"Missing.MagicaManager");
+            resolvedField.SetValue(null,false);
+            fieldField.SetValue(null,null);
+            nextCheck.SetValue(null,0f);
+            try { Call(t,"EnsureClothHook",true); }
+            finally
+            {
+                typeField.SetValue(null,"MagicaCloth2.MagicaManager");
+                resolvedField.SetValue(null,true);
+                fieldField.SetValue(null,savedField);
+                nextCheck.SetValue(null,0f);
+            }
+            var s=Diagnostics.samples[DiagEvent.BowClothHook];
+            Check(s[0]==3 && s[2]==1 && s[3]==0,"missing cloth reflection field reports BowClothHook(3)");
         }
 
         static void TestBowClothSync(Type t)
@@ -410,6 +458,7 @@ namespace ValheimQoL
             TestBowAimExpansion(t);
             CharacterAnimEvent ev;Animator anim;Transform spine,chest,upper;
             TestBowPoseSetupAndBlend(t,out ev,out anim,out spine,out chest,out upper);
+            TestBowPoseNonPhysicsAndCull(t,ev,anim,spine,chest,upper);
             TestBowPoseResetAndRelease(t,ev,anim,spine,chest,upper);
             TestBowInterruptsAndCustomRigs(t,ev,anim,spine);
             TestBowRemoteRigsAndFaults(t);

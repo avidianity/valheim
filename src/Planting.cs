@@ -202,6 +202,16 @@ namespace ValheimQoL
             return Originals.TryGetValue(recipe, out source) ? source : recipe;
         }
 
+        internal static bool IsModRecipe(GameObject recipe)
+        {
+            return Originals.ContainsKey(recipe);
+        }
+
+        internal static int OriginalPrefabHash(GameObject recipe)
+        {
+            return Resolve(recipe).name.GetStableHashCode();
+        }
+
         private static void MarkPlaced(GameObject spawned, Piece recipe)
         {
             if (!Originals.ContainsKey(recipe.gameObject) || !spawned) return;

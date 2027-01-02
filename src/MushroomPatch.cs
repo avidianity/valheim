@@ -17,6 +17,7 @@ namespace ValheimQoL
         internal const int Minutes = 60;
         internal const int Cost = 3;
         private const string Uproot = "ValheimQoL_Uproot";
+        private enum UprootReason { Ok, NoOwner, NotAllowed, NotCultivator, TagMismatch, MissingItem }
         private static readonly int Cultivator = "Cultivator".GetStableHashCode();
         private static readonly System.Action<Pickable, bool> SetPicked =
             (System.Action<Pickable, bool>)System.Delegate.CreateDelegate(typeof(System.Action<Pickable, bool>),
@@ -46,11 +47,25 @@ namespace ValheimQoL
             return hash == Red || hash == Yellow || hash == Blue;
         }
 
+        // 0 wild, 1 mushroom, 2 berry, 3 other planted pickable.
+        internal static int CropKind(ZDO data)
+        {
+            if (data.GetBool(Planted, false)) return 1;
+            if (data.GetBool(Planting.PlantedBerry, false)) return 2;
+            return data.GetBool(Planting.PlantedPickable, false) ? 3 : 0;
+        }
+
         internal static Pickable MarkPlantedCrop(ZNetView view, System.Func<int, bool> matches, int tag, int minutes)
         {
-            if (!view || !view.IsValid() || !view.IsOwner() || !matches(view.GetZDO().GetPrefab())) return null;
+            if (!view || !view.IsValid()) return null;
+            int prefab = view.GetZDO().GetPrefab();
+            if (!matches(prefab)) return null;
             var crop = view.GetComponent<Pickable>();
-            if (!crop) return null;
+            if (!view.IsOwner() || !crop)
+            {
+                Diagnostics.Event(DiagEvent.CropTagFailed, prefab, view.IsOwner() ? 2 : 1);
+                return null;
+            }
             view.GetZDO().Set(tag, true);
             if (minutes > 0) crop.m_respawnTimeMinutes = minutes;
             return crop;
@@ -167,15 +182,32 @@ namespace ValheimQoL
             if (debt < 20) RemoveDebt.SetValue(player, debt + 1);
         }
 
+        // Call before the object is destroyed, while it still has a ZDO.
+        private void Report(UprootReason reason, bool remote, int refunded = 0)
+        {
+            Diagnostics.Event(DiagEvent.UprootResult, view.GetZDO().GetPrefab(), (int)reason, remote ? 1 : 0, refunded);
+        }
+
+        private void Deny(UprootReason reason, bool remote)
+        {
+            Diagnostics.Count(DiagEvent.UprootDenied);
+            Report(reason, remote);
+        }
+
+        private static bool IsRemote(Player player)
+        {
+            return !ReferenceEquals(player, Player.m_localPlayer);
+        }
+
         private static void TryUproot(MushroomPatch target, Player player)
         {
             if (target.view.IsOwner())
             {
                 if (target.Remove(player)) AddRemoveDebt(player);
             }
-            else if (target.view.HasOwner() && target.Allowed(player))
-                target.view.InvokeRPC(Uproot);
-            else Diagnostics.Count(DiagEvent.UprootDenied);
+            else if (!target.view.HasOwner()) target.Deny(UprootReason.NoOwner, false);
+            else if (!target.Allowed(player)) target.Deny(UprootReason.NotAllowed, false);
+            else target.view.InvokeRPC(Uproot);
         }
 
         private static float RemoveClick(float time, Player player, int mask)
@@ -202,12 +234,18 @@ namespace ValheimQoL
 
         private void Request(long sender)
         {
-            if (!view || !view.IsValid() || !view.IsOwner() || removed || sender == 0) return;
+            if (!view || !view.IsValid() || removed || sender == 0) return;
+            if (!view.IsOwner())
+            {
+                // Ownership moved while the request was in transit.
+                Report(UprootReason.NoOwner, true);
+                return;
+            }
             var player = BuildChests.Requester(sender);
             var avatar = player ? player.GetComponent<ZNetView>() : null;
             if (avatar && avatar.IsValid() && avatar.GetZDO().GetInt(ZDOVars.s_rightItem, 0) == Cultivator)
                 Remove(player);
-            else Diagnostics.Count(DiagEvent.UprootDenied);
+            else Deny(UprootReason.NotCultivator, true);
         }
 
         private bool MatchesTag(int prefab)
@@ -220,8 +258,9 @@ namespace ValheimQoL
         private bool CanRemove(Player player, out ZDO data)
         {
             data = view.GetZDO();
-            if (data.GetBool(cropTag, false) && MatchesTag(data.GetPrefab()) && Allowed(player)) return true;
-            Diagnostics.Count(DiagEvent.UprootDenied);
+            bool tagged = data.GetBool(cropTag, false) && MatchesTag(data.GetPrefab());
+            if (tagged && Allowed(player)) return true;
+            Deny(tagged ? UprootReason.NotAllowed : UprootReason.TagMismatch, IsRemote(player));
             return false;
         }
 
@@ -232,20 +271,24 @@ namespace ValheimQoL
             if (!CanRemove(player, out data)) return false;
             var prefab = GetComponent<Pickable>().m_itemPrefab;
             var item = prefab ? prefab.GetComponent<ItemDrop>() : null;
-            if (!item || !ZNetScene.instance) return false;
+            if (!item || !ZNetScene.instance)
+            {
+                Report(UprootReason.MissingItem, IsRemote(player));
+                return false;
+            }
             // Only the current owner issues a single world drop, even for
             // simultaneous requests. Invalidate the tag before spawning it.
             removed = true;
             data.Set(cropTag, false);
-            DropRefund(item, prefab, data);
+            Report(UprootReason.Ok, IsRemote(player), DropRefund(item, prefab, data));
             ZNetScene.instance.Destroy(gameObject);
             Diagnostics.Count(DiagEvent.PatchUprooted);
             return true;
         }
 
-        private void DropRefund(ItemDrop item, GameObject prefab, ZDO data)
+        private int DropRefund(ItemDrop item, GameObject prefab, ZDO data)
         {
-            if (ZoneSystem.instance && ZoneSystem.instance.GetGlobalKey(GlobalKeys.NoBuildCost)) return;
+            if (ZoneSystem.instance && ZoneSystem.instance.GetGlobalKey(GlobalKeys.NoBuildCost)) return 0;
             var refund = item.m_itemData.Clone();
             refund.m_dropPrefab = prefab;
             refund.m_worldLevel = (byte)Game.m_worldLevel;
@@ -255,6 +298,7 @@ namespace ValheimQoL
             if (ZoneSystem.instance && ZoneSystem.instance.GetGroundHeight(drop, out height) && height > drop.y)
                 drop.y = height;
             ItemDrop.DropItem(refund, refundCost, drop + Vector3.up * 0.35f, Quaternion.identity);
+            return refundCost;
         }
 
         // Keep the line outside the mushroom model that Pickable hides on harvest.

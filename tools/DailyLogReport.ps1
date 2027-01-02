@@ -1,0 +1,345 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory=$true)][string]$Directory,
+    [string]$Session,
+    [ValidateSet('Object','Text')][string]$Format='Object',
+    [string]$JsonOut,
+    [string]$HtmlOut
+)
+$ErrorActionPreference='Stop'
+
+# Keep only the low 32 bits after each unchecked operation in GetStableHashCode.
+function Get-PrefabHash([string]$Name) {
+    $parts=@(5381L,5381L)
+    for ($i=0; $i -lt $Name.Length -and $Name[$i] -ne 0; $i++) {
+        $slot=$i % 2
+        $parts[$slot]=(($parts[$slot]*33L) -bxor [long]$Name[$i]) -band 4294967295L
+    }
+    $bits=($parts[0]+$parts[1]*1566083941L) -band 4294967295L
+    if ($bits -gt [int]::MaxValue) { $bits-=4294967296L }
+    [int]$bits
+}
+
+function Get-PrefabIndex {
+    $names=@'
+RaspberryBush BlueberryBush CloudberryBush LingonberryBush Pickable_Mushroom Pickable_Mushroom_yellow
+Pickable_Mushroom_blue Pickable_Thistle Pickable_Dandelion Pickable_SmokePuff Pickable_Fiddlehead
+Pickable_Carrot Pickable_Turnip Pickable_Onion Pickable_Barley Pickable_Flax sapling_carrot sapling_turnip
+sapling_onion sapling_barley sapling_flax sapling_seedcarrot sapling_seedturnip sapling_seedonion
+rock4_copper MineRock_Tin silvervein MineRock_Obsidian mudpile2 rock_3 rock_4 Beech1 FirTree PineTree Oak1
+Birch1 SwampTree1 YggaShoot1 AshlandsTree1 piece_chest_wood piece_chest piece_chest_blackmetal
+piece_chest_private piece_chest_barrel Cart Raft Karve VikingShip VikingShip_Ashlands
+'@
+    $index=@{}
+    foreach ($name in $names -split '\s+') { $index[[string](Get-PrefabHash $name)]=$name }
+    $index
+}
+
+$prefabs=Get-PrefabIndex
+$domains=[ordered]@{
+    Pipeline='RuntimeError ConfigSnapshot WriterEviction WriterDrainTimeout DiagnosticsDropped UploadDropped PacketRejected UploadReceived PatchFailure VersionMismatch DiagnosticConnectionFailure MapStopped MapSaveFailed MapJournalFailed SamplerFailure InventoryFailure InventoryIntegrity SlotRejected ChestMismatch BuildFailure CraftFailure RepairFailure DepositFailure ChestSaveFailed CartFailure BoatPhysicsFailure BowAimFailure ArrowRecoveryFailure'
+    Combat='BlockOutcome BlockCancelDetail BlockCancelRejected BlockRecoveryCancel BlockUnfreeze BlockQueueCleared CombatStagger PlayerDeath BowClothHook BowShot BowAimSteep BowAimRestored BowAimAnomaly ArrowRecovered ArrowBroken ArrowSurfaceSummary MeleeRaised MeleeLowered MeleeFallback MeleeAimSummary ActionSpeedMaintained ActionSlowdownUnknown'
+    Farming='PlantResult PlantPlaced PlantFailed PlantBlocked PlantPaid BerryPlanted BerryRestored CropHarvest CropRegrown CropStunted UprootResult PatchUprooted UprootDenied CropTagFailed'
+    Mining='ResourceHit ResourceDestroyed ToolTooWeak ToolBroken PickupBlocked EncumberedChanged'
+    Storage='BuildResult BuildPlaced BuildBlocked BuildMissing CraftResult CraftPaid CraftMissing CraftWaiting AccessDenied AccessTimeout QuickDeposit DepositBlocked DepositWaiting DepositTimeout DepositCancelled ChestBusy ChestStale ChestStored FuelLoaded InputLoaded ChestRefuel RefuelRejected RepairAll SlotDeferred SlotSave SlotRestore InventoryTake InventoryDeath GraveFit'
+    Vehicles='BoatCapsized BoatObstructed BoatRecovered BoatDestroyed BoatQueryFull BoatPopulation CartCoopAssist CartRecovered CartUnsupported CartDetach CartExpired CartInvalid CartPopulation'
+    Performance='FirstPerson BuildCamera CameraFrames CameraClip FrameWindow ClientFps RuntimeSpike SpikeContext SpikePhase WorldSave ZoneSpawnTiming'
+    Other=''
+}
+$labels=@{
+    RuntimeError='type msgHash frameHash repeats'; UploadReceived='peer accepted filtered'
+    PacketRejected='peer reason'; DiagnosticConnectionFailure='stage'; MapStopped='stage'
+    MapJournalFailed='stage'; MapSaveFailed='queued'; InventoryFailure='phase'
+    InventoryIntegrity='phase flags unitsBefore unitsAfter'; SlotRejected='stage expected loaded'
+    ChestMismatch='requested observed'; BuildFailure='stage'; RepairFailure='stage'
+    DepositFailure='requested accepted'; BlockOutcome='outcome timerMs damage flags'
+    PlayerDeath='hitType damage flags biome'; PlantResult='prefab placementStatus flags biome'
+    ResourceHit='rock tree/log other tooHard'; QuickDeposit='target items'
+    RepairAll='repaired considered'; InventoryTake='sourceBefore sourceAfter packBefore packAfter'
+    InventoryDeath='stacksBefore stacksAfter unitsBefore unitsAfter'; GraveFit='result bag grave slots'
+    BoatDestroyed='kind flags depthCm speedCm/s'; CartCoopAssist='previousHaulers haulers mass'
+    CameraFrames='frames meanUs peakUs over50ms'; CameraClip='nearMm changes hidden'
+    FrameWindow='meanUs p99Us maxUs frames'; ClientFps='fpsTenths low1PctTenths'
+    RuntimeSpike='frameUs fixedUs monoDeltaKiB instanceDelta'; SpikeContext='lookbackMs collections pingMs characters'
+    SpikePhase='updateUs lateUs fixedUs zoneDelta'; WorldSave='totalMs preparationMs workerMs'
+    ZoneSpawnTiming='meanUs maxUs over5ms'
+}
+$labels.SlotRestore=$labels.SlotSave='packStacks extraStacks packUnits extraUnits'
+$labels.CartPopulation=$labels.BoatPopulation='previous current'
+$labels.FirstPerson=$labels.BuildCamera='enabled automaticExit'
+$labels.UploadDropped=$labels.DiagnosticsDropped='records'
+$labels.ChestStored=$labels.FuelLoaded=$labels.InputLoaded='units'
+$labels.ChestRefuel=$labels.RefuelRejected='units'
+$choices=@{
+    RuntimeError='unknown Error Assert Exception'
+    BlockOutcome='unknown block parryVanilla parryExtended parrySubTick guardBreakStagger guardBreakNoStamina fromBehind'
+    BoatDestroyed='other Raft Karve Longship Drakkar'
+    QuickDeposit='storage machine cart/sled boat'
+}
+
+function Format-Payload($Row) {
+    $event=$Row.event
+    if ($event -eq 'ConfigSnapshot') {
+        return "parryWindow=$($Row.a/100) buildRadius=$($Row.b/10) uploadSeconds=$($Row.c) flags=$($Row.d)"
+    }
+    $values=@($Row.a,$Row.b,$Row.c,$Row.d)
+    $names=$labels[$event]
+    if (!$names -and !($values -ne 0)) { return 'occurrences' }
+    if (!$names) { $names='a b c d' }
+    $options=$choices[$event] -split ' '
+    if ($Row.a -ge 0 -and $options[$Row.a]) { $values[0]=$options[$Row.a] }
+    $prefab=$prefabs[[string]$Row.a]
+    if ($prefab) { $values[0]="$prefab ($($Row.a))" }
+    $i=0
+    $fields=foreach ($name in $names.Split(' ')) { "$name=$($values[$i++])" }
+    $fields -join ' '
+}
+
+function New-Stats {
+    [pscustomobject]@{
+        Rows=0; Error=0; Warn=0; Info=0; Debug=0; Malformed=0; SequenceGaps=0
+        Accepted=0; Filtered=0; PlayerRows=0; DiagnosticsDropped=0; UploadDropped=0
+        PacketRejected=0; WriterEviction=0; WriterDrainTimeout=0
+    }
+}
+
+function Get-SessionStats($Id) {
+    if (!$sessions.ContainsKey($Id)) {
+        $sessions[$Id]=New-Stats
+        $sessions[$Id] | Add-Member -NotePropertyMembers @{Session=$Id; Summary=$null}
+    }
+    $sessions[$Id]
+}
+
+function Read-Summary($File) {
+    try { $summary=Get-Content -Raw -LiteralPath $File.FullName -Encoding UTF8 | ConvertFrom-Json }
+    catch { Write-Warning "Incomplete summary: $($File.Name)"; return }
+    if (!$summary.session -or ($Session -and $Session -ne $summary.session)) { return }
+    $stats=Get-SessionStats $summary.session
+    if (!$stats.Summary -or $summary.updatedUtc -ge $stats.Summary.updatedUtc) {
+        $stats.Summary=$summary
+    }
+}
+
+function Get-Upload($Id,$Peer) {
+    $key="$Id/$Peer"
+    if (!$uploads.ContainsKey($key)) {
+        $uploads[$key]=[pscustomobject]@{
+            Session=$Id; Peer=$Peer; Accepted=0; Filtered=0; PlayerRows=0; Difference=0
+            LastSeq=0; SequenceGaps=0; MaxAgeMs=0
+        }
+    }
+    $uploads[$key]
+}
+
+function Update-Upload($Row,$Stream,$Stats) {
+    if ($Row.event -eq 'UploadReceived') {
+        $batch=Get-Upload $Row.session $Row.a
+        foreach ($item in ($Stats + $batch)) {
+            $item.Accepted+=$Row.b
+            $item.Filtered+=$Row.c
+        }
+    }
+    if ($Stream -notlike 'player-*') { return }
+    $client=Get-Upload $Row.session $Row.peer
+    $client.MaxAgeMs=[Math]::Max([int]$client.MaxAgeMs,[int]$Row.age)
+    foreach ($item in ($Stats + $client)) { $item.PlayerRows++ }
+    if ($Row.seq -le 0) { return }
+    if ($client.LastSeq -and $Row.seq -gt ($client.LastSeq+1)) {
+        foreach ($item in ($Stats + $client)) { $item.SequenceGaps++ }
+    }
+    $client.LastSeq=$Row.seq
+}
+
+function Update-Incident($Row,$Stream,$Detail) {
+    $key="$($Row.level)/$($Row.event)"
+    if (!$incidents.ContainsKey($key)) {
+        $incidents[$key]=[pscustomobject]@{
+            Level=$Row.level; Event=$Row.event; Count=0; Streams=@()
+            FirstUtc=$Row.utc; LastUtc=$Row.utc; Detail=$Detail
+            SampleA=$Row.a; SampleB=$Row.b; SampleC=$Row.c; SampleD=$Row.d
+        }
+    }
+    $issue=$incidents[$key]
+    $issue.Count+=$Row.count
+    if ($Stream -notin $issue.Streams) { $issue.Streams+=$Stream }
+    if ($Row.utc -lt $issue.FirstUtc) { $issue.FirstUtc=$Row.utc }
+    if ($Row.utc -gt $issue.LastUtc) { $issue.LastUtc=$Row.utc }
+}
+
+function Update-Performance($Row) {
+    switch ($Row.event) {
+        FrameWindow {
+            $perf.P99FrameMs=[math]::Max([double]$perf.P99FrameMs,$Row.b/1000)
+            $perf.MaxFrameMs=[math]::Max([double]$perf.MaxFrameMs,$Row.c/1000)
+        }
+        ClientFps {
+            $fps=$Row.a/10
+            if ($null -eq $perf.WorstFPS -or $fps -lt $perf.WorstFPS) { $perf.WorstFPS=$fps }
+        }
+        RuntimeSpike { $perf.Spikes+=$Row.count }
+        WorldSave { $perf.MaxWorldSaveMs=[math]::Max([int]$perf.MaxWorldSaveMs,[int]$Row.a) }
+        ZoneSpawnTiming { $perf.ZoneSpawns+=$Row.count }
+    }
+}
+
+function Update-Domain($Row,$Stream) {
+    $domain=$categories[$Row.event]
+    if (!$domain) { $domain='Other' }
+    $events=$report.$domain.Events
+    if (!$events.ContainsKey($Row.event)) {
+        $events[$Row.event]=[pscustomobject]@{Count=0; Detail=Format-Payload $Row}
+    }
+    $events[$Row.event].Count+=$Row.count
+    if ($Row.level -in 'error','warn') { Update-Incident $Row $Stream (Format-Payload $Row) }
+    if ($domain -eq 'Performance') { Update-Performance $Row }
+    if ($Row.event -eq 'BlockOutcome') {
+        $outcome=$choices.BlockOutcome.Split(' ')[$Row.a]
+        if (!$outcome) { $outcome='unknown' }
+        $report.Combat.Outcomes[$outcome]+=$Row.count
+    }
+    if ($Row.event -eq 'PlantResult') { $report.Farming.Plants[(Format-Payload $Row)]+=$Row.count }
+    if ($Row.event -ne 'ResourceHit') { return }
+    $report.Mining.Rock+=$Row.a
+    $report.Mining.TreeLog+=$Row.b
+    $report.Mining.Other+=$Row.c
+    $report.Mining.TooHard+=$Row.d
+}
+
+function Test-RowFields($Row) {
+    foreach ($field in 'session','event','level','utc') {
+        if ($Row.$field -isnot [string] -or !$Row.$field) { return $false }
+    }
+    foreach ($field in 'peer','a','b','c','d') {
+        if ($Row.$field -isnot [int]) { return $false }
+    }
+    foreach ($field in 'count','age','seq') {
+        if ($null -ne $Row.$field -and $Row.$field -isnot [int]) { return $false }
+    }
+    $Row.level -in 'error','warn','info','debug'
+}
+
+function Convert-LogRow([string]$Line) {
+    if ($Line -notmatch '^\s*\{') { return }
+    try { $row=ConvertFrom-Json -InputObject $Line } catch { return }
+    if (!(Test-RowFields $row)) { return }
+    if ($null -eq $row.count) { $row | Add-Member NoteProperty count 1 -Force }
+    $row
+}
+
+function Read-LogLine($Line,$Stream) {
+    $row=Convert-LogRow $Line
+    if (!$row) {
+        $streams[$Stream].Malformed++
+        # A crash can leave the session intact even when the payload is truncated.
+        if ($Line -match '"session"\s*:\s*"([a-f0-9]{32})"' -and (!$Session -or $Session -eq $Matches[1])) {
+            (Get-SessionStats $Matches[1]).Malformed++
+        }
+        return
+    }
+    if ($Session -and $Session -ne $row.session) { return }
+    $stats=@($streams[$Stream],(Get-SessionStats $row.session))
+    foreach ($item in $stats) {
+        $item.Rows++
+        $item.($row.level)++
+        if ($row.event -in $lossEvents) { $item.($row.event)+=(Get-LossCount $row) }
+    }
+    Update-Upload $row $Stream $stats
+    Update-Domain $row $Stream
+}
+
+function Get-LossCount($Row) {
+    if ($Row.event -in 'DiagnosticsDropped','UploadDropped' -and $Row.a -gt 0) { return $Row.a }
+    $Row.count
+}
+
+function Get-Segments($Files) {
+    foreach ($file in $Files) {
+        if ($file.Name -notmatch '^(server|local|player-[0-9]+)(?:\.([0-9]+))?\.jsonl$') { continue }
+        [pscustomobject]@{
+            Stream=$Matches[1]; Active=!$Matches[2]; Tick=$Matches[2] -as [long]; Path=$file.FullName
+        }
+    }
+}
+
+function Format-DailyReport {
+    "Daily log report: $((Get-Item -LiteralPath $Directory).Name)"
+    foreach ($s in $report.Sessions) {
+        "Session $($s.Session): $($s.Rows) rows, errors=$($s.Error) warnings=$($s.Warn) malformed=$($s.Malformed) gaps=$($s.SequenceGaps)"
+        if ($s.Summary) { "  Summary: dropped=$($s.Summary.dropped) evicted=$($s.Summary.evicted)" }
+    }
+    foreach ($s in $report.Streams) {
+        "$($s.Stream): $($s.Rows) rows, errors=$($s.Error) warnings=$($s.Warn) malformed=$($s.Malformed) sequence gaps=$($s.SequenceGaps)"
+        foreach ($loss in $lossEvents) { if ($s.$loss) { "  $loss=$($s.$loss)" } }
+    }
+    foreach ($u in $report.Uploads) {
+        "$($u.Session) peer $($u.Peer): accepted=$($u.Accepted) actual=$($u.PlayerRows) filtered=$($u.Filtered) difference=$($u.Difference)"
+    }
+    'Incidents'
+    foreach ($i in $report.Incidents) {
+        "[$($i.Level)] $($i.Event) x$($i.Count) ($($i.Streams -join ', ')) $($i.FirstUtc) to $($i.LastUtc): $($i.Detail)"
+    }
+    "Performance: worst p99=$($perf.P99FrameMs) ms max=$($perf.MaxFrameMs) ms worst FPS=$($perf.WorstFPS) spikes=$($perf.Spikes) max save=$($perf.MaxWorldSaveMs) ms zone spawns=$($perf.ZoneSpawns)"
+    Format-DomainTotals
+}
+
+function Format-DomainTotals {
+    $mining=$report.Mining
+    "Resource hits: rock=$($mining.Rock) tree/log=$($mining.TreeLog) other=$($mining.Other) too hard=$($mining.TooHard)"
+    foreach ($group in $report.Combat.Outcomes,$report.Farming.Plants) {
+        foreach ($entry in $group.GetEnumerator() | Sort-Object Name) { "$($entry.Key) x$($entry.Value)" }
+    }
+    foreach ($domain in $domains.Keys) {
+        $events=$report.$domain.Events
+        foreach ($name in $events.Keys | Sort-Object) { "$domain / $name x$($events[$name].Count), sample: $($events[$name].Detail)" }
+    }
+}
+
+function Write-DailyHtml($Lines) {
+    $content=foreach ($line in $Lines) {
+        $safe=[System.Net.WebUtility]::HtmlEncode($line)
+        "<li>$safe</li>"
+    }
+    @"
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Valheim daily diagnostics</title>
+<style>body{background:#101823;color:#dbeafe;font:16px/1.6 system-ui;margin:4% auto;max-width:75rem;padding:1rem}
+h1{color:#72dfd1}ul{list-style:none;padding:0}li{background:#192535;margin:.35rem 0;padding:.6rem;overflow-wrap:anywhere}
+li:first-child{font-weight:bold;color:#ffc76d}</style><h1>Valheim QoL diagnostics</h1><ul>
+$($content -join "`n")
+</ul></html>
+"@ | Set-Content -LiteralPath $HtmlOut -Encoding UTF8
+}
+
+$streams=@{}; $sessions=@{}; $incidents=@{}; $uploads=@{}; $categories=@{}
+$lossEvents='DiagnosticsDropped','UploadDropped','PacketRejected','WriterEviction','WriterDrainTimeout'
+$report=[pscustomobject]@{Sessions=@(); Streams=@(); Uploads=@(); Incidents=@()}
+foreach ($domain in $domains.Keys) {
+    $report | Add-Member NoteProperty $domain @{Events=@{}}
+    foreach ($name in $domains[$domain].Split(' ')) { $categories[$name]=$domain }
+}
+$report.Combat.Outcomes=@{}
+$report.Farming.Plants=@{}
+$report.Mining+=@{Rock=0; TreeLog=0; Other=0; TooHard=0}
+$report.Performance+=@{P99FrameMs=0; MaxFrameMs=0; WorstFPS=$null; Spikes=0; MaxWorldSaveMs=0; ZoneSpawns=0}
+$perf=$report.Performance
+function Read-DailyFiles {
+    $files=Get-ChildItem -LiteralPath $Directory -File
+    foreach ($file in $files | Where-Object Name -Match '^summary(\.[a-f0-9]{32})?\.json$') { Read-Summary $file }
+    foreach ($segment in Get-Segments $files | Sort-Object Stream,Active,Tick,Path) {
+        $stream=$segment.Stream
+        if (!$streams[$stream]) {
+            $streams[$stream]=New-Stats
+            $streams[$stream] | Add-Member NoteProperty Stream $stream
+        }
+        foreach ($line in [IO.File]::ReadLines($segment.Path)) { Read-LogLine $line $stream }
+    }
+}
+Read-DailyFiles
+foreach ($upload in $uploads.Values) { $upload.Difference=$upload.Accepted-$upload.PlayerRows }
+$report.Streams=@($streams.Values | Sort-Object Stream)
+$report.Sessions=@($sessions.Values | Sort-Object Session)
+$report.Uploads=@($uploads.Values | Sort-Object Session,Peer)
+$report.Incidents=@($incidents.Values | Sort-Object Level,@{Expression='Count';Descending=$true},Event)
+if ($JsonOut) { $report | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $JsonOut -Encoding UTF8 }
+if ($HtmlOut) { Write-DailyHtml (Format-DailyReport) }
+if ($Format -eq 'Text') { Format-DailyReport } else { $report }

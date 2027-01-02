@@ -9,7 +9,7 @@ namespace ValheimQoL
     [DefaultExecutionOrder(10000)]
     public sealed class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.5.7";
+        internal const string Version = "0.5.8";
         internal static bool PerformanceSamples;
         internal static bool BoatHandling;
         internal static bool RemoveActionSlowdown;
@@ -102,6 +102,8 @@ namespace ValheimQoL
             if (PerformanceSamples && Diagnostics.Allows(DiagEvent.FrameWindow))
                 StartCoroutine(Performance.AfterPhysics());
             Diagnostics.Event(DiagEvent.Startup, Diagnostics.Features);
+            Diagnostics.Event(DiagEvent.ConfigSnapshot, (int)System.Math.Round(ParryWindow * 100f),
+                (int)System.Math.Round(BuildRadius * 10f), Diagnostics.UploadSeconds, Diagnostics.ConfigFlags());
             Log.LogInfo("Ready " + Version + " removeActionSlowdown=" + RemoveActionSlowdown +
                 " boats=" + BoatHandling + " carts=" + CartHandling + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
                 " verticalMelee=" + VerticalMelee + " bowAim=" + BowAim + " responsiveBlock=" + ResponsiveBlock + " parryWindow=" + ParryWindow.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +

@@ -49,6 +49,7 @@ namespace ValheimQoL
             AccessTools.Method(typeof(Plugin),"Awake").Invoke(plugin,null);
             Check(Plugin.EnabledSlots && Plugin.CanUseCamera(player) && Plugin.BuildRadius==10 &&
                 Mathf.Approximately(Plugin.ParryWindow,0.35f),"defaults");
+            Check(Diagnostics.samples[DiagEvent.ConfigSnapshot].SequenceEqual(new[]{35,100,30,99}),"startup settings snapshot");
             Movement(); BlockCancelTests(); BowAimTests(); Handshake(); Plants(); Deposits(); Refuel(); Machines(); Carts(); Boats(); CartPhysics(); ShipPhysics();
             InventoryTests(plugin);
             TestPerformance();

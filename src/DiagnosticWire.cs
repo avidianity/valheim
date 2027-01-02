@@ -10,12 +10,14 @@ namespace ValheimQoL
     {
         private const string Offer = "ValheimQoL.Diagnostics.Offer";
         private const string Upload = "ValheimQoL.Diagnostics.Upload";
-        private const int Version = 1, Batch = 32, Capacity = 128;
-        private static readonly Queue<DiagRecord> pending = new Queue<DiagRecord>(Capacity);
+        private const int Version = 2, Batch = 32, Capacity = 256, RecordBytes = 32;
+        private const int MaxSendFailures = 3, MaxAgeMs = 3600000;
+        private const int PacketsPerSecond = 4, RecordsPerMinute = 1024;
+        private static readonly List<DiagRecord> pending = new List<DiagRecord>(Capacity);
         private static readonly Dictionary<ZRpc, Client> clients = new Dictionary<ZRpc, Client>();
         private static ZNet session;
         private static ZNetPeer server;
-        private static int role, serial, dropped;
+        private static int role, serial, dropped, sendSeq, sendFailures;
         private static double nextSend, earliestSend;
         private static bool expedite;
 
@@ -30,8 +32,8 @@ namespace ValheimQoL
             internal bool Allow(double now)
             {
                 if (now >= end) { end = now + 1d; packets = 0; }
-                if (packets >= 3) return false;
-                if (++packets <= 2) return true;
+                if (packets > PacketsPerSecond) return false;
+                if (++packets <= PacketsPerSecond) return true;
                 // Report flooding only once per peer per window.
                 Diagnostics.Event(DiagEvent.PacketRejected, Number, 2);
                 return false;
@@ -40,7 +42,7 @@ namespace ValheimQoL
             internal bool AllowRecords(double now, int count)
             {
                 if (now >= minuteEnd) { minuteEnd = now + 60d; minuteRecords = 0; minuteWarned = false; }
-                if (minuteRecords + count <= 512) { minuteRecords += count; return true; }
+                if (minuteRecords + count <= RecordsPerMinute) { minuteRecords += count; return true; }
                 if (!minuteWarned) { minuteWarned = true; Diagnostics.Event(DiagEvent.PacketRejected, Number, 2); }
                 return false;
             }
@@ -107,7 +109,9 @@ namespace ValheimQoL
             {
                 var peer = session.GetServerPeer();
                 if (peer == null || peer.m_rpc != sender || !Active(peer)) return;
-                // Never forward metrics accumulated in menus, solo or during negotiation.
+                // Save metrics accumulated in menus, solo or during negotiation on this
+                // machine. Without a server set, nothing here can be forwarded.
+                Diagnostics.FlushMetrics();
                 Diagnostics.ResetMetrics();
                 Performance.Begin();
                 server = peer;
@@ -142,6 +146,8 @@ namespace ValheimQoL
                     case DiagEvent.PeerJoined:
                     case DiagEvent.PeerLeft:
                     case DiagEvent.DiagnosticConnectionFailure:
+                    case DiagEvent.WriterEviction:
+                    case DiagEvent.WriterDrainTimeout:
                         continue;
                     default:
                         map[(int)v] = true;
@@ -160,9 +166,18 @@ namespace ValheimQoL
         internal static void Enqueue(DiagRecord record)
         {
             if (server == null || !Diagnostics.Central || !Shareable(record.Code)) return;
-            if (pending.Count == Capacity) { pending.Dequeue(); ++dropped; }
-            pending.Enqueue(record);
+            if (pending.Count == Capacity) EvictOne();
+            record.Seq = ++sendSeq;
+            pending.Add(record);
             if (record.Level == 1 || pending.Count >= Batch) expedite = true;
+        }
+
+        // Keep errors and warnings while any less severe record remains.
+        private static void EvictOne()
+        {
+            int oldest = pending.FindIndex(r => r.Level >= 3);
+            pending.RemoveAt(Math.Max(0, oldest));
+            ++dropped;
         }
 
         internal static void Tick(double now)
@@ -185,8 +200,13 @@ namespace ValheimQoL
                     return;
                 }
                 SendBatch(closing);
+                sendFailures = 0;
             }
-            catch (Exception) { server = null; }
+            catch (Exception)
+            {
+                // Unsent records stay queued for the next attempt.
+                if (++sendFailures >= MaxSendFailures || closing) server = null;
+            }
             finally
             {
                 if (server == null) { dropped += pending.Count; pending.Clear(); }
@@ -204,12 +224,30 @@ namespace ValheimQoL
         {
             // Keep the most recent events, including SessionEnd, on a final upload.
             // Require >2.5s idle since the last send before bursting 2 shutdown packets
-            // so network jitter cannot collide with the server's 2-packets/sec limit.
+            // so network jitter cannot collide with the server's packet limit.
             int limit = closing && (earliestSend == 0d || Time.unscaledTimeAsDouble >= earliestSend + 1.3d)
                 ? Batch * 2 : Batch;
-            if (closing) while (pending.Count > limit) { pending.Dequeue(); ++dropped; }
+            if (closing && pending.Count > limit)
+            {
+                dropped += pending.Count - limit;
+                pending.RemoveRange(0, pending.Count - limit);
+            }
             int batches = closing ? (pending.Count + Batch - 1) / Batch : 1;
             for (int b = 0; b < batches && pending.Count > 0; ++b) SendOne();
+        }
+
+        private static int ComputeAgeMs(long utcTicks, long nowTicks)
+        {
+            return (int)Math.Min(MaxAgeMs, Math.Max(0L, (nowTicks - utcTicks) / TimeSpan.TicksPerMillisecond));
+        }
+
+        private static void WriteRecord(ZPackage packet, DiagRecord r, long nowTicks)
+        {
+            packet.Write((int)r.Code);
+            packet.Write(r.A); packet.Write(r.B); packet.Write(r.C); packet.Write(r.D);
+            packet.Write(Math.Min(CountLimit(r.Code), Math.Max(1, r.Count)));
+            packet.Write(ComputeAgeMs(r.UtcTicks, nowTicks));
+            packet.Write(r.Seq);
         }
 
         private static void SendOne()
@@ -217,16 +255,10 @@ namespace ValheimQoL
             int n = Math.Min(pending.Count, Batch);
             var packet = new ZPackage();
             packet.Write(n);
-            int written = 0;
-            foreach (var r in pending)
-            {
-                packet.Write((int)r.Code);
-                packet.Write(r.A); packet.Write(r.B); packet.Write(r.C); packet.Write(r.D);
-                packet.Write(Math.Min(CountLimit(r.Code), Math.Max(1, r.Count)));
-                if (++written == n) break;
-            }
+            long nowTicks = DateTime.UtcNow.Ticks;
+            for (int i = 0; i < n; ++i) WriteRecord(packet, pending[i], nowTicks);
             server.m_rpc.Invoke(Upload, packet);
-            for (int i = 0; i < n; ++i) pending.Dequeue();
+            pending.RemoveRange(0, n);
             Diagnostics.Event(DiagEvent.UploadSent, n);
         }
 
@@ -234,7 +266,7 @@ namespace ValheimQoL
         {
             if (packet == null || packet.GetPos() != 0 || packet.Size() < 4) return 0;
             int n = packet.ReadInt();
-            return n >= 1 && n <= Batch && packet.Size() == 4 + n * 24 ? n : 0;
+            return n >= 1 && n <= Batch && packet.Size() == 4 + n * RecordBytes ? n : 0;
         }
 
         // Only fixed-width integers. Trust neither client clocks nor client severity.
@@ -245,14 +277,22 @@ namespace ValheimQoL
             if (n == 0) return null;
             var records = new DiagRecord[n];
             for (int i = 0; i < n; ++i)
-            {
-                var code = (DiagEvent)packet.ReadInt();
-                int a = packet.ReadInt(), b = packet.ReadInt(), c = packet.ReadInt(), d = packet.ReadInt();
-                int count = packet.ReadInt();
-                if (!Shareable(code) || count < 1 || count > CountLimit(code)) return null;
-                records[i] = new DiagRecord(code, a, b, c, d, count);
-            }
+                if (!ReadRecord(packet, out records[i])) return null;
             return records;
+        }
+
+        private static bool ReadRecord(ZPackage packet, out DiagRecord record)
+        {
+            var code = (DiagEvent)packet.ReadInt();
+            int a = packet.ReadInt(), b = packet.ReadInt(), c = packet.ReadInt(), d = packet.ReadInt();
+            int count = packet.ReadInt(), ageMs = packet.ReadInt(), seq = packet.ReadInt();
+            record = new DiagRecord(code, a, b, c, d, count, ageMs, seq);
+            return Shareable(code) && Within(count, 1, CountLimit(code)) && Within(ageMs, 0, MaxAgeMs) && seq >= 1;
+        }
+
+        private static bool Within(int value, int low, int high)
+        {
+            return value >= low && value <= high;
         }
 
         private static void Receive(ZRpc sender, ZPackage packet)
@@ -270,8 +310,10 @@ namespace ValheimQoL
             var records = Decode(packet);
             if (records == null) { Diagnostics.Event(DiagEvent.PacketRejected, client.Number, 1); return; }
             if (!client.AllowRecords(now, records.Length)) return;
-            foreach (var record in records) Diagnostics.Remote(client.Number, record);
-            Diagnostics.Event(DiagEvent.UploadReceived, client.Number, records.Length);
+            int accepted = 0;
+            foreach (var record in records)
+                if (Diagnostics.Remote(client.Number, record)) ++accepted;
+            Diagnostics.Event(DiagEvent.UploadReceived, client.Number, accepted, records.Length - accepted);
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "Disconnect")]
@@ -312,7 +354,7 @@ namespace ValheimQoL
             session = null;
             clients.Clear();
             pending.Clear();
-            dropped = 0;
+            dropped = sendSeq = sendFailures = 0;
             expedite = false;
             nextSend = earliestSend = 0;
         }

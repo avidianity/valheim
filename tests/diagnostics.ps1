@@ -77,24 +77,50 @@ function Invoke-DiagnosticsBurstAndMetrics($count, $timer) {
     }
     Invoke-Diagnostic Tick ([single]61)
     Invoke-Diagnostic FlushMetrics
+    Invoke-DiagnosticsTallies
     Invoke-Diagnostic Count $count ([int]::MaxValue)
     Invoke-Diagnostic Count $count 1
     # A locally disabled collector must never write an incoming player record.
     $recordType = $mod.GetType('ValheimQoL.DiagRecord', $true)
     $sample = $recordType.GetConstructors($instance)[0].Invoke(@($count, 99, 0, 0, 0, 1))
-    Invoke-Diagnostic Remote 1 $sample
+    Assert-Probe (!(Invoke-Diagnostic Remote 1 $sample)) 'Disabled collector claimed a write'
     Invoke-Diagnostic Stop
     Write-Probe InventoryFailure 99
     Assert-Probe (!(Invoke-Diagnostic get_Enabled)) 'Stop left diagnostics active'
 }
 
+function Invoke-DiagnosticsTallies {
+    $hit = [Enum]::Parse($events, 'ResourceHit')
+    $shot = [Enum]::Parse($events, 'BowShot')
+    Invoke-Diagnostic Tally $hit 0 50
+    Invoke-Diagnostic ResetMetrics
+    foreach ($bucket in 0..3) { Invoke-Diagnostic Tally $hit $bucket ($bucket + 1) }
+    foreach ($bucket in -1,4) { Invoke-Diagnostic Tally $hit $bucket 1 }
+    foreach ($amount in 0,-5) { Invoke-Diagnostic Tally $hit 1 $amount }
+    Invoke-Diagnostic Tally ([Enum]::Parse($events, 'Unknown')) 0 1
+    Invoke-Diagnostic FlushMetrics
+    Invoke-Diagnostic FlushMetrics
+    Invoke-Diagnostic Tally $shot 2 ([int]::MaxValue)
+    Invoke-Diagnostic Tally $shot 2 1
+    Invoke-Diagnostic Tally $shot 3 7
+}
+
+function Assert-DiagnosticsTallyRows($rows) {
+    $hits = @($rows | Where-Object event -eq ResourceHit)
+    Assert-Probe ($hits.Count -eq 1 -and $hits[0].count -eq 10 -and
+        ($hits[0].a,$hits[0].b,$hits[0].c,$hits[0].d -join ',') -eq '1,2,3,4') 'Tally buckets, reset, guard or drain'
+    $shots = @($rows | Where-Object event -eq BowShot)
+    Assert-Probe ($shots.Count -eq 1 -and $shots[0].c -eq [int]::MaxValue -and $shots[0].d -eq 7 -and
+        $shots[0].count -eq [int]::MaxValue) 'Tally saturation'
+}
+
 function Assert-DiagnosticRowSchema($rows) {
     foreach ($row in $rows) {
         $keys = ($row.PSObject.Properties.Name | Sort-Object) -join ','
-        Assert-Probe ($keys -eq 'a,b,c,count,d,event,level,peer,session,utc,version') 'Unexpected diagnostic fields'
+        Assert-Probe ($keys -eq 'a,age,b,c,count,d,event,level,peer,seq,session,utc,version') 'Unexpected diagnostic fields'
         Assert-Probe ($row.peer -eq -1 -and $row.session -match '^[a-f0-9]{32}$' -and
             [Enum]::IsDefined($events, $row.event)) 'Unexpected identity or event'
-        foreach ($field in 'a','b','c','d','count') {
+        foreach ($field in 'a','b','c','d','count','age','seq') {
             Assert-Probe ($row.$field -is [int] -or $row.$field -is [long]) 'Non-numeric event payload'
         }
     }
@@ -113,6 +139,7 @@ function Assert-DiagnosticsOutput([string]$root) {
     Assert-Probe ($lost.Count -eq 1 -and $lost[0].a -eq 4) 'Suppression accounting'
     Assert-Probe (@($rows | Where-Object event -eq GraveFit).Count -eq 1) 'Burst crossed event types'
     Assert-DiagnosticsMetricsRows $rows
+    Assert-DiagnosticsTallyRows $rows
 }
 
 function Assert-DiagnosticsMetricsRows($rows) {

@@ -58,13 +58,24 @@ namespace ValheimQoL {
         internal static List<int> sources = new List<int>();
         internal static List<DiagRecord> received = new List<DiagRecord>();
         internal static DiagRecord last;
-        internal static void Remote(int peer, DiagRecord r) { sources.Add(peer); received.Add(r); }
+        internal static DiagEvent filtered = DiagEvent.Unknown;
+        internal static bool Remote(int peer, DiagRecord r) {
+            if (r.Code == filtered) return false;
+            sources.Add(peer);
+            received.Add(r);
+            return true;
+        }
         internal static void Event(DiagEvent code, int a=0, int b=0, int c=0, int d=0) {
             last = new DiagRecord(code,a,b,c,d,1);
             DiagnosticWire.Enqueue(last);
         }
-        internal static void FlushMetrics() {}
-        internal static void ResetMetrics() {}
+        internal static string calls = "";
+        internal static bool buffered;
+        internal static void FlushMetrics() {
+            calls += "flush ";
+            if (buffered) Event(DiagEvent.CameraTiming);
+        }
+        internal static void ResetMetrics() { calls += "reset "; buffered = false; }
     }
     public static class WireTests {
         static void Check(bool ok, string reason) { if (!ok) throw new Exception(reason); }
@@ -88,6 +99,89 @@ namespace ValheimQoL {
             foreach(int word in words) p.Write(word);
             return p;
         }
+        static ZPackage Copy(ZPackage p) { return Packet(p.data.ToArray()); }
+        static ZRpc Accepted() {
+            var rpc = Connect(false);
+            rpc.Deliver(2);
+            return rpc;
+        }
+        static ZPackage Sent(ZRpc rpc, int i) { return (ZPackage)rpc.sent[i]; }
+        // Word of a record in a packet: code 0, A to D 1 to 4, count 5, age 6, sequence 7.
+        static int Word(ZPackage p, int record, int field) { return p.data[1 + record * 8 + field]; }
+        static void CheckAcceptance() {
+            var rpc = Connect(false);
+            Diagnostics.calls = "";
+            Diagnostics.buffered = true;
+            rpc.Deliver(2);
+            Check(Diagnostics.calls == "flush reset " && Diagnostics.last.Code == DiagEvent.CameraTiming,
+                "metrics discarded before they were saved");
+            DiagnosticWire.Tick(0);
+            Check(Sent(rpc,0).data[0] == 1 && Word(Sent(rpc,0),0,0) == (int)DiagEvent.SessionStart,
+                "local metrics forwarded to the server");
+        }
+        static void CheckRetention() {
+            var mixed = Accepted();
+            Diagnostics.Event(DiagEvent.InventoryFailure, 1);
+            Diagnostics.Event(DiagEvent.SlotBackup, 2);
+            for (int i = 0; i < 300; i++) Diagnostics.Event(DiagEvent.CameraFrames, i);
+            DiagnosticWire.Tick(0);
+            var kept = Sent(mixed,0);
+            Check(Word(kept,0,0) == (int)DiagEvent.InventoryFailure && Word(kept,1,0) == (int)DiagEvent.SlotBackup &&
+                Word(kept,2,1) == 46, "evicted an error before routine records");
+            Check(Word(kept,0,7) == 2 && Word(kept,1,7) == 3 && Word(kept,2,7) == 50, "sequence hides evicted records");
+            var severe = Accepted();
+            for (int i = 0; i < 260; i++) Diagnostics.Event(DiagEvent.InventoryFailure, i);
+            DiagnosticWire.Tick(0);
+            Check(Word(Sent(severe,0),0,1) == 4 && Word(Sent(severe,0),0,7) == 6, "full error queue must drop the oldest");
+        }
+        static int Age(long then, long now) {
+            return (int)typeof(DiagnosticWire).GetMethod("ComputeAgeMs", System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Static).Invoke(null, new object[] { then, now });
+        }
+        static void CheckAges() {
+            long now = DateTime.UtcNow.Ticks;
+            Check(Age(now, now - 1) == 0 && Age(now - 15000000, now) == 1500 && Age(0, now) == 3600000, "age bounds");
+            var rpc = Accepted();
+            var old = new DiagRecord(DiagEvent.CameraFrames, 1, 2, 3, 4, 5);
+            old.UtcTicks -= TimeSpan.TicksPerSecond * 5;
+            DiagnosticWire.Enqueue(old);
+            DiagnosticWire.Tick(0);
+            var packet = Sent(rpc,0);
+            var server = Connect(true);
+            Patch("Joined", ZNet.instance, server);
+            Diagnostics.filtered = DiagEvent.SessionStart;
+            server.Deliver(packet);
+            Diagnostics.filtered = DiagEvent.Unknown;
+            var r = Diagnostics.received[Diagnostics.received.Count - 1];
+            Check(r.Code == DiagEvent.CameraFrames && r.Count == 5 && r.AgeMs >= 5000 && r.AgeMs < 60000 && r.Seq == 2,
+                "age or sequence round trip");
+            Check(Diagnostics.last.Code == DiagEvent.UploadReceived && Diagnostics.last.B == 1 && Diagnostics.last.C == 1,
+                "filtered records reported as accepted");
+        }
+        static void CheckRetry() {
+            var rpc = Accepted();
+            Diagnostics.Event(DiagEvent.DepositFailure);
+            rpc.fault = "send";
+            DiagnosticWire.Tick(1);
+            DiagnosticWire.Tick(2.3);
+            Check(rpc.sent.Count == 0 && Diagnostics.last.Code == DiagEvent.DepositFailure, "gave up on a transient failure");
+            rpc.fault = null;
+            DiagnosticWire.Tick(3.6);
+            Check(rpc.sent.Count == 1 && Sent(rpc,0).data[0] == 2, "retry lost records");
+            // A success clears the failure count, so three new failures are needed.
+            Diagnostics.Event(DiagEvent.DepositFailure);
+            rpc.fault = "send";
+            DiagnosticWire.Tick(5);
+            DiagnosticWire.Tick(6.3);
+            Check(Diagnostics.last.Code == DiagEvent.DepositFailure, "failure count survived a success");
+            DiagnosticWire.Tick(7.6);
+            Check(Diagnostics.last.Code == DiagEvent.UploadDropped && Diagnostics.last.A == 1,
+                "incorrect loss count after repeated send failures");
+            var closing = Accepted();
+            closing.fault = "send";
+            Patch("BeforeStop", ZNet.instance);
+            Check(Diagnostics.last.Code == DiagEvent.UploadDropped && Diagnostics.last.A == 2, "final failure hidden");
+        }
         static void CheckFailures() {
             var host = Connect(true);
             var net = ZNet.instance;
@@ -104,24 +198,22 @@ namespace ValheimQoL {
             Patch("Joined",net,peer);
             peer.fault = "connection";
             var count = Diagnostics.received.Count;
-            peer.Deliver(Packet(1,(int)DiagEvent.CartReceived,0,0,0,0,1));
+            peer.Deliver(Packet(1,(int)DiagEvent.CartReceived,0,0,0,0,1,0,1));
             Check(Diagnostics.last.Code == DiagEvent.PacketRejected && Diagnostics.last.B == 1 &&
                 Diagnostics.received.Count == count,"failed connection processed upload");
             Patch("Destroyed",net);
             var client = Connect(false);
             client.fault = "connection";
-            client.Deliver(1);
+            client.Deliver(2);
             Check(Diagnostics.last.Code == DiagEvent.DiagnosticConnectionFailure && Diagnostics.last.A == 3,
                 "failed acceptance hidden");
             client.fault = null;
             DiagnosticWire.Tick(0);
             Check(client.sent.Count == 0,"acceptance failed but still uploaded");
-            client.Deliver(1);
+            client.Deliver(2);
             Diagnostics.Event(DiagEvent.DepositFailure);
             client.fault = "send";
-            DiagnosticWire.Tick(1);
-            Check(Diagnostics.last.Code == DiagEvent.UploadDropped && Diagnostics.last.A == 2,
-                "incorrect loss count after send failure");
+            foreach (var now in new [] { 1, 3, 5 }) DiagnosticWire.Tick(now);
             client.fault = null;
             DiagnosticWire.Tick(20);
             Patch("Destroyed",ZNet.instance);
@@ -132,47 +224,47 @@ namespace ValheimQoL {
             var rpc = Connect(false);
             Diagnostics.Event(DiagEvent.CameraFrames,99);
             rpc.matched = false;
-            rpc.Deliver(1);
-            rpc.matched = true;
             rpc.Deliver(2);
+            rpc.matched = true;
+            rpc.Deliver(1);
             DiagnosticWire.Tick(0);
             Check(rpc.sent.Count == 0,"unsolicited upload");
-            rpc.Deliver(1);
-            rpc.Deliver(1);
+            rpc.Deliver(2);
+            rpc.Deliver(2);
             Diagnostics.Event(DiagEvent.CameraFrames,7,-4,3,2);
             DiagnosticWire.Tick(1);
             DiagnosticWire.Tick(1.5f);
             Check(rpc.sent.Count == 1,"recursive send");
             var first = (ZPackage)rpc.sent[0];
-            Check(first.Size()==52 && first.data[0]==2 && first.data[7]==(int)DiagEvent.CameraFrames,
+            Check(first.Size()==68 && first.data[0]==2 && Word(first,1,0)==(int)DiagEvent.CameraFrames,
                   "replayed pre-accept data or missing session marker");
-            for(int i=0;i<200;i++) Diagnostics.Event(DiagEvent.CameraFrames,i);
+            for(int i=0;i<300;i++) Diagnostics.Event(DiagEvent.CameraFrames,i);
             DiagnosticWire.Tick(2);
             Check(rpc.sent.Count == 1,"interval");
             DiagnosticWire.Tick(2.2f);
             var full = (ZPackage)rpc.sent[1];
-            Check(full.Size()==772 && full.data[2]==72,"queue or batch limit");
+            Check(full.Size()==1028 && Word(full,0,1)==44,"queue or batch limit");
             DiagnosticWire.Tick(3.3f);
             Check(rpc.sent.Count==2,"backlog rate");
             DiagnosticWire.Tick(3.5f);
             Check(rpc.sent.Count==3,"backlog delayed");
             Patch("BeforeStop",ZNet.instance);
             var last = (ZPackage)rpc.sent[3];
-            Check(last.Size()==772 && last.data[187]==(int)DiagEvent.SessionEnd,"shutdown flush");
+            Check(last.Size()==1028 && Word(last,31,0)==(int)DiagEvent.SessionEnd,"shutdown flush");
             // When idle (no prior send or >2.5s since last send), shutdown flushes up to 2 batches (64 newest records).
             var twoBatch = Connect(false);
-            twoBatch.Deliver(1);
+            twoBatch.Deliver(2);
             Time.unscaledTime = 10f;
             for (int i = 0; i < 70; i++) Diagnostics.Event(DiagEvent.CameraFrames, i);
             Patch("BeforeStop", ZNet.instance);
-            Check(twoBatch.sent.Count == 2 && ((ZPackage)twoBatch.sent[0]).Size() == 772 &&
-                ((ZPackage)twoBatch.sent[1]).Size() == 772 &&
-                ((ZPackage)twoBatch.sent[1]).data[187] == (int)DiagEvent.SessionEnd,
+            Check(twoBatch.sent.Count == 2 && Sent(twoBatch,0).Size() == 1028 &&
+                Sent(twoBatch,1).Size() == 1028 &&
+                Word(Sent(twoBatch,1),31,0) == (int)DiagEvent.SessionEnd,
                 "idle shutdown flushes two batches");
             // Within 2.5s of a prior send (e.g. 1.21s later), shutdown caps to 1 batch so >200ms jitter
-            // cannot collide with the server's 2-packets/sec limit and drop SessionEnd.
+            // cannot collide with the server's packet limit and drop SessionEnd.
             var jitterClient = Connect(false);
-            jitterClient.Deliver(1);
+            jitterClient.Deliver(2);
             Diagnostics.Event(DiagEvent.CameraFrames, 1);
             DiagnosticWire.Tick(10.0); // earliestSend = 11.2
             Time.unscaledTime = 11.21f;
@@ -181,20 +273,20 @@ namespace ValheimQoL {
             Check(jitterClient.sent.Count == 2, "recent upload limits shutdown to one batch");
             var jitterPkt0 = (ZPackage)jitterClient.sent[0];
             var jitterShut = (ZPackage)jitterClient.sent[1];
-            Check(jitterShut.data[187] == (int)DiagEvent.SessionEnd, "single shutdown batch retains SessionEnd");
+            Check(Word(jitterShut,31,0) == (int)DiagEvent.SessionEnd, "single shutdown batch retains SessionEnd");
             Time.unscaledTime = 0f;
             var next = Connect(false);
-            rpc.Deliver(1);
-            next.Deliver(1);
+            rpc.Deliver(2);
+            next.Deliver(2);
             DiagnosticWire.Tick(12);
-            Check(((ZPackage)next.sent[0]).Size()==28,"previous server replay");
+            Check(((ZPackage)next.sent[0]).Size()==36,"previous server replay");
             next.connected=false;
             DiagnosticWire.Shutdown();
             Check(next.sent.Count==1,"disconnected upload");
 
             Diagnostics.Info=false;
             var errors=Connect(false);
-            errors.Deliver(1);
+            errors.Deliver(2);
             DiagnosticWire.Tick(0);
             Check(errors.sent.Count==0,"filtered session marker");
             Diagnostics.Event(DiagEvent.InventoryFailure);
@@ -217,64 +309,77 @@ namespace ValheimQoL {
             peer.matched=true;
             ZNet.instance.peers[0].ready=false;
             Patch("Joined",ZNet.instance,peer);
-            peer.Deliver(first);
+            peer.Deliver(Copy(first));
             Check(peer.sent.Count==0 && Diagnostics.sources.Count==0,"ineligible peer");
             ZNet.instance.peers[0].ready=true;
             Patch("Joined",ZNet.instance,peer);
-            Check(peer.sent.Count==1 && (int)peer.sent[0]==1,"missing offer");
+            Check(peer.sent.Count==1 && (int)peer.sent[0]==2,"missing offer");
             long start = DateTime.UtcNow.Ticks;
-            peer.Deliver(first);
+            peer.Deliver(Copy(first));
             Check(Diagnostics.sources.Count==2 && Diagnostics.sources[1]==1 &&
                 Diagnostics.received[1].UtcTicks>=start && Diagnostics.received[1].B==-4,"decoding");
-            peer.Deliver(full);
-            peer.Deliver(last);
-            Check(Diagnostics.sources.Count==34,"per-peer rate");
+            foreach (var batch in new [] { full, last, full }) peer.Deliver(Copy(batch));
+            Check(Diagnostics.sources.Count==98 && Diagnostics.last.Code==DiagEvent.UploadReceived &&
+                Diagnostics.last.B==32 && Diagnostics.last.C==0,"four packets per second");
+            peer.Deliver(Copy(last));
+            Check(Diagnostics.sources.Count==98 && Diagnostics.last.Code==DiagEvent.PacketRejected &&
+                Diagnostics.last.B==2,"per-peer rate");
+            Diagnostics.Event(DiagEvent.CameraFrames);
+            peer.Deliver(Copy(last));
+            Check(Diagnostics.last.Code==DiagEvent.CameraFrames,"flood reported twice");
             int code=(int)DiagEvent.CameraFrames;
             foreach(var bad in new [] {
-                Packet(), Packet(int.MaxValue), Packet(1,code), Packet(1,code,0,0,0,0,1,0),
-                Packet(1,0,0,0,0,0,1), Packet(1,(int)DiagEvent.UploadReceived,0,0,0,0,1),
-                Packet(1,code,0,0,0,0,0), Packet(1,code,0,0,0,0,1000001),
-                Packet(2,code,0,0,0,0,1,-1,0,0,0,0,1) }) {
+                Packet(), Packet(int.MaxValue), Packet(1,code), Packet(1,code,0,0,0,0,1), Packet(1,code,0,0,0,0,1,0,1,0),
+                Packet(1,0,0,0,0,0,1,0,1), Packet(1,(int)DiagEvent.UploadReceived,0,0,0,0,1,0,1),
+                Packet(1,(int)DiagEvent.WriterEviction,0,0,0,0,1,0,1),
+                Packet(1,code,0,0,0,0,0,0,1), Packet(1,code,0,0,0,0,1000001,0,1),
+                Packet(1,code,0,0,0,0,1,-1,1), Packet(1,code,0,0,0,0,1,3600001,1), Packet(1,code,0,0,0,0,1,0,0),
+                Packet(2,code,0,0,0,0,1,0,1,-1,0,0,0,0,1,0,2) }) {
                 Time.unscaledTime+=2;
                 peer.Deliver(bad);
+                Check(Diagnostics.last.Code==DiagEvent.PacketRejected && Diagnostics.last.B==1,"rejection hidden");
             }
-            Check(Diagnostics.sources.Count==34,"malformed or partial batch");
+            Check(Diagnostics.sources.Count==98,"malformed or partial batch");
             var other=AddPeer();
             Patch("Joined",ZNet.instance,other);
-            other.Deliver(last);
-            Check(Diagnostics.sources.Count==66 && Diagnostics.sources[65]==2,"peer attribution");
+            other.Deliver(Copy(last));
+            Check(Diagnostics.sources.Count==130 && Diagnostics.sources[129]==2,"peer attribution");
             Patch("Leaving",ZNet.instance,ZNet.instance.peers[1]);
-            other.Deliver(Packet(1,code,0,0,0,0,1));
-            Check(Diagnostics.sources.Count==66,"stale peer");
+            other.Deliver(Packet(1,code,0,0,0,0,1,0,1));
+            Check(Diagnostics.sources.Count==130,"stale peer");
             Time.unscaledTime+=2;
             peer.Deliver(totals);
-            Check(Diagnostics.received.Count==69 && Diagnostics.received[66].Count==int.MaxValue &&
-                Diagnostics.received[67].Count==int.MaxValue && Diagnostics.received[68].Count==1000000,
+            Check(Diagnostics.received.Count==133 && Diagnostics.received[130].Count==int.MaxValue &&
+                Diagnostics.received[131].Count==int.MaxValue && Diagnostics.received[132].Count==1000000,
                 "map and non-map count limits");
             // Deliver jitterPkt0 (at t=10.25) then jitterShut (at t=11.24) into a real server peer: both accepted, SessionEnd preserved.
             var skewPeer = AddPeer();
             Patch("Joined", ZNet.instance, skewPeer);
             int beforeSkew = Diagnostics.received.Count;
             Time.unscaledTime = 1000.25f;
-            skewPeer.Deliver(new ZPackage { data = new List<int>(jitterPkt0.data) });
+            skewPeer.Deliver(Copy(jitterPkt0));
             Time.unscaledTime = 1001.24f;
-            skewPeer.Deliver(new ZPackage { data = new List<int>(jitterShut.data) });
+            skewPeer.Deliver(Copy(jitterShut));
             Check(Diagnostics.received.Count == beforeSkew + 34 &&
                 Diagnostics.received[Diagnostics.received.Count - 1].Code == DiagEvent.SessionEnd,
                 "skewed shutdown delivery preserves SessionEnd without rate-limit drop");
             Patch("Leaving", ZNet.instance, ZNet.instance.peers[ZNet.instance.peers.Count - 1]);
-            // Sustained 60s per-peer record cap (512 records/min).
+            // Sustained 60s per-peer record cap (1024 records/min).
             int beforeCap = Diagnostics.sources.Count;
-            for (int b = 0; b < 18; b++) {
-                Time.unscaledTime += 2;
-                peer.Deliver(new ZPackage { data = new List<int>(last.data) });
+            for (int b = 0; b < 40; b++) {
+                Time.unscaledTime += 0.5f;
+                peer.Deliver(Copy(last));
             }
-            Check(Diagnostics.sources.Count < beforeCap + 576, "sustained minute cap enforced");
+            Check(Diagnostics.sources.Count == beforeCap + 1024, "sustained minute cap enforced");
             Time.unscaledTime += 61;
             int afterCap = Diagnostics.sources.Count;
-            peer.Deliver(new ZPackage { data = new List<int>(last.data) });
+            peer.Deliver(Copy(last));
             Check(Diagnostics.sources.Count == afterCap + 32, "minute cap resets after 60s");
             CheckFailures();
+            CheckAcceptance();
+            CheckRetention();
+            CheckAges();
+            CheckRetry();
             Diagnostics.Central=false;
             var local=Connect(true);
             Patch("Joined",ZNet.instance,local);

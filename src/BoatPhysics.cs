@@ -100,6 +100,19 @@ namespace ValheimQoL
             return flags;
         }
 
+        private static void SafeMeasure(Rigidbody body, out int depthCm, out int speedCm)
+        {
+            depthCm = 0;
+            speedCm = 0;
+            if (!body) return;
+            try
+            {
+                speedCm = MeasureSpeedCm(body);
+                depthCm = MeasureDepthCm(body);
+            }
+            catch (Exception) { depthCm = 0; }
+        }
+
         [HarmonyPrefix, HarmonyPatch(typeof(Ship), "OnDestroyed")]
         private static void RecordDestroyed(Ship __instance, ZNetView ___m_nview, Rigidbody ___m_body,
             Ship.Speed ___m_speed, bool ___m_ashlandsReady, GameObject ___m_ashdamageEffects)
@@ -113,8 +126,8 @@ namespace ValheimQoL
                 if (state.Blocked) flags |= 16;
                 if (state.Failed) flags |= 32;
             }
-            int depthCm = ___m_body ? MeasureDepthCm(___m_body) : 0;
-            int speedCm = ___m_body ? MeasureSpeedCm(___m_body) : 0;
+            int depthCm, speedCm;
+            SafeMeasure(___m_body, out depthCm, out speedCm);
             Diagnostics.Event(DiagEvent.BoatDestroyed, kind, flags, depthCm, speedCm);
         }
 
@@ -128,6 +141,11 @@ namespace ValheimQoL
         private static bool HandleUpsideDown(Ship ship, float dt, ZNetView view, Rigidbody body, Rescue state,
             ref Ship.Speed speed, ref float rudder, ref float upsideTimer)
         {
+            if (state.ObstructedAt > 0f && ship.HasPlayerOnboard())
+            {
+                state.ObstructedAt = 0f;
+                state.Yielded = false;
+            }
             if (RescueReady(ship, body, state, dt))
             {
                 int depthCm = MeasureDepthCm(body);
@@ -189,16 +207,8 @@ namespace ValheimQoL
         {
             state.Failed = true;
             Plugin.Log.LogError(error);
-            int depthCm = 0, speedCm = 0;
-            try
-            {
-                if (body)
-                {
-                    speedCm = MeasureSpeedCm(body);
-                    depthCm = MeasureDepthCm(body);
-                }
-            }
-            catch (Exception) { depthCm = 0; }
+            int depthCm, speedCm;
+            SafeMeasure(body, out depthCm, out speedCm);
             Diagnostics.Event(DiagEvent.BoatPhysicsFailure, state.Kind, state.Inverted > 0f ? 1 : 0,
                 depthCm, speedCm);
         }

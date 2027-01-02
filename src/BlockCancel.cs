@@ -112,6 +112,8 @@ namespace ValheimQoL
 
         private static Attack lastTriggered, lastCancelled, unfrozenAttack;
         private static HitData activeBlockHit;
+        private static Character lastStaggerTarget;
+        private static int lastStaggerFrame = -1;
         private static bool wasBlocking, cancelRequested, queuePendingClear;
         private static bool suppressPrimaryChain, suppressSecondaryChain, chainSuppressedReported;
         private static bool orphanedRecovery, blockCrossfaded;
@@ -352,6 +354,8 @@ namespace ValheimQoL
         {
             lastTriggered = null;
             lastCancelled = null;
+            lastStaggerTarget = null;
+            lastStaggerFrame = -1;
             unfrozenAttack = null;
             activeBlockHit = null;
             wasBlocking = false;
@@ -966,11 +970,13 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(Character), "Stagger")]
         private static void RecordStagger(Character __instance, bool __state)
         {
-            if (__state) return;
+            if (__state || (ReferenceEquals(__instance, lastStaggerTarget) && lastStaggerFrame == Time.frameCount)) return;
             var player = Player.m_localPlayer;
             if (!player) return;
             int actor = __instance == player ? 1 : (activeBlockHit != null ? 2 : 0);
             if (actor == 0) return;
+            lastStaggerTarget = __instance;
+            lastStaggerFrame = Time.frameCount;
             int flags = Bit(wasBlocking || player.IsBlocking(), 1) |
                 Bit(player.InAttack(), 2) | Bit(IsAfterCancel(Time.timeAsDouble), 4);
             int hpPct = RoundClamped(__instance.GetHealthPercentage() * 100d, 0, 100);

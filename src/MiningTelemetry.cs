@@ -19,7 +19,7 @@ namespace ValheimQoL
         // MineRock stores each area under a text key. Hash the keys once.
         private static readonly int[] AreaKeys = BuildAreaKeys(256);
         // MineRock5 keeps health in a private list of a private type.
-        private static readonly System.Reflection.FieldInfo VeinAreas =
+        private static System.Reflection.FieldInfo veinAreas =
             AccessTools.Field(typeof(MineRock5), "m_hitAreas");
         private static readonly System.Reflection.FieldInfo VeinHealth =
             AccessTools.Field(AccessTools.Inner(typeof(MineRock5), "HitArea"), "m_health");
@@ -42,9 +42,18 @@ namespace ValheimQoL
         // Vanilla ignores hits on missing or already broken areas.
         private static bool IntactArea(MineRock5 vein, int index)
         {
-            var areas = VeinAreas.GetValue(vein) as System.Collections.IList;
-            if (areas == null || index < 0 || index >= areas.Count) return false;
-            return areas[index] != null && (float)VeinHealth.GetValue(areas[index]) > 0f;
+            if (veinAreas == null || VeinHealth == null) return false;
+            try
+            {
+                var areas = veinAreas.GetValue(vein) as System.Collections.IList;
+                if (areas == null || index < 0 || index >= areas.Count) return false;
+                return areas[index] != null && (float)VeinHealth.GetValue(areas[index]) > 0f;
+            }
+            catch (System.Exception)
+            {
+                veinAreas = null;
+                return false;
+            }
         }
 
         private static bool FromLocalPlayer(HitData hit)
@@ -86,10 +95,11 @@ namespace ValheimQoL
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(MineRock), "RPC_Hit")]
-        private static void BeforeRock(MineRock __instance, ZNetView ___m_nview, HitData __1, int __2,
-            out HitProbe __state)
+        private static void BeforeRock(MineRock __instance, ZNetView ___m_nview, Collider[] ___m_hitAreas,
+            HitData __1, int __2, out HitProbe __state)
         {
-            bool known = __2 >= 0 && __2 < AreaKeys.Length;
+            bool known = __2 >= 0 && __2 < AreaKeys.Length &&
+                ___m_hitAreas != null && __2 < ___m_hitAreas.Length && ___m_hitAreas[__2];
             __state = Begin(___m_nview, known ? __1 : null, __instance.m_minToolTier, false, known ? AreaKeys[__2] : 0);
         }
 
@@ -103,14 +113,16 @@ namespace ValheimQoL
         private static void BeforeVein(MineRock5 __instance, ZNetView ___m_nview, HitData __1, int __0,
             out HitProbe __state)
         {
-            var hit = IntactArea(__instance, __0) ? __1 : null;
-            __state = Begin(___m_nview, hit, __instance.m_minToolTier, false, 0);
+            __state = new HitProbe();
+            if (!Diagnostics.Allows(DiagEvent.ToolTooWeak) || !IntactArea(__instance, __0)) return;
+            __state = Begin(___m_nview, __1, __instance.m_minToolTier, false, 0);
         }
 
         // True only when this hit broke the area.
         [HarmonyPostfix, HarmonyPatch(typeof(MineRock5), "DamageArea")]
-        private static void AfterVein(int __0, bool __result, HitProbe __state)
+        private static void AfterVein(MineRock5 __instance, int __0, bool __result, HitProbe __state)
         {
+            if (__state.Live && !__result && !IntactArea(__instance, __0)) return;
             Finish(__state, Rock, __0, __result);
         }
 

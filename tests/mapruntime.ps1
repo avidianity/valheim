@@ -339,9 +339,16 @@ public static class MapScenario {
         canonical.Revision=1;
         foreach(int delay in new[]{2,5,15,15,2}) {
             int joins=srv.Count("Join");
+            Minimap.PinData naming=null;
+            if(joins==1) {
+                naming=map.AddPin(shared.Position,Minimap.PinType.Icon1,"",true,false);
+                Run(pins,"Placed",map,naming);
+                map.m_namePin=naming;
+            }
             srv.Receive("Begin",-1);
             srv.Receive("Begin",-1);
-            Check(!MapSync.Ready && map.m_namePin==null,"Reset left shared editor open");
+            Check(!MapSync.Ready && map.m_namePin==null,"Reset left shared or draft editor open");
+            if(naming!=null) Check(!map.m_pins.Contains(naming),"Reset left unsaved draft pin");
             Tick(Time.unscaledTime+delay-0.5f);
             Check(srv.Count("Join")==joins,"Premature rejoin");
             Tick(Time.unscaledTime+0.5f);

@@ -240,7 +240,8 @@ namespace ValheimQoL
             if (!requestedDebt) return;
             requestedDebt = false;
             var player = Player.m_localPlayer;
-            if (Time.time - requestedAt > DebtSeconds || !player || !ZNetScene.instance) return;
+            if (Time.time - requestedAt > DebtSeconds || !player || !ZNetScene.instance || !ZNetScene.instance.enabled)
+                return;
             if (Vector3.Distance(player.transform.position, center) <= player.m_maxPlaceDistance + 5f)
                 AddRemoveDebt(player);
         }
@@ -381,12 +382,15 @@ namespace ValheimQoL
             if (Loaded.Count == 0) ReleaseGold();
         }
 
+        [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "Shutdown")]
+        private static void ShutdownWorld(ZNetScene __instance) { ClearWorld(__instance); }
+
         [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "OnDestroy")]
         private static void ClearWorld(ZNetScene __instance)
         {
             if (ZNetScene.instance && !ReferenceEquals(ZNetScene.instance, __instance)) return;
             // Leaving the world destroys every crop. That is not an uproot.
-            foreach (var patch in Loaded) patch.requestedDebt = false;
+            foreach (var patch in Loaded) if (patch) patch.requestedDebt = false;
             Loaded.Clear();
             ReleaseGold();
         }

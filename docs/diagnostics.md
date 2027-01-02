@@ -67,7 +67,7 @@ turnaround includes batching and server saves.
 | SessionStart, SessionEnd | Role (solo 0, host 1, client 2), feature bits |
 | SessionHealth | Managed heap MiB, cumulative generation-zero collections |
 | PeerJoined, PeerLeft | Connection number |
-| UploadReceived | Connection number, accepted records written, filtered records dropped by server level |
+| UploadReceived | Connection number, accepted records written, records filtered by server level or rejected by writer (remote writer rejections also increment `summary.dropped` and `DiagnosticsDropped`) |
 | UploadSent, UploadDropped, DiagnosticsDropped | Records sent, discarded on transport or suppressed locally, respectively |
 | PacketRejected | Connection number, reason (malformed 1, rate limit 2) |
 | DiagnosticConnectionFailure | Local failure during registration 1, server offer 2 or client acceptance 3 |
@@ -79,7 +79,7 @@ turnaround includes batching and server saves.
 | InventoryIntegrity | Phase (save 1, restore 2, transfer 3, death 4), flags (invalid stack 1, bounds 2, overlap 4, quantities 8), units before and after |
 | InventoryFailure | Phase as above |
 | GraveFit | Result (no space 0, fits 1, overweight 2), bag stacks, grave stacks, slots enabled |
-| FirstPerson | Enabled 1 or disabled 0, exit reason (0 toggle, 1 build camera, 2 unavailable, 3 missing eye, 4 missing visual, 5 camera destroy), 0, hidden renderer count |
+| FirstPerson | Enabled 1 or disabled 0, exit reason (0 toggle, 1 build camera, 2 unavailable or missing eye, 3 camera path bypassed, 4 missing visual, 5 camera destroy, 6 feature disabled), 0, hidden renderer count |
 | BuildCamera | Enabled 1 or disabled 0, automatic exit 1, exit reason (0 toggle, 1–5 automatic exit cause), peak travel distance in cm |
 | CameraFrames | Frames, mean and peak frame microseconds, frames over 50 ms |
 | CameraClip | Near plane in millimetres, changes, hidden renderer count (Debug) |
@@ -111,8 +111,8 @@ turnaround includes batching and server saves.
 | CartWheelCorrection | Remote simulation steps that corrected wheel displacement of 10 cm or more |
 | CartRecovered | Owner recoveries following a native terrain lift |
 | BoatStabilized | Physics steps applying tilt correction beyond 35° |
-| BoatCapsized, BoatObstructed, BoatRecovered | Start of inversion, first deferred attempt per incident and successful owner recovery |
-| BoatDestroyed | Owner ship destruction: kind (Raft 1, Karve 2, Longship 3, Drakkar 4, other 0), state flags (onboard 1, inverted 2, moving 4, Ashlands boiling damage 8), depth below water in cm and hull speed in cm/s |
+| BoatCapsized, BoatObstructed, BoatRecovered | Start of inversion (re-armed past upright hysteresis), obstruction reason changes (`1..5`) and unattended 60 s yield (`6`), and successful owner recovery |
+| BoatDestroyed | Owner ship destruction: kind (Raft 1, Karve 2, Longship 3, Drakkar 4, other 0), state flags (onboard 1, inverted 2, propulsion active 4, Ashlands boiling effect active 8, blocked 16, failed 32), depth below water in cm and hull speed in cm/s |
 | BoatPhysicsFailure | Exception during a physics update. The affected ship falls back to vanilla until reloaded. |
 | BoatRecoveryTiming | Duration of each recovery attempt, including deferred attempts. Excludes the initial wait and normal sailing. |
 | BoatQueryFull | Attempts deferred because all 128 collision query slots filled. Repeated counts can indicate a crowded dock. |
@@ -140,10 +140,10 @@ turnaround includes batching and server saves.
 | PickupBlocked, EncumberedChanged | Manual pickup failed on local player (item hash, stack, empty slots, weight %) and encumbrance transitions (on/off, total weight, max carry weight, empty slots) |
 | BlockOutcome | Local `BlockAttack` outcome (1 block, 2 vanilla parry, 3 extended parry, 4 sub-tick parry, 5 guard-break/stagger, 6 failed), block timer ms (-1 sub-tick), incoming damage, flags (`statei` \| afterCancel 256 \| unlockCounter 512) |
 | BlockCancelDetail, BlockCancelRejected | Block-cancel execution (kind 1 windup / 2 post-hit / 3 orphaned, cooldown ms, `statei` + fallback/hitstop flags, normalized time permille) and denied cancel edge / cooldown-blocked start (reason 1–6, subflags, `statei`, remaining cooldown ms) |
-| CombatStagger, PlayerDeath | Stagger events (1 local player / 2 parried enemy, flags, HP %, stamina %) and local player deaths (`HitType`, total damage, state flags, biome) |
+| CombatStagger, PlayerDeath | Local stagger / parry stagger requests deduplicated per frame (1 local player / 2 parried enemy, flags, HP %, stamina %) and local player deaths (`HitType`, total damage, state flags, biome) |
 | BowClothHook, BowShot, BowAimAnomaly | MagicaCloth2 pre-simulation hook status (1 attached, 2 reattached, 3 field missing, 4 missing bones), steep bow shot pitch telemetry (raw deg×10, clamped deg×10, launch deg×10, flags), and unexpected Animator bone-restore anomaly count |
-| ArrowSurfaceSummary, MeleeAimSummary | 60-second 4-bucket tallies: arrow outcomes (ground/wood/stone recovered, creature recovered, water recovered, broken) and melee slope swings (swings, clamped at 75°, raycast overflow, missing-camera fallback) |
-| ActionSlowdownUnknown, CartDetach | Deduplicated unknown minor-action animator hashes (`shortNameHash`, `tagHash`, inTransition, next hash) and cart detach incidents (reason, base mass, haulers, speed cm/s) |
+| ArrowSurfaceSummary, MeleeAimSummary | Summary-interval (default 60 s) 4-bucket tallies: arrow outcomes (ground/wood/stone recovered, creature recovered, water recovered, broken) and melee slope swings (bucket A = all eligible swings; overlapping buckets B–D = clamped at 75°, raycast overflow, missing-camera fallback) |
+| ActionSpeedMaintained, ActionSlowdownUnknown, CartDetach | Per-invocation slowdown bypass count during eligible actions, deduplicated unknown minor-action animator hashes (`shortNameHash`, `tagHash`, inTransition, next hash), and cart detach incidents (reason, base mass, haulers, speed cm/s) |
 | AccessDenied, AccessTimeout | Shared storage/machine/fire/planting access denials (scope 1 build / 2 craft / 3 deposit / 4 fuel / 5 plant, unified reason 1 invalid/unowned / 2 inUse/vehicle / 3 busy/loading/reserved / 4 outOfRange / 5 ward/private / 6 ineligible/notPlaced, target prefab hash, owner state 0 none / 1 local / 2 remote) and pending timeouts (scope 1–5, target prefab hash, waited ms, last state) |
 | BuildResult, CraftResult | Chest-assisted hammer placement outcomes (piece hash, outcome 1–6, chests used; cultivator planting reports via `PlantResult`) and crafting outcomes (item hash, quality, batches, result 1–7) |
 | ChestSaveFailed, SlotDeferred | Deferred chest save retry failure (chest item count) and dedicated-slot restore skipped on incompatible world or non-standard inventory (reason, stored count) |

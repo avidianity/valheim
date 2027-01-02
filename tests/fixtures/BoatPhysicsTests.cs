@@ -198,9 +198,14 @@ namespace ValheimQoL
             ship.occupied=false;
             Physics.obstacle=new GameObject("dock").AddComponent<Collider>();
             Check(!StepShip(args,1),"leaving ship does not yield before unattended obstruction timer starts");
-            Check(!StepShip(args,486),"unattended obstruction waits full 60s after reason>=2 begins");
-            Check(StepShip(args,1) && Diagnostics.samples[DiagEvent.BoatObstructed][1]==6,
-                "unattended obstruction yields after full 60s");
+            Check(!StepShip(args,480),"approaching 60s unattended obstruction");
+            ship.occupied=true;
+            Check(!StepShip(args,1),"sub-second boarding clears unattended obstruction timer");
+            ship.occupied=false;
+            Check(!StepShip(args,20),"timer restarted after brief boarding rather than yielding immediately");
+            Check(!StepShip(args,460),"restarted timer waits full 60s");
+            Check(StepShip(args,10) && Diagnostics.samples[DiagEvent.BoatObstructed][1]==6,
+                "unattended obstruction yields after full restarted 60s");
             Physics.obstacle=null;
         }
 
@@ -244,6 +249,14 @@ namespace ValheimQoL
             Check(Seen(DiagEvent.BoatPhysicsFailure)==before+1 && sample[0]==2 &&
                 sample[1]==0 && sample[2]==0 && sample[3]==200,"failure metric falls back depth to 0 while keeping speed");
             Check(StepShip(args,1) && Seen(DiagEvent.BoatPhysicsFailure)==before+1,"failed ship skips subsequent Protect calls");
+            int destroyedBefore=Seen(DiagEvent.BoatDestroyed);
+            Floating.fail=true;
+            Call(typeof(BoatPhysics),"RecordDestroyed",ship,ship.GetComponent<ZNetView>(),root,Ship.Speed.Stop,true,(GameObject)null);
+            Floating.fail=false;
+            var dSample=Diagnostics.samples[DiagEvent.BoatDestroyed];
+            Check(Seen(DiagEvent.BoatDestroyed)==destroyedBefore+1 && dSample[0]==2 &&
+                (dSample[1]&32)!=0 && dSample[2]==0 && dSample[3]==200,
+                "RecordDestroyed isolates water query errors and preserves speed/flags");
         }
 
         static void ShipPhysics()

@@ -692,9 +692,13 @@ namespace ValheimQoL
             SimulateStagger(t,enemy);
             Check(Seen(DiagEvent.CombatStagger)==stagBefore,"unrelated enemy stagger ignored");
             float bt=0.10f;
+            Time.frameCount++;
             SimulateBlockAttack(t,player,new HitData{totalDamage=10f},ref bt,true,true,null,enemy);
             st=Diagnostics.samples[DiagEvent.CombatStagger];
             Check(Seen(DiagEvent.CombatStagger)==stagBefore+1 && st[0]==2 && st[2]==80 && st[3]==35,"enemy parried stagger telemetry");
+            SimulateBlockAttack(t,player,new HitData{totalDamage=10f},ref bt,true,true,null,enemy);
+            Check(Seen(DiagEvent.CombatStagger)==stagBefore+1,"same-frame duplicate stagger suppressed");
+            Time.frameCount++;
             enemy.staggering=true;
             SimulateBlockAttack(t,player,new HitData{totalDamage=10f},ref bt,true,true,null,enemy);
             enemy.staggering=false;
@@ -703,6 +707,9 @@ namespace ValheimQoL
             SimulateStagger(t,player);
             player.staggering=false;
             Check(Seen(DiagEvent.CombatStagger)==stagBefore+1,"already-staggering local player not double-counted");
+            Time.frameCount++;
+            SimulateStagger(t,player);
+            Check(Seen(DiagEvent.CombatStagger)==stagBefore+2,"next-frame player stagger recorded");
             var savedLocal=Player.m_localPlayer;Player.m_localPlayer=null;
             SimulateStagger(t,enemy);
             Player.m_localPlayer=savedLocal;

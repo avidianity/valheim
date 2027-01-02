@@ -125,6 +125,7 @@ class ZNet:Component {
 }
 class ZNetScene:Component {
     public static ZNetScene instance;
+    public bool enabled=true;
     public readonly Dictionary<string,GameObject> prefabs=new Dictionary<string,GameObject>();
     public GameObject GetPrefab(string id){GameObject found;return prefabs.TryGetValue(id,out found)?found:null;}
     public void Destroy(GameObject target){target.GetComponent<ZNetView>().data=null;}
@@ -140,11 +141,12 @@ class HitData {
     }
 }
 class Hittable:Component {public int m_minToolTier=1;}
-class MineRock:Hittable {}
+class MineRock:Hittable {public Collider[] m_hitAreas;}
 class MineRock5:Hittable {
     class HitArea {public float m_health;}
     List<HitArea> m_hitAreas=new List<HitArea>();
     public void Fill(params float[] health){m_hitAreas.AddRange(health.Select(h=>h<0?null:new HitArea{m_health=h}));}
+    public void Break(int index){m_hitAreas[index].m_health=0f;}
     public void Forget(){m_hitAreas=null;}
 }
 class TreeBase:Hittable {}
@@ -371,14 +373,16 @@ namespace ValheimQoL {
             Only(DiagEvent.ToolTooWeak,50,0,1,0,"dedicated server");
             Reset();
         }
-        static void StrikeArea(int area,float left,bool destroyObject){
+        static void StrikeArea(int area,float left,bool destroyObject,int count=6){
             ZNetView view;
             var rock=Make<MineRock>(out view);
-            var args=new object[]{rock,view,new HitData{m_toolTier=3},area,null};
+            var areas=count>0?Enumerable.Range(0,count).Select(_=>new GameObject().AddComponent<Collider>()).ToArray():null;
+            rock.m_hitAreas=areas;
+            var args=new object[]{rock,view,areas,new HitData{m_toolTier=3},area,null};
             Call(Mining,"BeforeRock",args);
             view.data.floats[("Health"+area).GetStableHashCode()]=left;
             if(destroyObject)view.data=null;
-            Call(Mining,"AfterRock",view,area,args[4]);
+            Call(Mining,"AfterRock",view,area,args[5]);
         }
         static void TestRocks(){
             StrikeArea(4,10,false);
@@ -390,6 +394,8 @@ namespace ValheimQoL {
             Hits("3,0,0,0","rock hits");
             StrikeArea(-1,0,false);
             StrikeArea(256,0,false);
+            StrikeArea(6,0,false,6);
+            StrikeArea(1,0,false,0);
             Silent("invalid rock areas");
             Hits("0,0,0,0","invalid areas are not counted");
             TestVeins();
@@ -410,8 +416,33 @@ namespace ValheimQoL {
             foreach(int area in new[]{0,2,-1,3})foreach(short tier in new short[]{0,3})
                 StrikeVein(area,HitData.HitType.Undefined,false,tier);
             StrikeVein(1,HitData.HitType.Undefined,false,3,true);
+            TestVeinGuards();
             Silent("stale vein areas");
             Hits("0,0,0,0","stale vein areas are not counted");
+        }
+        static void TestVeinGuards(){
+            // Stale health refreshed inside DamageArea (already broken) must not log.
+            ZNetView view;
+            var vein=Make<MineRock5>(out view);
+            vein.Fill(0,20,-1);
+            var args=new object[]{vein,view,new HitData{m_toolTier=3},1,null};
+            Call(Mining,"BeforeVein",args);
+            vein.Break(1);
+            Call(Mining,"AfterVein",vein,1,false,args[4]);
+            // Diagnostics disabled bypasses reflection before touching vein fields.
+            Diagnostics.enabled=false;
+            var offArgs=new object[]{null,view,new HitData{m_toolTier=3},1,null};
+            Call(Mining,"BeforeVein",offArgs);
+            Diagnostics.enabled=true;
+            // Reflection fault disables vein probe safely without throwing.
+            var field=AccessTools.Field(Mining,"veinAreas");
+            var saved=field.GetValue(null);
+            try {
+                var badArgs=new object[]{null,view,new HitData{m_toolTier=3},1,null};
+                Call(Mining,"BeforeVein",badArgs);
+                Check(field.GetValue(null)==null,"veinAreas cleared after reflection failure");
+                Call(Mining,"BeforeVein",args);
+            } finally { field.SetValue(null,saved); }
         }
         static void StrikeVein(int area,HitData.HitType type,bool broke,short tier=3,bool unloaded=false){
             ZNetView view;
@@ -420,7 +451,7 @@ namespace ValheimQoL {
             if(unloaded)vein.Forget();
             var args=new object[]{vein,view,new HitData{m_toolTier=tier,m_hitType=type},area,null};
             Call(Mining,"BeforeVein",args);
-            Call(Mining,"AfterVein",area,broke,args[4]);
+            Call(Mining,"AfterVein",vein,area,broke,args[4]);
         }
 
         static void Swing(Humanoid who,Item weapon,float after){
@@ -750,6 +781,15 @@ namespace ValheimQoL {
             Leave(ZNetScene.instance);
             Destroyed(patch);
             Debt(0,"leaving the world");
+            patch=Ask(1,1);
+            Call(Patch,"ShutdownWorld",ZNetScene.instance);
+            Destroyed(patch);
+            Debt(0,"scene shutdown cleared pending debt");
+            patch=Ask(1,1);
+            ZNetScene.instance.enabled=false;
+            Destroyed(patch);
+            ZNetScene.instance.enabled=true;
+            Debt(0,"scene shutdown disabled ZNetScene");
             patch=Ask(1,1);
             patch.GetComponent<ZNetView>().data.owner=1;
             Call(Patch,"TryUproot",patch,player);

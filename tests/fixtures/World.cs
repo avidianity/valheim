@@ -50,7 +50,7 @@ class ZNet : MonoBehaviour {
 }
 class Trader { public class TradeItem { public string m_incrementKey; } }
 class StoreGui { }
-class ZNetScene : Component {
+class ZNetScene : MonoBehaviour {
     public GameObject removed;
     public void Destroy(GameObject go){removed=go;}
     public static ZNetScene instance;

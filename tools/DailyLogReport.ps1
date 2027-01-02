@@ -71,7 +71,7 @@ $labels=@{
     ToolTooWeak='prefab tier minTier localAttacker'; ToolBroken='itemHash quality maxDurability skill'
     PickupBlocked='itemHash stack emptySlots weightPercent'; EncumberedChanged='encumbered weight maxWeight emptySlots'
     PlayerDeath='hitType damage flags biome'; PlantResult='prefab placementStatus flags biome'
-    ResourceHit='rock treeLog other tooHard'; QuickDeposit='target stacks remaining reason'
+    ResourceHit='rock treeLog other tooHard'; QuickDeposit='target moved remainingStacks reason'
     RepairAll='repaired total skipped status'; InventoryTake='sourceBefore sourceAfter packBefore packAfter'
     InventoryDeath='stacksBefore stacksAfter unitsBefore unitsAfter'; GraveFit='result bag grave slots'
     BoatDestroyed='kind flags depthCm speedCm/s'; CartCoopAssist='previousHaulers haulers baseMass effectiveMass'
@@ -272,12 +272,23 @@ function Update-Domain($Row,$Stream) {
     $report.Mining.TooHard+=$Row.d
 }
 
+function Test-IntField($Value) {
+    $Value -is [int] -or ($Value -is [long] -and $Value -ge [int]::MinValue -and $Value -le [int]::MaxValue)
+}
+
+function Test-UtcField($Row) {
+    if (!$Row.PSObject.Properties['utc']) { return $false }
+    if ($Row.utc -is [DateTime]) { $Row.utc=$Row.utc.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    $Row.utc -is [string] -and [bool]$Row.utc
+}
+
 function Test-RequiredFields($Row) {
-    foreach ($field in 'session','event','level','utc') {
+    foreach ($field in 'session','event','level') {
         if (!$Row.PSObject.Properties[$field] -or $Row.$field -isnot [string] -or !$Row.$field) { return $false }
     }
+    if (!(Test-UtcField $Row)) { return $false }
     foreach ($field in 'peer','a','b','c','d') {
-        if (!$Row.PSObject.Properties[$field] -or $Row.$field -isnot [int]) { return $false }
+        if (!$Row.PSObject.Properties[$field] -or !(Test-IntField $Row.$field)) { return $false }
     }
     $Row.level -in 'error','warn','info','debug'
 }
@@ -286,7 +297,7 @@ function Test-RowFields($Row) {
     if (!(Test-RequiredFields $Row)) { return $false }
     foreach ($field in 'count','age','seq') {
         if (!$Row.PSObject.Properties[$field]) { $Row | Add-Member NoteProperty $field $null }
-        if ($null -ne $Row.$field -and $Row.$field -isnot [int]) { return $false }
+        if ($null -ne $Row.$field -and !(Test-IntField $Row.$field)) { return $false }
     }
     $true
 }

@@ -106,7 +106,7 @@ function Test-Domains($Report) {
     Assert-Equal $Report.Mining.TooHard 7 'hard targets'
     Assert-Equal $Report.Mining.Events.ToolTooWeak.Count 1 'weak tools'
     Assert-Equal $Report.Storage.Events.AccessTimeout.Count 1 'timeouts'
-    Assert-Equal $Report.Storage.Events.QuickDeposit.Detail 'target=cart/sled stacks=14 remaining=0 reason=0' 'deposit'
+    Assert-Equal $Report.Storage.Events.QuickDeposit.Detail 'target=cart/sled moved=14 remainingStacks=0 reason=0' 'deposit'
     Assert-Equal $Report.Vehicles.Events.CartCoopAssist.Count 1 'cart assist'
     Assert-Equal ($Report.Vehicles.Events.BoatDestroyed.Detail -match 'Longship') $true 'boat type'
     Assert-Equal $Report.Performance.P99FrameMs 20 'p99'
@@ -181,6 +181,13 @@ function Test-FieldLayouts {
         $row.event=$key
         Assert-Equal ((Format-Payload $row) -match 'RaspberryBush') $true $key
     }
+    $ps7=[pscustomobject]@{
+        session='0123456789abcdef0123456789abcdef'; event='Startup'; level='info'
+        utc=[DateTime]::new(2026,3,1,0,0,0,[DateTimeKind]::Utc)
+        peer=[long]0; a=[long]1; b=[long]0; c=[long]0; d=[long]0; count=[long]2; age=[long]5; seq=[long]1
+    }
+    Assert-Equal (Test-RowFields $ps7) $true 'PowerShell 7 JSON types'
+    Assert-Equal $ps7.utc '2026-03-01T00:00:00Z' 'DateTime utc normalized'
 }
 
 function Test-Formats {

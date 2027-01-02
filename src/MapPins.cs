@@ -85,6 +85,11 @@ namespace ValheimQoL
         {
             var editing = (Pin)Editing.GetValue(owner);
             provisionalMap = owner;
+            if (editing != null && Drafts.Contains(editing))
+            {
+                HideInput.Invoke(owner, new object[] { false });
+                owner.RemovePin(editing);
+            }
             foreach (var entry in Entries.Values)
             {
                 var pin = entry.Local;

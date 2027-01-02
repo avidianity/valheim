@@ -285,7 +285,9 @@ namespace ValheimQoL
         {
             bool deferred = code == DiagEvent.ChestWaiting;
             var target = deferred ? BuildChests.PendingSource : null;
-            if (target != waiting) requestedAt = Time.unscaledTime;
+            int scope = activePlanting ? 5 : 1;
+            if (target != waiting || waitingScope != scope) requestedAt = Time.unscaledTime;
+            waitingScope = scope;
             waiting = target;
             Result(deferred ? 5 : 4, 0);
             Diagnostics.Count(code);
@@ -293,6 +295,8 @@ namespace ValheimQoL
             player.Message(MessageHud.MessageType.TopLeft, reason);
             return false;
         }
+
+        private static int waitingScope;
 
         // Placement is manual. Observe the outstanding request without replaying the action.
         [HarmonyPostfix, HarmonyPatch(typeof(Player), "UpdateHover")]
@@ -305,13 +309,13 @@ namespace ValheimQoL
             var view = chest.GetComponent<ZNetView>();
             if (!view || !view.IsValid()) return;
             if (view.IsOwner() && ChestState.Current(chest, view.GetZDO().DataRevision)) return;
-            Diagnostics.Event(DiagEvent.AccessTimeout, 1, view.GetZDO().GetPrefab(),
+            Diagnostics.Event(DiagEvent.AccessTimeout, waitingScope, view.GetZDO().GetPrefab(),
                 (int)Math.Min(60000f, (Time.unscaledTime - requestedAt) * 1000f), view.IsOwner() ? 2 : 1);
         }
 
         private static void Result(int outcome, int used)
         {
-            if (!ReferenceEquals(attempted, null))
+            if (!activePlanting && !ReferenceEquals(attempted, null))
                 Diagnostics.Event(DiagEvent.BuildResult, (attempted.m_name ?? "").GetStableHashCode(), outcome, used, 0);
             attempted = null;
         }
@@ -331,20 +335,16 @@ namespace ValheimQoL
                 Result(3, 0);
                 return;
             }
-            Debit(charges);
-            int used = 0;
-            for (int i = 0; i < charges.Count; i++)
-                if (!HasLaterDraw(charges, i)) used++;
+            int used = Debit(charges);
             Result(2, used);
             Diagnostics.Count(activePlanting ? DiagEvent.PlantPaid : DiagEvent.BuildPlaced);
         }
 
-        private static void ApplyDraw(BuildPayment.Draw draw, bool defer, ref HashSet<Inventory> deferred)
+        private static void ApplyDraw(BuildPayment.Draw draw, HashSet<Inventory> deferred)
         {
-            if (defer) (deferred ?? (deferred = new HashSet<Inventory>())).Add(draw.Source);
+            deferred.Add(draw.Source);
             int before = Measure(draw);
-            Remove(draw, defer);
-            if (!defer && deferred != null) deferred.Remove(draw.Source);
+            Remove(draw);
             Diagnostics.Count(DiagEvent.ChestDebit);
             if (before < 0) return;
             int after = Measure(draw);
@@ -359,28 +359,29 @@ namespace ValheimQoL
             catch (Exception)
             {
                 try { source.m_onChanged(); }
-                catch (Exception error)
-                {
-                    Diagnostics.Event(DiagEvent.BuildFailure, 3);
-                    Diagnostics.Event(DiagEvent.ChestSaveFailed, source.NrOfItems(), 0, 0, 0);
-                    Plugin.Log.LogError(error);
-                }
+                catch (Exception error) { ReportSaveFailure(source, error); }
             }
+        }
+
+        private static void ReportSaveFailure(Inventory source, Exception error)
+        {
+            Diagnostics.Event(DiagEvent.ChestSaveFailed, source.NrOfItems(), 0, 0, 0);
+            Plugin.Log.LogError(error);
         }
 
         private static void FlushDeferred(HashSet<Inventory> deferred)
         {
-            if (deferred == null) return;
             foreach (var source in deferred) SaveDeferredSource(source);
         }
 
-        internal static void Debit(List<BuildPayment.Draw> charges)
+        internal static int Debit(List<BuildPayment.Draw> charges)
         {
-            HashSet<Inventory> deferred = null;
+            var deferred = new HashSet<Inventory>();
             try
             {
                 for (int i = 0; i < charges.Count; i++)
-                    ApplyDraw(charges[i], HasLaterDraw(charges, i), ref deferred);
+                    ApplyDraw(charges[i], deferred);
+                return deferred.Count;
             }
             finally
             {
@@ -389,23 +390,9 @@ namespace ValheimQoL
             }
         }
 
-        private static bool HasLaterDraw(List<BuildPayment.Draw> charges, int index)
+        // Save callbacks must see the complete debit across every source.
+        private static void Remove(BuildPayment.Draw draw)
         {
-            var source = charges[index].Source;
-            for (int i = index + 1; i < charges.Count; i++)
-                if (charges[i].Source == source) return true;
-            return false;
-        }
-
-        // Defer Inventory.m_onChanged (Container.Save + ZDO serialization) until
-        // the final draw from each chest in a multi-material debit.
-        private static void Remove(BuildPayment.Draw draw, bool deferChanged)
-        {
-            if (!deferChanged)
-            {
-                draw.Source.RemoveItem(draw.Name, draw.Amount, draw.Quality, true);
-                return;
-            }
             var onChanged = draw.Source.m_onChanged;
             draw.Source.m_onChanged = null;
             try { draw.Source.RemoveItem(draw.Name, draw.Amount, draw.Quality, true); }

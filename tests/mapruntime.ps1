@@ -24,7 +24,7 @@ namespace HarmonyLib {
     static class Priority { public const int High = 600; }
     static class AccessTools {
         public static FieldInfo Field(Type t,string name) { return t.GetField(name); }
-        public static MethodInfo Method(Type t,string name) { return t.GetMethod(name); }
+        public static MethodInfo Method(Type t,string name,Type[] args=null) { return args==null?t.GetMethod(name):t.GetMethod(name,args); }
     }
 }
 namespace BepInEx { static class Paths { public static string ConfigPath; } }
@@ -62,6 +62,7 @@ namespace UnityEngine {
         public float x,y,z;
         public Vector3(float a,float b,float c) { x=a; y=b; z=c; }
         public float sqrMagnitude { get { return x*x+y*y+z*z; } }
+        public static float Distance(Vector3 a,Vector3 b) { return (float)Math.Sqrt(new Vector3(a.x-b.x,a.y-b.y,a.z-b.z).sqrMagnitude); }
         public override bool Equals(object other) { return other is Vector3 && this==(Vector3)other; }
         public override int GetHashCode() { return x.GetHashCode() ^ y.GetHashCode() ^ z.GetHashCode(); }
         public static bool operator ==(Vector3 a,Vector3 b) { return a.x==b.x && a.y==b.y && a.z==b.z; }
@@ -171,6 +172,7 @@ class Minimap : UnityEngine.Object {
     public bool[] m_visibleIconTypes=new bool[9];
     public List<PinData> m_pins=new List<PinData>();
     public PinData m_namePin,closest;
+    public void HidePinTextInput(bool delay) { m_namePin=null; }
     public PinData GetClosestPinToCursor() { return closest; }
     public Func<PinData> openEditor;
     public void ShowPinNameInput(Vector3 pos) { m_namePin=openEditor(); }
@@ -233,6 +235,7 @@ class ZNetPeer {
     public bool IsReady() { return ready; }
 }
 class ZNet : UnityEngine.Object {
+    public bool enabled = true;
     public static ZNet instance;
     public bool host,failServer;
     public long world;
@@ -323,6 +326,37 @@ public static class MapScenario {
     }
     static SharedPin NewPin(string name) {
         return new SharedPin { Name=name,Type=2,Id=Guid.NewGuid().ToString("N"),Position=new Vector3(1,2,3) };
+    }
+    static void TestRejoin(ZRpc srv,Minimap map) {
+        var shared=NewPin("Shared");
+        MapPins.Apply(map,shared);
+        map.m_namePin=map.m_pins.Single();
+        var draft=map.AddPin(shared.Position,Minimap.PinType.Icon1,"Waiting",true,false);
+        Run(pins,"Placed",map,draft);
+        draft.m_save=true;
+        Tick(21);
+        var canonical=LastPin(srv);
+        canonical.Revision=1;
+        foreach(int delay in new[]{2,5,15,15,2}) {
+            int joins=srv.Count("Join");
+            srv.Receive("Begin",-1);
+            srv.Receive("Begin",-1);
+            Check(!MapSync.Ready && map.m_namePin==null,"Reset left shared editor open");
+            Tick(Time.unscaledTime+delay-0.5f);
+            Check(srv.Count("Join")==joins,"Premature rejoin");
+            Tick(Time.unscaledTime+0.5f);
+            Check(srv.Count("Join")==joins+1,"Missed rejoin");
+            srv.Receive("Begin",65536);
+            if(joins==4) srv.Receive("Loaded");
+        }
+        var distant=NewPin(canonical.Name);
+        distant.Type=canonical.Type;
+        distant.Position=new Vector3(2,2,3);
+        MapPins.Apply(map,distant);
+        Check(draft.m_save && map.m_pins.Count==2,"Distant marker adopted");
+        canonical.Position=new Vector3(1.001f,2,3);
+        MapPins.Apply(map,canonical);
+        Check(map.m_pins.Count==2 && map.m_pins.Contains(draft) && !draft.m_save,"Unacknowledged proposal duplicated");
     }
     static void Host() {
         ZNet.instance=new ZNet {host=true,world=123};
@@ -675,6 +709,12 @@ public static class MapScenario {
         dropOnArea.broken=false;
         dropOnArea.Receive("Area",MapWire.Area(0,new byte[]{16}));
         Check((int)dropOnArea.Last("Begin")[0]==-1,"Stranded peer not told to re-subscribe");
+        int notices=dropOnArea.Count("Begin");
+        dropOnArea.Receive("Area",MapWire.Area(0,new byte[]{16}));
+        Check(dropOnArea.Count("Begin")==notices,"Repeated reset during cooldown");
+        Time.unscaledTime+=2.1f;
+        dropOnArea.Receive("Area",MapWire.Area(0,new byte[]{16}));
+        Check(dropOnArea.Count("Begin")==notices+1,"Reset cooldown never expired");
 
         // OnShutdown ignores foreign ZNet instances and closes the active instance; Shutdown also closes cleanly.
         Run(typeof(MapSync),"OnShutdown",new ZNet());
@@ -693,12 +733,14 @@ public static class MapScenario {
         MapSync.Register(ZNet.instance,reconnectPeer);
         Player.m_localPlayer=new Player();
         Minimap.instance=new Minimap();
+        ZNet.instance.enabled=false;
+        Tick(20);
+        Check(srv.Count("Join")==0,"Disabled network joined map");
+        ZNet.instance.enabled=true;
         Tick(20.1f);
         srv.Receive("Begin",65536);
         Check(MapSync.Ready,"Client did not accept initial Begin");
-        srv.Receive("Begin",-1);
-        Check(!MapSync.Ready,"Begin(-1) did not reset stranded client for rejoin");
-        srv.Receive("Begin",-1); // no-op when not Ready
+        TestRejoin(srv,Minimap.instance);
         Close();
 
         // Unexpected Tick exception stops sync cleanly.

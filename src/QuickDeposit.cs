@@ -128,11 +128,11 @@ namespace ValheimQoL
         // the same input and recheck capacity before moving any items.
         private static void Grant(Component target, ZNetView view, long sender)
         {
-            if (!CanGrant(target, view, sender)) { Denied(target, view, 5); return; }
+            if (!CanGrant(target, view, sender)) { Denied(target, view, 1); return; }
             var player = BuildChests.Requester(sender);
             if (!Allowed(target, view, player)) return;
             var zdo = view.GetZDO();
-            if (ChestBusy(target, zdo, sender)) { Denied(target, view, 2); return; }
+            if (ChestBusy(target, zdo, sender)) { Denied(target, view, 3); return; }
             ZDOMan.instance.ForceSendZDO(sender, zdo.m_uid);
             zdo.SetOwner(sender);
         }
@@ -149,12 +149,12 @@ namespace ValheimQoL
         internal static bool Allowed(Component target, ZNetView view, Player player)
         {
             if (!player || player.IsDead() || player.IsTeleporting() || player.GetPlayerID() == 0)
-                return Denied(target, view, 5);
-            if (!InRange(target, player)) return Denied(target, view, 1);
-            if (!BuildChests.WardAccess(player, target.transform.position)) return Denied(target, view, 4);
+                return Denied(target, view, 1);
+            if (!InRange(target, player)) return Denied(target, view, 4);
+            if (!BuildChests.WardAccess(player, target.transform.position)) return Denied(target, view, 5);
             if (target is Container) return Accessible((Container)target, view, player);
             var wagon = view.GetComponent<Vagon>();
-            return !wagon || !wagon.InUse() || Denied(target, view, 3);
+            return !wagon || !wagon.InUse() || Denied(target, view, 2);
         }
 
         private static bool InRange(Component target, Player player)
@@ -180,10 +180,10 @@ namespace ValheimQoL
         private static bool Accessible(Container chest, ZNetView view, Player player)
         {
             if (!VehicleAvailable(chest, view) || chest.IsInUse() || view.GetZDO().GetInt(ZDOVars.s_inUse, 0) != 0)
-                return Denied(chest, view, 3);
+                return Denied(chest, view, 2);
             var piece = view.GetComponent<Piece>();
-            return (piece && piece.IsPlacedByPlayer() && chest.GetInventory() != null &&
-                CheckAccess(chest, player.GetPlayerID())) || Denied(chest, view, 4);
+            if (!piece || !piece.IsPlacedByPlayer() || chest.GetInventory() == null) return Denied(chest, view, 6);
+            return CheckAccess(chest, player.GetPlayerID()) || Denied(chest, view, 5);
         }
 
         private static bool IsCachedStorage(Container chest)
@@ -264,7 +264,7 @@ namespace ValheimQoL
         {
             if (Plugin.DepositKey == KeyCode.None || __instance != Player.m_localPlayer) return;
             bool pressed = ZInput.GetKeyDown(Plugin.DepositKey, false);
-            if (!pressed && !pending) return;
+            if (!pressed && ReferenceEquals(pending, null)) return;
             try { Handle(__instance, pressed); }
             catch (Exception e)
             {
@@ -285,7 +285,7 @@ namespace ValheimQoL
                 return true;
             }
             hoverLostAt = 0f;
-            Diagnostics.Event(DiagEvent.DepositCancelled, now >= until ? 4 : 1);
+            Diagnostics.Event(DiagEvent.DepositCancelled, now >= until ? 2 : 1);
             return false;
         }
 
@@ -305,13 +305,13 @@ namespace ValheimQoL
             if (!previous) return false;
             if (pressed)
             {
-                if (input != previous) Diagnostics.Event(DiagEvent.DepositCancelled, allowed ? 3 : 2);
+                if (input != previous) Diagnostics.Event(DiagEvent.DepositCancelled, 3);
                 return false;
             }
             if (!allowed)
             {
                 hoverLostAt = 0f;
-                Diagnostics.Event(DiagEvent.DepositCancelled, 2);
+                Diagnostics.Event(DiagEvent.DepositCancelled, 3);
                 return true;
             }
             if (input == previous) return false;
@@ -319,17 +319,29 @@ namespace ValheimQoL
             return true;
         }
 
-        private static void Handle(Player player, bool pressed)
+        private static Component TakePending()
         {
             var previous = pending;
             pending = null;
+            if (!ReferenceEquals(previous, null) && !previous)
+            {
+                hoverLostAt = 0f;
+                Diagnostics.Event(DiagEvent.DepositCancelled, 4);
+                return null;
+            }
+            return previous;
+        }
+
+        private static void Handle(Player player, bool pressed)
+        {
+            var previous = TakePending();
             bool allowed = CanDeposit();
             var input = allowed ? Target(player.GetHoverObject()) : null;
             if (ConsumePendingMismatch(previous, input, allowed, pressed)) return;
             hoverLostAt = 0f;
             if (!input || (!pressed && input != previous)) return;
             if (pressed) consumedFrame = Time.frameCount;
-            if (player.InAttack() || player.InDodge()) { KeepDuringAction(player, previous); return; }
+            if (player.InAttack() || player.InDodge()) { KeepDuringAction(player, input == previous ? previous : null); return; }
             Deposit(player, input, pressed);
         }
 
@@ -354,7 +366,7 @@ namespace ValheimQoL
             targetKind = StorageKind(input as Container);
             Component root = input is Switch ? (Component)MachineAt((Switch)input) : input;
             var view = (ZNetView)(root is Container ? ChestView : MachineView).GetValue(root);
-            if (!(HasValidView(view) ? Allowed(root, view, player) : Denied(root, view, 5)))
+            if (!(HasValidView(view) ? Allowed(root, view, player) : Denied(root, view, 1)))
             {
                 Diagnostics.Count(DiagEvent.DepositBlocked);
                 player.Message(MessageHud.MessageType.TopLeft, "Storage unavailable");

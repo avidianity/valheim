@@ -21,6 +21,9 @@ namespace ValheimQoL
         private const string Pin = "ValheimQoL.Map.Pin";
 
         private static readonly Dictionary<ZRpc, Subscriber> clients = new Dictionary<ZRpc, Subscriber>();
+        private static readonly Dictionary<ZRpc, double> retryAfter = new Dictionary<ZRpc, double>();
+        private static readonly double[] retryDelays = { 2, 5, 15 };
+        private static int retryIndex;
         private static readonly Queue<KeyValuePair<string, SharedPin>> localPins =
             new Queue<KeyValuePair<string, SharedPin>>();
 
@@ -48,7 +51,7 @@ namespace ValheimQoL
                 rpc.Register<int>(Begin, Accept);
                 rpc.Register<ZPackage>(CartMap.Channel, ReceiveCarts);
                 rpc.Register(ResendArea, sender => { if (sender == upstream && Ready) MapExploration.Resend(); });
-                rpc.Register(Loaded, sender => { if (sender == upstream) initialPins = true; });
+                rpc.Register(Loaded, SnapshotLoaded);
                 rpc.Register<string, ZPackage>(Resolution, Resolve);
             }
             rpc.Register<ZPackage>(Area, ReceiveArea);
@@ -137,6 +140,13 @@ namespace ValheimQoL
             CartMap.SubscriberJoined();
         }
 
+        private static void SnapshotLoaded(ZRpc sender)
+        {
+            if (sender != upstream || !Ready) return;
+            initialPins = true;
+            retryIndex = 0;
+        }
+
         private static void Accept(ZRpc rpc, int pixels)
         {
             if (rpc != upstream || !local || joiningPlayer == 0) return;
@@ -144,7 +154,8 @@ namespace ValheimQoL
             {
                 if (!Ready) return;
                 ResetClient();
-                nextJoin = 0;
+                nextJoin = Time.unscaledTimeAsDouble + retryDelays[retryIndex];
+                retryIndex = Math.Min(retryIndex + 1, retryDelays.Length - 1);
                 return;
             }
             if (Ready) return;
@@ -185,7 +196,7 @@ namespace ValheimQoL
         internal static void Tick()
         {
             var net = ZNet.instance;
-            if (!net || stopped) return;
+            if (!net || !net.enabled || stopped) return;
             try
             {
                 double now = Time.unscaledTimeAsDouble;
@@ -301,8 +312,16 @@ namespace ValheimQoL
             Subscriber client;
             if (clients.TryGetValue(rpc, out client)) return client.Allow(Time.unscaledTimeAsDouble, area);
             if (store != null && rpc != null && rpc.IsConnected() && FeatureHandshake.Matches(rpc))
-                TrySendBegin(rpc, -1);
+                RequestRejoin(rpc);
             return false;
+        }
+
+        private static void RequestRejoin(ZRpc rpc)
+        {
+            double next, now = Time.unscaledTimeAsDouble;
+            if (retryAfter.TryGetValue(rpc, out next) && now < next) return;
+            retryAfter[rpc] = now + 2;
+            TrySendBegin(rpc, -1);
         }
 
         private static void ReceiveArea(ZRpc rpc, ZPackage data)
@@ -487,6 +506,7 @@ namespace ValheimQoL
             waiting.Remove(__0);
             if (__0.m_rpc == null) return;
             clients.Remove(__0.m_rpc);
+            retryAfter.Remove(__0.m_rpc);
             if (upstream == __0.m_rpc) ResetClient();
         }
 
@@ -518,12 +538,15 @@ namespace ValheimQoL
             store = null;
             waiting.Clear();
             clients.Clear();
+            retryAfter.Clear();
+            retryIndex = 0;
             receipts.Clear();
             hostProposals.Clear();
             nextCommit = 0;
             stopped = false;
             nextSave = nextJoin = nextPins = nextWarning = 0;
             ResetClient();
+            MapPins.ClearProvisional();
         }
 
         private sealed class Subscriber

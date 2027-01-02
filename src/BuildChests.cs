@@ -10,9 +10,10 @@ namespace ValheimQoL
     {
         private const string CraftRequest = "ValheimQoL.RequestCraftChest";
         private const string PlantRequest = "ValheimQoL.RequestPlantChest";
+        private const string FuelRequest = "ValheimQoL.RequestFuelChest";
         private const string Request = "ValheimQoL.RequestBuildChest";
         private const float PlantRange = 20f;
-        private enum Scope { Build, Craft, Plant }
+        private enum Scope { Build = 1, Craft = 2, Fuel = 4, Plant = 5 }
         private static readonly HashSet<string> ChestPrefabs = new HashSet<string>
         {
             "piece_chest_wood", "piece_chest", "piece_chest_blackmetal", "piece_chest_grausten",
@@ -57,6 +58,7 @@ namespace ValheimQoL
             if (view.GetZDO().GetInt(ZDOVars.s_inUse, 0) != 0) Open.Add(view);
             InvalidateMenus();
             if (Plugin.ChestBuilding) view.Register(Request, sender => Grant(chest, piece, view, sender, Scope.Build));
+            if (Plugin.ChestBuilding) view.Register(FuelRequest, sender => Grant(chest, piece, view, sender, Scope.Fuel));
             if (Plugin.ChestCrafting) view.Register(CraftRequest, sender => Grant(chest, piece, view, sender, Scope.Craft));
             if (Plugin.ChestPlanting) view.Register(PlantRequest, sender => Grant(chest, piece, view, sender, Scope.Plant));
         }
@@ -149,6 +151,7 @@ namespace ValheimQoL
 
         private static string RequestFor(Scope scope)
         {
+            if (scope == Scope.Fuel) return FuelRequest;
             return scope == Scope.Craft ? CraftRequest : scope == Scope.Plant ? PlantRequest : Request;
         }
 
@@ -194,14 +197,15 @@ namespace ValheimQoL
         {
             if (!chest || !piece || !piece.IsPlacedByPlayer()) return 6;
             if (!view || !view.IsValid() || !view.HasOwner()) return 1;
-            if (!player || !Covered(ranges, chest.transform.position)) return 4;
+            if (!Covered(ranges, chest.transform.position)) return 4;
             return AccessReason(chest, view, player);
         }
 
         private static int AccessReason(Container chest, ZNetView view, Player player)
         {
             if (chest.IsInUse() || view.GetZDO().GetInt(ZDOVars.s_inUse, 0) != 0) return 2;
-            if (chest.m_privacy != Container.PrivacySetting.Public || chest.GetInventory() == null) return 6;
+            if (chest.m_privacy != Container.PrivacySetting.Public) return 5;
+            if (chest.GetInventory() == null) return 6;
             return WardAccess(player, chest.transform.position) ? 0 : 5;
         }
 
@@ -209,7 +213,7 @@ namespace ValheimQoL
         {
             bool valid = view && view.IsValid();
             int owner = valid && view.HasOwner() ? (view.IsOwner() ? 1 : 2) : 0;
-            Diagnostics.Event(DiagEvent.AccessDenied, scope == Scope.Craft ? 2 : 1, reason,
+            Diagnostics.Event(DiagEvent.AccessDenied, (int)scope, reason,
                 valid ? view.GetZDO().GetPrefab() : 0, owner);
             return false;
         }
@@ -281,9 +285,19 @@ namespace ValheimQoL
 
         internal static bool PrepareChest(Container chest, Player player, CraftingStation station, bool planting = false)
         {
+            return PrepareSource(chest, player, ScopeOf(station, planting), station);
+        }
+
+        internal static bool PrepareFuelChest(Container chest, Player player)
+        {
+            return PrepareSource(chest, player, Scope.Fuel, null);
+        }
+
+        private static bool PrepareSource(Container chest, Player player, Scope scope, CraftingStation station)
+        {
             if (!chest || player != Player.m_localPlayer) return false;
             ZNetView view = chest.GetComponent<ZNetView>();
-            var scope = ScopeOf(station, planting);
+            if (!CanAccess(player)) return Denied(scope, view, 1);
             var ranges = ScopeRanges(player, scope, station);
             ChestEntry entry;
             int reason = Registered(chest, view, out entry) ? Eligibility(chest, entry.Piece, view, player, ranges) : 6;
@@ -339,7 +353,7 @@ namespace ValheimQoL
             }
             Player player = Requester(sender);
             var ranges = ScopeRanges(player, scope);
-            int reason = player ? Eligibility(chest, piece, view, player, ranges) : 1;
+            int reason = CanAccess(player) ? Eligibility(chest, piece, view, player, ranges) : 1;
             if (reason != 0)
             {
                 Denied(scope, view, reason);
@@ -348,7 +362,7 @@ namespace ValheimQoL
             }
             // Follow vanilla RPC_RequestOpen without opening the inventory UI.
             ZDO zdo = view.GetZDO();
-            if (Intent.Keep(chest.GetInventory(), zdo.GetOwner(), sender, Time.unscaledTime))
+            if (ChestState.IsLoading(chest) || Intent.Keep(chest.GetInventory(), zdo.GetOwner(), sender, Time.unscaledTime))
             {
                 Diagnostics.Count(DiagEvent.ChestBusy);
                 Denied(scope, view, 3);

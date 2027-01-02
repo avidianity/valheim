@@ -123,19 +123,20 @@ namespace ValheimQoL
                 Diagnostics.Event(DiagEvent.InventoryDeath, firstStacks, source.NrOfItems(), firstUnits, left);
             else
                 Diagnostics.Event(DiagEvent.InventoryTake, firstUnits, left, secondUnits, received);
-            Diagnostics.Elapsed(DiagEvent.GraveTiming, started);
+            object marker;
+            if (death || Graves.TryGetValue(source, out marker)) Diagnostics.Elapsed(DiagEvent.GraveTiming, started);
         }
 
         [HarmonyFinalizer, HarmonyPatch(typeof(Inventory), "MoveAll")]
-        private static void EndTake(InventoryDiagnostics __state)
+        private static void EndTake(InventoryDiagnostics __state, System.Exception __exception)
         {
-            if (__state != null && !__state.completed) Diagnostics.Event(DiagEvent.InventoryFailure, 3);
+            if (__exception != null && __state != null && !__state.completed) Diagnostics.Event(DiagEvent.InventoryFailure, 3);
         }
 
         [HarmonyFinalizer, HarmonyPatch(typeof(Inventory), "MoveInventoryToGrave")]
-        private static void EndDeath(InventoryDiagnostics __state)
+        private static void EndDeath(InventoryDiagnostics __state, System.Exception __exception)
         {
-            if (__state != null && !__state.completed) Diagnostics.Event(DiagEvent.InventoryFailure, 4);
+            if (__exception != null && __state != null && !__state.completed) Diagnostics.Event(DiagEvent.InventoryFailure, 4);
         }
     }
 }

@@ -26,6 +26,9 @@ namespace ValheimQoL
         private static readonly List<SharedPin> resumed = new List<SharedPin>();
         private static readonly HashSet<Pin> Present = new HashSet<Pin>();
         private static readonly FieldInfo Editing = AccessTools.Field(typeof(Minimap), "m_namePin");
+        private static readonly MethodInfo HideInput = AccessTools.Method(typeof(Minimap), "HidePinTextInput", new[] { typeof(bool) });
+        private static readonly HashSet<Pin> provisional = new HashSet<Pin>();
+        private static Minimap provisionalMap;
         private static readonly FieldInfo Pins = AccessTools.Field(typeof(Minimap), "m_pins");
         private static readonly FieldInfo Filters = AccessTools.Field(typeof(Minimap), "m_visibleIconTypes");
         private static readonly MethodInfo Closest = AccessTools.Method(typeof(Minimap), "GetClosestPinToCursor");
@@ -52,6 +55,7 @@ namespace ValheimQoL
         internal static void BeginSession(Minimap map, long world, long player)
         {
             Reset();
+            if (provisionalMap != map) ClearProvisional();
             owner = map;
             removals = new MapRemovals(System.IO.Path.Combine(BepInEx.Paths.ConfigPath, "ValheimQoL"), world, player);
         }
@@ -60,10 +64,7 @@ namespace ValheimQoL
         {
             if (removals != null) removals.Flush();
             removals = null;
-            if (owner)
-                foreach (var entry in Entries.Values)
-                    if (entry.Local != null && !entry.Local.m_save)
-                        owner.RemovePin(entry.Local);
+            if (owner) ResetMarkers();
             ResetShareButton();
             Entries.Clear();
             Drafts.Clear();
@@ -72,6 +73,46 @@ namespace ValheimQoL
             owner = null;
             rename = submitting = null;
             reloading = false;
+        }
+
+        internal static void ClearProvisional()
+        {
+            provisional.Clear();
+            provisionalMap = null;
+        }
+
+        private static void ResetMarkers()
+        {
+            var editing = (Pin)Editing.GetValue(owner);
+            provisionalMap = owner;
+            foreach (var entry in Entries.Values)
+            {
+                var pin = entry.Local;
+                if (pin == null) continue;
+                if (!pin.m_save)
+                {
+                    if (pin == editing) HideInput.Invoke(owner, new object[] { false });
+                    owner.RemovePin(pin);
+                }
+                else if (entry.Accepted == null && entry.Pending != null) provisional.Add(pin);
+            }
+        }
+
+        // Only proposals sent from this live map can be adopted after a lost echo.
+        private static Pin Adopt(SharedPin state)
+        {
+            if (provisional.Count == 0 || owner != provisionalMap) return null;
+            foreach (var pin in provisional)
+            {
+                if (!pin.m_save || pin.m_name != state.Name || (int)pin.m_type != state.Type) continue;
+                if (Vector3.Distance(pin.m_pos, state.Position) > 0.01f) continue;
+                if (!((List<Pin>)Pins.GetValue(owner)).Contains(pin)) continue;
+                provisional.Remove(pin);
+                pin.m_pos = state.Position;
+                pin.m_checked = state.Checked;
+                return pin;
+            }
+            return null;
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(Minimap), "OnMapLeftClick")]
@@ -259,7 +300,11 @@ namespace ValheimQoL
             UpdateShareButton(map);
             if (removals != null)
             {
-                if (MapSync.CanImport) removals.FinishSnapshot(Entries.Keys);
+                if (MapSync.CanImport)
+                {
+                    ClearProvisional();
+                    removals.FinishSnapshot(Entries.Keys);
+                }
                 removals.Save();
             }
             if (Drafts.Count == 0 && Entries.Count == 0) return;
@@ -536,7 +581,7 @@ namespace ValheimQoL
                 Retire(pin.Id);
                 return null;
             }
-            entry = new Entry();
+            entry = new Entry { Local = Adopt(pin) };
             Entries.Add(pin.Id, entry);
             return entry;
         }

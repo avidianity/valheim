@@ -32,6 +32,7 @@ namespace ValheimQoL
             resin.m_equipped=true;
             Check(UseFire(fire) && resin.m_stack==5,"no usable fuel");
             resin.m_equipped=false;
+            TestVanillaRefuel(fire,view);
             var carried=Add(player.inventory,"Resin",1,2,1);
             Check(UseFire(fire) && resin.m_stack==5,"backpack first");
             player.inventory.RemoveItem(carried,1);
@@ -47,6 +48,26 @@ namespace ValheimQoL
             fire.m_infiniteFuel=true;
             Check(UseFire(fire),"infinite fire");
             fire.m_infiniteFuel=false;
+        }
+
+        static void TestVanillaRefuel(Fireplace fire,ZNetView view)
+        {
+            int denied=Seen(DiagEvent.AccessDenied);
+            fire.transform.position=new Vector3(100,0,0);
+            var piece=fire.GetComponent<Piece>();
+            piece.placed=false;
+            Check(UseFire(fire),"world fire");
+            piece.placed=true;
+            view.data.fuel=3.1f;
+            Check(UseFire(fire),"rounded full fire");
+            view.data.fuel=1;fire.m_canTurnOff=true;
+            Check(UseFire(fire),"toggle fire");
+            view.data.fuel=0;fire.m_canTurnOff=false;
+            var carried=Add(player.inventory,"Resin",1,2,1);
+            Check(UseFire(fire) && Seen(DiagEvent.AccessDenied)==denied,"vanilla access noise");
+            player.inventory.RemoveItem(carried,1);
+            Check(UseFire(fire) && Seen(DiagEvent.AccessDenied)==denied+1,"real fuel denial");
+            fire.transform.position=new Vector3();
         }
 
         static void TestRefuelOwnershipAndRetry(Type type,GameObject go,Fireplace fire,ZNetView view,Container chest,ZNetView owner,ItemDrop.ItemData resin)
@@ -77,9 +98,10 @@ namespace ValheimQoL
             owner.data.DataRevision=2;
             UseFire(fire);
             chest.busy=true;owner.data.DataRevision=0;
+            int denied=Seen(DiagEvent.AccessDenied);
             Call(type,"Retry",player);
             Check(resin.m_stack==2 && view.data.fuel==1,"newly busy chest");
-            Check(Diagnostics.samples[DiagEvent.AccessDenied][0]==4,"fuel source denial");
+            Check(Seen(DiagEvent.AccessDenied)==denied+1 && Diagnostics.samples[DiagEvent.AccessDenied][0]==4,"single fuel source denial");
             chest.busy=false;
             owner.data.owner=2;
             UseFire(fire);player.hover=null;Call(type,"Retry",player);
@@ -96,6 +118,7 @@ namespace ValheimQoL
             UseFire(fire);
             Check(bag.CountItems("Resin",-1,true)==2 && view.data.fuel==1,"refund on rejection");
             fire.fail=true;UseFire(fire);
+            Check(Diagnostics.samples[DiagEvent.DepositFailure][0]==3,"refuel failure stage");
             Check(bag.CountItems("Resin",-1,true)==2 && view.data.fuel==1,"refund on handler exception");
             owner.data.owner=2;
             UseFire(fire);

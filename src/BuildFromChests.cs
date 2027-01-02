@@ -303,14 +303,25 @@ namespace ValheimQoL
                 Diagnostics.Event(DiagEvent.ChestMismatch, draw.Amount, before - after);
         }
 
+        private static void SaveDeferredSource(Inventory source)
+        {
+            if (source.m_onChanged == null) return;
+            try { source.m_onChanged(); }
+            catch (Exception)
+            {
+                try { source.m_onChanged(); }
+                catch (Exception error)
+                {
+                    Diagnostics.Event(DiagEvent.BuildFailure, 3);
+                    Plugin.Log.LogError(error);
+                }
+            }
+        }
+
         private static void FlushDeferred(HashSet<Inventory> deferred)
         {
             if (deferred == null) return;
-            foreach (var source in deferred)
-            {
-                try { if (source.m_onChanged != null) source.m_onChanged(); }
-                catch (Exception) { }
-            }
+            foreach (var source in deferred) SaveDeferredSource(source);
         }
 
         internal static void Debit(List<BuildPayment.Draw> charges)

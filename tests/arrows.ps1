@@ -167,9 +167,10 @@ namespace ValheimQoL {
             public Quaternion rot;
         }
         public static readonly List<DropRecord> drops=new List<DropRecord>();
-        public static bool throwOnDrop;
+        public static bool throwOnDrop,returnNullDrop;
         public static ItemDrop DropItem(ItemData item,int amount,Vector3 pos,Quaternion rot){
             if(throwOnDrop) throw new InvalidOperationException("drop fault");
+            if(returnNullDrop) return null;
             drops.Add(new DropRecord{item=item,amount=amount,pos=pos,rot=rot});
             return new ItemDrop();
         }
@@ -265,6 +266,7 @@ namespace ValheimQoL {
             ObjectDB.instance=new ObjectDB();
             ItemDrop.drops.Clear();
             ItemDrop.throwOnDrop=false;
+            ItemDrop.returnNullDrop=false;
             Diagnostics.events.Clear();
             Plugin.Log.errors.Clear();
             UnityEngine.Random.nextValue=0.1f;
@@ -544,13 +546,34 @@ namespace ValheimQoL {
             CallAfter(zvProj,new Vector3(0,2f,0),Vector3.zero,view,Vector3.zero,true,hsZv);
             Check(ItemDrop.drops.Count==1 && Math.Abs(ItemDrop.drops[0].pos.y-2.15f)<1e-4f,"zero normal/vel fallback to up");
 
-            // 13. CanDrop guard & exception isolation
+            // Shallow water + wading creature prioritizes Creature (60%) over Water (50%).
+            ResetEnv();
+            Floating.waterLevel=5f;
+            ZoneSystem.instance.hasGroundHeight=true;
+            ZoneSystem.instance.groundHeight=3.6f;
+            UnityEngine.Random.nextValue=0.55f;
+            var wadingProj=FireArrow(local,woodArrow);
+            var hsWading=CallBefore(wadingProj,new Collider{hitRoot=creatureGo},new Vector3(0,4.2f,0),false,view,local,false);
+            CallAfter(wadingProj,new Vector3(0,4.2f,0),Vector3.up,view,new Vector3(0,-5,0),true,hsWading);
+            Check(ItemDrop.drops.Count==1,"wading creature uses 60% creature rate instead of 50% water");
+
+            // 13. CanDrop guard, null DropItem guard & exception isolation
             ResetEnv();
             var noDropAmmo=MakeAmmo("ArrowWood","$ammo_arrows",ItemDrop.ItemData.ItemType.Ammo,false);
             var ndProj=FireArrow(local,noDropAmmo);
             var hsNd=CallBefore(ndProj,groundCol,Vector3.zero,false,view,local,false);
             CallAfter(ndProj,Vector3.zero,Vector3.up,view,new Vector3(0,-5,0),true,hsNd);
-            Check(ItemDrop.drops.Count==0 && Diagnostics.events.Count==0,"CanDrop guard");
+            Check(ItemDrop.drops.Count==0 && Diagnostics.events.Count==1 &&
+                Diagnostics.events[0]==DiagEvent.ArrowRecoveryFailure,"CanDrop logs failure");
+
+            ResetEnv();
+            ItemDrop.returnNullDrop=true;
+            var nullDropProj=FireArrow(local,woodArrow);
+            var hsNullDrop=CallBefore(nullDropProj,groundCol,Vector3.zero,false,view,local,false);
+            CallAfter(nullDropProj,Vector3.zero,Vector3.up,view,new Vector3(0,-5,0),true,hsNullDrop);
+            ItemDrop.returnNullDrop=false;
+            Check(ItemDrop.drops.Count==0 && ZNetScene.instance.destroyed.Count==0 &&
+                Diagnostics.events.Count==1 && Diagnostics.events[0]==DiagEvent.ArrowRecoveryFailure,"null DropItem logs failure without destroying projectile");
 
             ResetEnv();
             ItemDrop.throwOnDrop=true;

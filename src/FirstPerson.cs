@@ -61,7 +61,7 @@ namespace ValheimQoL
             pos = player.GetHeadPoint() + eyeOffset;
             float water = Floating.GetLiquidLevel(pos, 1f, LiquidType.All) + ___m_minWaterDistance;
             if (pos.y < water) pos.y = water;
-            if (clipped != ___m_camera)
+            if (___m_camera && clipped != ___m_camera)
             {
                 RestoreClip();
                 clipped = ___m_camera;

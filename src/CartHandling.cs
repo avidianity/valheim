@@ -1,5 +1,6 @@
+using System;
 using System.Collections.Generic;
-using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using UnityEngine;
 
@@ -77,7 +78,7 @@ namespace ValheimQoL
         {
             // Vanilla only lifts when buried by over a metre, to one metre above ground.
             if (!__state.Entered || !FeatureHandshake.CartHandlingAllowed ||
-                !(__instance.transform.position.y - __state.Y >= 2f)) return;
+                !(__instance.transform.position.y - __state.Y >= 1.9f)) return;
             var axle = __instance.GetComponent<CartAxle>();
             if (axle) axle.Recover(__instance.transform.position);
         }
@@ -119,8 +120,21 @@ namespace ValheimQoL
         private const float ExitHelperRange = 3.35f;
         private const float VerticalRange = 1.8f;
         private const double AssistLogCooldown = 2.0d;
-        private static readonly FieldInfo attachJoin = AccessTools.Field(typeof(Vagon), "m_attachJoin");
-        private static readonly FieldInfo characterAnimator = AccessTools.Field(typeof(Character), "m_animator");
+        private static readonly Func<Vagon, ConfigurableJoint> AttachJoin =
+            MakeGetter<Vagon, ConfigurableJoint>("m_attachJoin");
+        private static readonly Func<Character, Animator> CharacterAnimator =
+            MakeGetter<Character, Animator>("m_animator");
+
+        private static Func<T, TField> MakeGetter<T, TField>(string name)
+        {
+            var field = AccessTools.Field(typeof(T), name);
+            var method = new DynamicMethod("get_" + name, typeof(TField), new[] { typeof(T) }, typeof(T), true);
+            var il = method.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, field);
+            il.Emit(OpCodes.Ret);
+            return (Func<T, TField>)method.CreateDelegate(typeof(Func<T, TField>));
+        }
         private static readonly int EncumberedHash = Animator.StringToHash("encumbered");
         private static readonly int AttachMastHash = Animator.StringToHash("attach_mast");
         private static readonly int AttachDragonHash = Animator.StringToHash("attach_dragon");
@@ -201,8 +215,8 @@ namespace ValheimQoL
 
         private Rigidbody PullerBody()
         {
-            if (!wagon || attachJoin == null) return null;
-            var joint = attachJoin.GetValue(wagon) as ConfigurableJoint;
+            if (!wagon) return null;
+            var joint = AttachJoin(wagon);
             return joint ? joint.connectedBody : null;
         }
 
@@ -292,8 +306,7 @@ namespace ValheimQoL
         private static bool IsBusyRemote(Player player)
         {
             if (player.IsEncumbered() || player.InBed()) return true;
-            if (characterAnimator == null) return false;
-            var anim = characterAnimator.GetValue(player) as Animator;
+            var anim = CharacterAnimator(player);
             return anim && (anim.GetBool(EncumberedHash) ||
                 anim.GetBool(AttachMastHash) || anim.GetBool(AttachDragonHash));
         }
@@ -324,7 +337,7 @@ namespace ValheimQoL
         internal void Recover(Vector3 target)
         {
             if (!view || !view.IsValid() || !view.IsOwner() || !DynamicBodies()) return;
-            Release();
+            ReleaseRemote();
             chassis.position = target;
             chassis.linearVelocity = chassis.angularVelocity = Vector3.zero;
             left.Body.angularVelocity = right.Body.angularVelocity = Vector3.zero;
@@ -344,13 +357,18 @@ namespace ValheimQoL
             }
         }
 
-        private void Release()
+        private void ReleaseRemote()
         {
-            RestoreMass();
             if (!remote) return;
             left.Follow(false);
             right.Follow(false);
             remote = false;
+        }
+
+        private void Release()
+        {
+            RestoreMass();
+            ReleaseRemote();
         }
 
         private void OnDisable() { Release(); }

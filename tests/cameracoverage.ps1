@@ -334,26 +334,27 @@ function Test-BuildCameraScene($player, $other) {
 
 function Test-BuildCameraFlightAndGates($player, $rig, $buildCam, $route) {
     $rig.transform.eulerAngles=[UnityEngine.Vector3]::new(0,90,0)
+    # Large lag spike dt=1s is clamped to 0.1s so the camera moves 0.4m instead of jumping 4m.
     Invoke-Patch BuildCamera Move $rig $buildCam ([single]1) $true
-    Assert-Point $rig.transform.position 4 0 0
+    Assert-Point $rig.transform.position 0.4 0 0
     Assert-Scene ($buildCam.nearClipPlane -eq [single]0.5) 'open air widens build camera near clip'
     [Offline.Physics]::blocked=$true
     [Offline.ZInput]::buttons=@('Run')
-    Invoke-Patch BuildCamera Move $rig $buildCam ([single]1) $false
-    Assert-Point $rig.transform.position 5 0 0
+    Invoke-Patch BuildCamera Move $rig $buildCam ([single]0.1) $false
+    Assert-Point $rig.transform.position 1.4 0 0
     Assert-Scene ($buildCam.nearClipPlane -eq [single]0.1) 'nearby wall tightens build camera near clip'
     [Offline.Physics]::blocked=$false
     [void]$route.Invoke($null,([object[]]@($player,[UnityEngine.Vector3]::zero,$false,$false,$false,$false,$false)))
     $rig.transform.position=[UnityEngine.Vector3]::zero
     [Offline.ZInput]::buttons=@('JoyJump','JoyRun')
-    Invoke-Patch BuildCamera Move $rig $buildCam ([single]0.25) $true
-    Assert-Point $rig.transform.position 0 2.5 0
+    Invoke-Patch BuildCamera Move $rig $buildCam ([single]0.1) $true
+    Assert-Point $rig.transform.position 0 1 0
     [Offline.ZInput]::buttons=@('Crouch')
-    Invoke-Patch BuildCamera Move $rig $buildCam ([single]0.5) $false
-    Assert-Point $rig.transform.position 0 0.5 0
+    Invoke-Patch BuildCamera Move $rig $buildCam ([single]0.1) $false
+    Assert-Point $rig.transform.position 0 0.6 0
     [Offline.Hud]::radial=$true
-    Invoke-Patch BuildCamera Move $rig $buildCam ([single]1) $false
-    Assert-Point $rig.transform.position 0 0.5 0
+    Invoke-Patch BuildCamera Move $rig $buildCam ([single]0.1) $false
+    Assert-Point $rig.transform.position 0 0.6 0
     [Offline.Hud]::radial=$false
     Assert-Scene (!(Test-Toggle BuildCamera Toggle) -and !(Invoke-Patch BuildCamera get_Active)) 'shortcut releases camera'
     [Offline.Player]::m_debugMode=$true
@@ -367,8 +368,8 @@ function Test-BuildCameraFlightAndGates($player, $rig, $buildCam, $route) {
     }
     $player.building=$false
     Assert-Scene (!(Test-Toggle BuildCamera Toggle)) 'must have hammer selected'
-    Invoke-Patch BuildCamera Move $rig $buildCam ([single]1) $false
-    Assert-Point $rig.transform.position 0 0.5 0
+    Invoke-Patch BuildCamera Move $rig $buildCam ([single]0.1) $false
+    Assert-Point $rig.transform.position 0 0.6 0
 }
 
 function Test-FirstPersonScene($player, $other, $logger) {

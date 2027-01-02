@@ -10,6 +10,7 @@ namespace ValheimQoL
     internal static class BoatPhysics
     {
         private const float Delay = 3f;
+        private const float MaxObstructedSeconds = 60f;
         private const float TiltLimit = 0.81915205f; // cos(35 degrees)
         private static readonly ConditionalWeakTable<Ship, Rescue> states = new ConditionalWeakTable<Ship, Rescue>();
         private static readonly Collider[] nearby = new Collider[128];
@@ -42,7 +43,7 @@ namespace ValheimQoL
         private sealed class Rescue
         {
             internal double LastStep, Retry;
-            internal float Inverted;
+            internal float Inverted, ObstructedAt;
             internal bool Blocked, Failed;
             internal WaterVolume Water;
         }
@@ -108,6 +109,27 @@ namespace ValheimQoL
             Diagnostics.Event(DiagEvent.BoatDestroyed, kind, flags, depthCm, speedCm);
         }
 
+        private static bool YieldObstructed(Ship ship, Rescue state)
+        {
+            return state.Blocked && state.Inverted - state.ObstructedAt >= MaxObstructedSeconds &&
+                !ship.HasPlayerOnboard();
+        }
+
+        private static bool HandleUpsideDown(Ship ship, float dt, ZNetView view, Rigidbody body, Rescue state,
+            ref Ship.Speed speed, ref float rudder, ref float upsideTimer)
+        {
+            if (RescueReady(state, dt) && Recover(ship, body, view, state))
+            {
+                speed = Ship.Speed.Stop;
+                rudder = 0f;
+                Reset(state);
+                Diagnostics.Count(DiagEvent.BoatRecovered);
+            }
+            if (YieldObstructed(ship, state)) return true;
+            upsideTimer = 0f;
+            return false;
+        }
+
         // This call runs inside the owner's fixed step before buoyancy. Skip only
         // the upside-down timer while rescuing. All other damage paths still run.
         [HarmonyPrefix, HarmonyPatch(typeof(Ship), "UpdateUpsideDmg")]
@@ -118,32 +140,12 @@ namespace ValheimQoL
             if (!states.TryGetValue(__instance, out state) || state.Failed) return true;
             try
             {
-                if (!CanSimulate(___m_nview, ___m_body))
-                {
-                    Reset(state);
-                    return true;
-                }
+                if (!CanSimulate(___m_nview, ___m_body)) { Reset(state); return true; }
                 var up = ___m_body.rotation * Vector3.up;
-                if (!(up.sqrMagnitude > 0.5f))
-                {
-                    Reset(state);
-                    return true;
-                }
-                if (up.y >= 0f)
-                {
-                    Reset(state);
-                    Stabilize(___m_body, up, state);
-                    return true;
-                }
-                if (RescueReady(state, __0) && Recover(__instance, ___m_body, ___m_nview, state))
-                {
-                    ___m_speed = Ship.Speed.Stop;
-                    ___m_rudderValue = 0f;
-                    Reset(state);
-                    Diagnostics.Count(DiagEvent.BoatRecovered);
-                }
-                ___m_upsideDownDmgTimer = 0f;
-                return false;
+                if (!(up.sqrMagnitude > 0.5f)) { Reset(state); return true; }
+                if (up.y >= 0f) { Reset(state); Stabilize(___m_body, up, state); return true; }
+                return HandleUpsideDown(__instance, __0, ___m_nview, ___m_body, state,
+                    ref ___m_speed, ref ___m_rudderValue, ref ___m_upsideDownDmgTimer);
             }
             catch (Exception error)
             {
@@ -162,6 +164,7 @@ namespace ValheimQoL
         private static void Reset(Rescue state)
         {
             state.Inverted = 0f;
+            state.ObstructedAt = 0f;
             state.Retry = 0d;
             state.Blocked = false;
         }
@@ -227,9 +230,25 @@ namespace ValheimQoL
 
         private static bool Blocked(Rescue state)
         {
-            if (!state.Blocked) Diagnostics.Count(DiagEvent.BoatObstructed);
+            if (!state.Blocked)
+            {
+                state.ObstructedAt = state.Inverted;
+                Diagnostics.Count(DiagEvent.BoatObstructed);
+            }
             state.Blocked = true;
             return false;
+        }
+
+        private static int HullLayerMask()
+        {
+            int mask = 0;
+            for (int i = 0; i < hull.Count; ++i)
+            {
+                int layer = hull[i].Layer;
+                for (int other = 0; other < 32; ++other)
+                    if (!Physics.GetIgnoreLayerCollision(layer, other)) mask |= 1 << other;
+            }
+            return mask;
         }
 
         // Test hypothetical poses without rotating any live collider. Only
@@ -249,7 +268,7 @@ namespace ValheimQoL
                     radius = Math.Max(radius, shape.Center.magnitude + shape.Radius);
                 }
                 if (!(radius > 0f)) return false;
-                int count = Physics.OverlapSphereNonAlloc(origin, radius + 1.3f, nearby, ~0, QueryTriggerInteraction.Ignore);
+                int count = Physics.OverlapSphereNonAlloc(origin, radius + 1.3f, nearby, HullLayerMask(), QueryTriggerInteraction.Ignore);
                 if (count == nearby.Length)
                 {
                     Diagnostics.Count(DiagEvent.BoatQueryFull);

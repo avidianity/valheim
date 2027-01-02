@@ -139,7 +139,15 @@ namespace ValheimQoL
 
         private static void Accept(ZRpc rpc, int pixels)
         {
-            if (rpc != upstream || !local || Ready || joiningPlayer == 0) return;
+            if (rpc != upstream || !local || joiningPlayer == 0) return;
+            if (pixels < 0)
+            {
+                if (!Ready) return;
+                ResetClient();
+                nextJoin = 0;
+                return;
+            }
+            if (Ready) return;
             Ready = pixels > 0 && MapExploration.PixelCount(local) == pixels;
             Diagnostics.Event(Ready ? DiagEvent.MapConnected : DiagEvent.MapUnavailable);
             if (Ready)
@@ -291,7 +299,10 @@ namespace ValheimQoL
             if (stopped) return false;
             if (rpc == upstream) return Ready && local;
             Subscriber client;
-            return clients.TryGetValue(rpc, out client) && client.Allow(Time.unscaledTimeAsDouble, area);
+            if (clients.TryGetValue(rpc, out client)) return client.Allow(Time.unscaledTimeAsDouble, area);
+            if (store != null && rpc != null && rpc.IsConnected() && FeatureHandshake.Matches(rpc))
+                TrySendBegin(rpc, -1);
+            return false;
         }
 
         private static void ReceiveArea(ZRpc rpc, ZPackage data)
@@ -497,6 +508,8 @@ namespace ValheimQoL
             if (__instance && ZNet.instance && !ReferenceEquals(ZNet.instance, __instance)) return;
             Close();
         }
+
+        internal static void Shutdown() { Close(); }
 
         private static void Close()
         {

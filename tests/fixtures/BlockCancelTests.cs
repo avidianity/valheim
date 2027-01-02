@@ -91,8 +91,7 @@ namespace ValheimQoL
             blkArgs[1]=false;
             Call(t,"AllowRecoveryBlock",blkArgs);
             Check((bool)blkArgs[1] && Seen(DiagEvent.BlockRecoveryCancel)==expectedCancels,blockMsg);
-            Check(!TryHit(t,atk,out hitState) && !hitState,hitMsg);
-            Call(t,"RecordTrigger",atk,player,hitState);
+            Check(TryHit(t,atk,out hitState) && hitState,hitMsg);
         }
 
         static void TestBlockCancelEligibility()
@@ -116,7 +115,8 @@ namespace ValheimQoL
                 System.Tuple.Create(6,"Shield blocking"),System.Tuple.Create(7,"Atgeir Blocking"),
                 System.Tuple.Create(8,"Battleaxe Blocking"),System.Tuple.Create(10,"Crossbow Blocking"),
                 System.Tuple.Create(11,"Dual Wield Blocking"),System.Tuple.Create(15,"Dual Wield Blocking"),
-                System.Tuple.Create(12,"Staff Blocking"),System.Tuple.Create(99,"Unarmed Blocking")
+                System.Tuple.Create(12,"Staff Blocking"),System.Tuple.Create(16,"One handed Blocking"),
+                System.Tuple.Create(17,"Two handed blocking"),System.Tuple.Create(99,"Unarmed Blocking")
             };
             foreach(var pair in statePairs)
                 Check(BlockCancel.BlockingStateHash(pair.Item1)==Animator.StringToHash(pair.Item2),"block hash "+pair.Item1);
@@ -170,16 +170,17 @@ namespace ValheimQoL
             anim.layer0=new AnimatorStateInfo{tagHash=attackTag,shortNameHash=Animator.StringToHash("swing_sword 2"),length=0.833f,normalizedTime=0.15f};
             Call(t,"TrackBlockInput",player,true);
             int cancels=Seen(DiagEvent.BlockRecoveryCancel);
-            AssertCancelBlocksHit(t,swing,blkArgs,cancels+1,"wind-up allows immediate block and counts once",
-                "cancelled wind-up hit suppressed before animation exits");
+            AssertCancelBlocksHit(t,swing,blkArgs,cancels,"AllowRecoveryBlock stays read-only without premature count",
+                "quick RMB tap before UpdateBlock does not ghost-swallow OnAttackTrigger");
             var cancelArgs=new object[]{player,true,swing,prevSwing,anim,view};
             Call(t,"CancelIntoBlock",cancelArgs);
             Check(cancelArgs[2]==null && cancelArgs[3]==null && swing.stops==1 && swing.done,"CancelIntoBlock stops/nulls current attack and clears m_previousAttack");
-            Check(Seen(DiagEvent.BlockRecoveryCancel)==cancels+1,"CancelIntoBlock does not double-count after AllowRecoveryBlock");
+            Check(Seen(DiagEvent.BlockRecoveryCancel)==cancels+1,"CancelIntoBlock counts recovery cancel once");
             Check(anim.resetTriggers.Count==3 && anim.resetTriggers[0]=="swing_sword0" && anim.resetTriggers[2]=="swing_sword2","chain attack triggers reset");
             Check(anim.crossFades.Count==1 && anim.crossFades[0].Item1==Animator.StringToHash("Shield blocking") && anim.crossFades[0].Item3==0,"Layer 0 crossfaded to Shield blocking");
-            Check(!TryHit(t,swing,out hitState),"stray wind-up animation event suppressed during crossfade even after Stop");
-            Check(!(bool)Call(t,"SuppressCancelledTrail",player),"TrailOn suppressed during 80ms crossfade");
+            Check(!TryHit(t,swing,out hitState) && !hitState,"stray wind-up animation event suppressed after CancelIntoBlock");
+            Call(t,"RecordTrigger",swing,player,hitState);
+            Check(!(bool)Call(t,"SuppressCancelledTrail",player),"TrailOn suppressed during crossfade");
             cancelArgs[2]=null;
             Call(t,"CancelIntoBlock",cancelArgs);
             Check(anim.crossFades.Count==1,"CancelIntoBlock does not double-crossfade on same block");
@@ -190,7 +191,7 @@ namespace ValheimQoL
         {
             object st;
             Check(!TryStart(t,false,true,false,false,(Attack)null,out st),"wind-up cancel enforces 0.08s cooldown");
-            Time.time=10.09f;
+            Time.time=10.085f;
             int holdSuppressed=Seen(DiagEvent.BlockQueueCleared);
             Check(!TryStart(t,false,true,false,false,(Attack)null,out st) &&
                 !TryStart(t,false,true,false,false,(Attack)null,out st) &&
@@ -312,21 +313,26 @@ namespace ValheimQoL
             PreparePostHitCancel(t,singleSwing,prevSwing,anim,view,1,0.0001f,default(AnimatorStateInfo),30f);
             AssertCooldownWindow(t,30.60f,30.72f,"frozen speed length*speed recovery preserves real clip duration + transition","frozen speed cooldown expires cleanly");
 
-            // NaN clip length falls back safely to 0.5s.
+            // Post-hit 0.2x speed (len=5.5f > 5f, speed=0.2f -> unscaled=1.1s, sword_secondary exit=1.0, trans=0.2, post=0.2).
             anim.layer0Blending=false;anim.blending=false;
+            PreparePostHitCancel(t,singleSwing,prevSwing,anim,view,1,0.2f,
+                new AnimatorStateInfo{tagHash=attackTag,shortNameHash=Animator.StringToHash("sword_secondary"),length=5.5f,normalizedTime=0.80f},31f);
+            AssertCooldownWindow(t,32.90f,33.15f,"0.2x post-hit clip with len>5 preserves real unscaled length instead of 0.5s fallback","0.2x post-hit cooldown expires cleanly");
+
+            // NaN clip length falls back safely to 0.5s; valid length with invalid speed uses raw len.
+            PreparePostHitCancel(t,singleSwing,prevSwing,anim,view,1,float.NaN,
+                new AnimatorStateInfo{tagHash=attackTag,shortNameHash=Animator.StringToHash("knife slash 2"),length=1.0f,normalizedTime=0.50f},34f);
+            AssertCooldownWindow(t,34.60f,34.72f,"invalid animSpeed falls back to raw valid clip length","raw clip length cooldown expires cleanly");
             PreparePostHitCancel(t,singleSwing,prevSwing,anim,view,1,1.0f,
-                new AnimatorStateInfo{tagHash=attackTag,shortNameHash=Animator.StringToHash("knife slash 2"),length=float.NaN,normalizedTime=0.50f},32f);
-            AssertCooldownWindow(t,32.40f,32.46f,"NaN clip length falls back safely to 0.5s","NaN fallback cooldown expires cleanly");
+                new AnimatorStateInfo{tagHash=attackTag,shortNameHash=Animator.StringToHash("knife slash 2"),length=float.NaN,normalizedTime=0.50f},35f);
+            AssertCooldownWindow(t,35.40f,35.46f,"NaN clip length falls back safely to 0.5s","NaN fallback cooldown expires cleanly");
             Check((bool)Call(t,"SuppressCancelledTrail",player),"TrailOn allowed once crossfade window elapses");
         }
 
-        static void TestBlockCancelGatesAndQueues(System.Type t,Attack prevSwing,Attack sideAttack,
-            Animator anim,ZNetView view,int attackTag,Player other)
+        static void TestSubTickAndOrphanCancel(System.Type t,Attack swing,Attack prevSwing,Attack sideAttack,
+            Animator anim,ZNetView view,int attackTag)
         {
-            object st;
             bool hitState;
-            var swing=new Attack{m_attackType=Attack.AttackType.Horizontal};
-            var nextSwing=new Attack{m_attackType=Attack.AttackType.Horizontal};
             player.m_currentAttack=swing;
             anim.statei=4;anim.speed=1.0f;anim.crossFades.Clear();
             Call(t,"TrackBlockInput",player,false);Call(t,"TrackBlockInput",player,true);
@@ -339,9 +345,15 @@ namespace ValheimQoL
             Call(t,"RecordTrigger",swing,player,hitState);
             var blkArgs=new object[]{player,false,true,swing,anim,view};
             Call(t,"AllowRecoveryBlock",blkArgs);
-            Check((bool)blkArgs[1],"post-hit recovery allows block");
-            AssertCancelBlocksHit(t,swing,blkArgs,cancels+1,"recovery block counted once per cancelled attack",
-                "second hit of cancelled multi-hit swing suppressed");
+            Check((bool)blkArgs[1] && Seen(DiagEvent.BlockRecoveryCancel)==cancels,"post-hit recovery allows block without mutating cancel state");
+            // Sub-tick cancel-parry marks lastCancelled when an incoming hit arrives before UpdateBlock.
+            player.blocking=true;
+            float subTimer=-1f;
+            SimulateBlockAttack(t,player,new HitData(),ref subTimer,true,true);
+            player.blocking=false;
+            Check(Seen(DiagEvent.BlockRecoveryCancel)==cancels+1 && !TryHit(t,swing,out hitState) && !hitState,
+                "sub-tick incoming hit marks cancel and suppresses follow-up hit");
+            Call(t,"RecordTrigger",swing,player,hitState);
 
             // Thrown spear / last-in-stack consumable + stale orphanedRecovery cleanup.
             Time.time=40f;
@@ -366,17 +378,26 @@ namespace ValheimQoL
             spearBlk[1]=false;Call(t,"AllowRecoveryBlock",spearBlk);
             Check(!(bool)spearBlk[1],"stale orphanedRecovery cleared on first non-attack UpdateBlock tick");
             player.attacking=false;
+        }
+
+        static void TestBlockCancelGatesAndQueues(System.Type t,Attack prevSwing,Attack sideAttack,
+            Animator anim,ZNetView view,int attackTag,Player other)
+        {
+            object st;
+            var swing=new Attack{m_attackType=Attack.AttackType.Horizontal};
+            var nextSwing=new Attack{m_attackType=Attack.AttackType.Horizontal};
+            TestSubTickAndOrphanCancel(t,swing,prevSwing,sideAttack,anim,view,attackTag);
 
             // Restore swing and verify exclusion gates.
             player.m_currentAttack=swing;FireTrigger(t,swing);
             Call(t,"TrackBlockInput",player,false);Call(t,"TrackBlockInput",player,true);
-            blkArgs=new object[]{player,false,true,swing,anim,view};
+            var blkArgs=new object[]{player,false,true,swing,anim,view};
             Call(t,"AllowRecoveryBlock",blkArgs);
             Check((bool)blkArgs[1],"swing restored for subsequent gate checks");
             anim.statei=9;
             blkArgs[1]=false;Call(t,"AllowRecoveryBlock",blkArgs);Check(!(bool)blkArgs[1],"fishing rod excluded from block cancel");
             anim.crossFades.Clear();
-            cancelArgs=new object[]{player,true,swing,prevSwing,anim,view};
+            var cancelArgs=new object[]{player,true,swing,prevSwing,anim,view};
             Call(t,"CancelIntoBlock",cancelArgs);
             Check(cancelArgs[2]==swing && anim.crossFades.Count==0,"fishing rod excluded from CancelIntoBlock");
             anim.statei=4;

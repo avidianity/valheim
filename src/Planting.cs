@@ -9,11 +9,17 @@ namespace ValheimQoL
     internal static class Planting
     {
         internal const int BerryMinutes = 150;
-        private static readonly int PlantedBerry = "avidianity.valheim.berry".GetStableHashCode();
+        internal const int PickableCost = 5;
+        internal static readonly int PlantedBerry = "avidianity.valheim.berry".GetStableHashCode();
+        internal static readonly int PlantedPickable = "avidianity.valheim.pickable".GetStableHashCode();
         private static readonly int Raspberry = "RaspberryBush".GetStableHashCode();
         private static readonly int Blueberry = "BlueberryBush".GetStableHashCode();
         private static readonly int Cloudberry = "CloudberryBush".GetStableHashCode();
         private static readonly int Lingonberry = "LingonberryBush".GetStableHashCode();
+        private static readonly int Thistle = "Pickable_Thistle".GetStableHashCode();
+        private static readonly int Dandelion = "Pickable_Dandelion".GetStableHashCode();
+        private static readonly int SmokePuff = "Pickable_SmokePuff".GetStableHashCode();
+        private static readonly int Fiddlehead = "Pickable_Fiddlehead".GetStableHashCode();
 
         // Only the cultivator and its placement preview need Piece components.
         // Never register a new network prefab or add components to wild plants.
@@ -26,6 +32,11 @@ namespace ValheimQoL
         internal static bool IsBerry(int hash)
         {
             return hash == Raspberry || hash == Blueberry || hash == Cloudberry || hash == Lingonberry;
+        }
+
+        internal static bool IsOtherPickable(int hash)
+        {
+            return hash == Thistle || hash == Dandelion || hash == SmokePuff || hash == Fiddlehead;
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(ZNetScene), "Awake")]
@@ -121,13 +132,14 @@ namespace ValheimQoL
             int hash = prefab.GetStableHashCode();
             bool mushroom = MushroomPatch.IsMushroom(hash);
             bool berry = IsBerry(hash);
-            if (mushroom) recipe.AddComponent<MushroomPreview>();
+            if (mushroom || berry || IsOtherPickable(hash))
+                recipe.AddComponent<MushroomPreview>().Spacing = berry ? 1f : 0.5f;
             piece.m_description = mushroom
                 ? "Marked patch. First harvest and regrowth in " + MushroomPatch.Minutes + " minutes. Use Remove inside the ring to uproot."
                 : berry
-                ? "Regrows after harvest in " + BerryMinutes + " minutes."
+                ? "Regrows after harvest in " + BerryMinutes + " minutes. Use Remove to uproot."
                 : pickable && pickable.m_respawnTimeMinutes > 0f
-                ? "Regrows after harvest in " + pickable.m_respawnTimeMinutes + " minutes."
+                ? "Regrows after harvest in " + pickable.m_respawnTimeMinutes + " minutes. Use Remove to uproot."
                 : "Places a full-sized " + label.ToLowerInvariant() + ".";
             piece.m_category = table.m_categories.Count > 0 ? table.m_categories[0] : Piece.PieceCategory.Misc;
             piece.m_canBeRemoved = false;
@@ -196,19 +208,32 @@ namespace ValheimQoL
             var view = spawned.GetComponent<ZNetView>();
             MushroomPatch.Mark(view);
             MarkBerry(view);
+            MarkOtherPickable(view);
         }
 
         private static void MarkBerry(ZNetView view)
         {
-            if (MushroomPatch.MarkPlantedCrop(view, IsBerry, PlantedBerry, BerryMinutes))
-                Diagnostics.Count(DiagEvent.BerryPlanted);
+            var crop = MushroomPatch.MarkPlantedCrop(view, IsBerry, PlantedBerry, BerryMinutes);
+            if (!crop) return;
+            MushroomPatch.StartPlantedTimer(crop, view);
+            MushroomPatch.Attach(crop, view, PlantedBerry, PickableCost, 1f, false);
+            Diagnostics.Count(DiagEvent.BerryPlanted);
+        }
+
+        private static void MarkOtherPickable(ZNetView view)
+        {
+            var crop = MushroomPatch.MarkPlantedCrop(view, IsOtherPickable, PlantedPickable, 0);
+            if (!crop) return;
+            MushroomPatch.StartPlantedTimer(crop, view);
+            MushroomPatch.Attach(crop, view, PlantedPickable, PickableCost, 0.5f, false);
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Pickable), "Awake")]
         private static void RestoreBerry(Pickable __instance, ZNetView ___m_nview)
         {
-            if (MushroomPatch.RestorePlantedCrop(__instance, ___m_nview, IsBerry, PlantedBerry, BerryMinutes))
-                Diagnostics.Count(DiagEvent.BerryRestored);
+            if (!MushroomPatch.RestorePlantedCrop(__instance, ___m_nview, IsBerry, PlantedBerry, BerryMinutes)) return;
+            MushroomPatch.Attach(__instance, ___m_nview, PlantedBerry, PickableCost, 1f, false);
+            Diagnostics.Count(DiagEvent.BerryRestored);
         }
 
         [HarmonyTranspiler, HarmonyPatch(typeof(Player), "PlacePiece")]

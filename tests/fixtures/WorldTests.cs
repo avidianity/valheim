@@ -118,17 +118,54 @@ namespace ValheimQoL
             var berryPlant=new GameObject();
             var berryCrop=berryPlant.AddComponent<Pickable>();
             berryCrop.m_respawnTimeMinutes=300;
+            berryCrop.m_itemPrefab=scene.prefabs["Wood"];
             var berryView=berryPlant.AddComponent<ZNetView>();
             berryView.data.prefab="RaspberryBush";
             Call(t,"RestoreBerry",berryCrop,berryView);
-            Check(berryCrop.m_respawnTimeMinutes==300,"wild berry bush keeps vanilla regrowth");
+            Check(berryCrop.m_respawnTimeMinutes==300 && !berryPlant.GetComponent<MushroomPatch>(),"wild berry bush keeps vanilla regrowth");
             berryView.data.owner=1;
             int berryPlanted=Seen(DiagEvent.BerryPlanted), berryRestored=Seen(DiagEvent.BerryRestored);
             Call(t,"MarkPlaced",berryPlant,piece);
-            Check(berryCrop.m_respawnTimeMinutes==150 && Seen(DiagEvent.BerryPlanted)==berryPlanted+1,"planted berry bush reduces regrowth");
+            Check(berryCrop.m_respawnTimeMinutes==150 && berryCrop.picked && berryPlant.GetComponent<MushroomPatch>() &&
+                Seen(DiagEvent.BerryPlanted)==berryPlanted+1,"planted berry bush reduces regrowth and supports uproot/spacing");
             berryCrop.m_respawnTimeMinutes=300;
             Call(t,"RestoreBerry",berryCrop,berryView);
             Check(berryCrop.m_respawnTimeMinutes==150 && Seen(DiagEvent.BerryRestored)==berryRestored+1,"planted berry bush restores reduced regrowth");
+            // Berry spacing (1.0m) blocks overlapping berry bushes; uprooting refunds 5.
+            var bGhost=template;
+            var bPlacement=new object[]{bGhost,Player.PlacementStatus.Valid};
+            bGhost.transform.position=new Vector3(0.95f,0,0);
+            Call(typeof(MushroomPatch),"CheckSpacing",bPlacement);
+            Check((Player.PlacementStatus)bPlacement[1]==Player.PlacementStatus.MoreSpace,"berry spacing blocks overlap within 1m");
+            AssertUprootRefund(berryPlant,5,"uprooting planted berry bush refunds 5");
+            // Non-berry planted pickable (Thistle) supports tag, restore, and uproot with vanilla respawn time.
+            TestOtherPickablePlanting(t,scene,table);
+        }
+        static void AssertUprootRefund(GameObject target,int expected,string message){
+            ItemDrop.refunded=0;
+            AccessTools.Method(typeof(MushroomPatch),"Remove").Invoke(target.GetComponent<MushroomPatch>(),new object[]{player});
+            Check(ItemDrop.refunded==expected,message);
+            AccessTools.Method(typeof(MushroomPatch),"OnDestroy").Invoke(target.GetComponent<MushroomPatch>(),null);
+        }
+        static void TestOtherPickablePlanting(Type t,ZNetScene scene,PieceTable table){
+            var thistlePrefab=scene.prefabs["Pickable_Thistle"]=new GameObject("Pickable_Thistle");
+            thistlePrefab.AddComponent<ZNetView>().m_persistent=true;
+            var thCrop=thistlePrefab.AddComponent<Pickable>();
+            thCrop.m_itemPrefab=scene.prefabs["Wood"];thCrop.m_respawnTimeMinutes=240;
+            Call(t,"Add","Pickable_Thistle","Thistle patch",5,null);
+            var thPiece=table.m_pieces.Last().GetComponent<Piece>();
+            var planted=new GameObject();
+            var pCrop=planted.AddComponent<Pickable>();pCrop.m_itemPrefab=scene.prefabs["Wood"];pCrop.m_respawnTimeMinutes=240;
+            var pView=planted.AddComponent<ZNetView>();pView.data.prefab="Pickable_Thistle";
+            Call(t,"MarkPlaced",planted,thPiece);
+            Check(pCrop.picked && planted.GetComponent<MushroomPatch>() && pCrop.m_respawnTimeMinutes==240,"other pickable tagged with vanilla respawn");
+            var restored=new GameObject();
+            var rCrop=restored.AddComponent<Pickable>();rCrop.m_itemPrefab=scene.prefabs["Wood"];rCrop.m_respawnTimeMinutes=240;
+            var rView=restored.AddComponent<ZNetView>();rView.data=pView.data;
+            Call(typeof(MushroomPatch),"Restore",rCrop,rView);
+            Check(restored.GetComponent<MushroomPatch>(),"other pickable restored on Awake");
+            AssertUprootRefund(restored,5,"uprooting planted pickable refunds 5");
+            AccessTools.Method(typeof(MushroomPatch),"OnDestroy").Invoke(planted.GetComponent<MushroomPatch>(),null);
         }
         static void TestPlantTranspilers(Type t,Piece piece,out object[] args,out Item tool,out ZNetView playerView){
             args=new object[]{player,piece,0L};
@@ -299,11 +336,22 @@ namespace ValheimQoL
             Check(bag.NrOfItems()==2 && player.message=="Storage unavailable","private chest");
             c.allowed=true;c.busy=true;Press(go);c.busy=false;
             Check(c.inventory.NrOfItems()==1,"open chest exclusion");
-            view.data.owner=2;Press(go);
+            view.data.owner=2;Time.unscaledTime=0;Press(go);
             Check(view.requests==1 && !(bool)Hook("Power",player),"request consumes power key");
-            Press(null,false);
-            Check((bool)Hook("Power",player)&&Diagnostics.events.Contains(DiagEvent.DepositCancelled),"cancel on lost target");
-            Press(go);Time.unscaledTime=3;Press(go,false);
+            // Brief hover flicker within 0.30s grace keeps pending request alive; dodge also preserves it.
+            Time.unscaledTime=0.10f;Press(null,false);
+            Check(!Diagnostics.events.Contains(DiagEvent.DepositCancelled),"brief hover flicker within grace keeps pending");
+            player.dodging=true;Time.unscaledTime=0.20f;Press(go,false);player.dodging=false;
+            Check(!Diagnostics.events.Contains(DiagEvent.DepositCancelled),"dodge preserves pending deposit");
+            Time.unscaledTime=0.25f;Press(null,false);
+            Time.unscaledTime=0.60f;Press(null,false);
+            Check((bool)Hook("Power",player)&&Diagnostics.events.Contains(DiagEvent.DepositCancelled),"cancel after hover grace elapses");
+            // Opening menu or pressing F away cancels pending immediately; action timeout reports timeout cleanly.
+            Time.unscaledTime=1f;Press(go);InventoryGui.open=true;Press(go,false);InventoryGui.open=false;
+            Time.unscaledTime=1f;Press(go);Press(null,true);
+            Time.unscaledTime=1f;Press(go);player.dodging=true;Time.unscaledTime=3.5f;Press(go,false);player.dodging=false;
+            Check(player.message=="Access timed out","action-held pending times out cleanly");
+            Time.unscaledTime=0;Press(go);Time.unscaledTime=3;Press(go,false);
             Check(player.message=="Access timed out" && bag.NrOfItems()==2,"timeout");
             view.data.owner=1;view.grant(2);
             Check(view.data.owner==2,"valid ownership handoff");

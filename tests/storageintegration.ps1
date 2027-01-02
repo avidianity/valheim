@@ -58,7 +58,10 @@ namespace ValheimQoL {
         public static string GetPrefabName(string s){return s;}
         public static float DistanceXZ(Vector3 a,Vector3 b){return Math.Abs(a.x-b.x);}
     }
-    static class Plugin { public static bool ChestBuilding=true,ChestCrafting=true,ChestPlanting=true; }
+    static class Plugin {
+        public static bool ChestBuilding=true,ChestCrafting=true,ChestPlanting=true;
+        internal static class Log { public static void LogError(object s){} }
+    }
     static class FeatureHandshake { public static bool CompatibleWorld=true; }
     static class Game { public static int m_worldLevel=0; }
     static class Diagnostics {
@@ -374,7 +377,7 @@ namespace ValheimQoL {
             Check(saves==1&&otherSaves==1&&chest.bag.m_onChanged!=null&&
                 chest.bag.CountItems("Wood")==0&&otherBag.CountItems("Flint")==0&&chest.bag.CountItems("Stone")==0,
                 "multi-material debit did not coalesce container saves");
-            // When a final draw's change callback throws, FlushDeferred swallows secondary callback errors cleanly.
+            // When a final draw's change callback throws, FlushDeferred retries once and logs BuildFailure.
             chest.bag.Put("Wood",1);chest.bag.Put("Stone",1);
             int faultCalls=0;
             chest.bag.m_onChanged=()=>{ faultCalls++; throw new InvalidOperationException("save fault"); };
@@ -384,7 +387,7 @@ namespace ValheimQoL {
                     new BuildPayment.Draw{Source=chest.bag,Name="Stone",Amount=1,Quality=-1}
                 });
                 throw new Exception("expected debit callback fault");
-            } catch (InvalidOperationException) { Check(faultCalls==2,"deferred flush did not run after draw callback fault"); }
+            } catch (InvalidOperationException) { Check(faultCalls==3 && Diagnostics.seen.Contains(DiagEvent.BuildFailure),"deferred flush did not retry and report save fault"); }
             chest.bag.m_onChanged=null;
             // A concurrent removal after planning must surface a mismatch.
             BuildFromChests.Debit(new List<BuildPayment.Draw>{

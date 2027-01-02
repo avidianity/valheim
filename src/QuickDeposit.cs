@@ -27,10 +27,12 @@ namespace ValheimQoL
         private static readonly Action<Container> RefreshStorage =
             (Action<Container>)Delegate.CreateDelegate(typeof(Action<Container>),
                 AccessTools.Method(typeof(Container), "CheckForChanges"));
+        private const float HoverGrace = 0.30f;
         private static int consumedFrame = -1;
         private static Component pending;
         private static float until;
         private static float nextRequest;
+        private static float hoverLostAt;
         private static KeyCode cachedHintKey = KeyCode.None;
         private static string cachedChestHint;
         private static string cachedInputHint;
@@ -242,7 +244,7 @@ namespace ValheimQoL
             Reset();
         }
 
-        private static void Reset() { pending = null; consumedFrame = -1; }
+        private static void Reset() { pending = null; consumedFrame = -1; hoverLostAt = 0f; }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Player), "UpdateHover")]
         private static void Hover(Player __instance)
@@ -254,20 +256,68 @@ namespace ValheimQoL
             catch (Exception e)
             {
                 pending = null;
+                hoverLostAt = 0f;
                 Diagnostics.Event(DiagEvent.DepositFailure);
                 Plugin.Log.LogError(e);
             }
+        }
+
+        private static bool KeepDuringHoverLoss(Component previous)
+        {
+            float now = Time.unscaledTime;
+            if (hoverLostAt == 0f) hoverLostAt = now + HoverGrace;
+            if (now < hoverLostAt && now < until)
+            {
+                pending = previous;
+                return true;
+            }
+            hoverLostAt = 0f;
+            Diagnostics.Count(DiagEvent.DepositCancelled);
+            return false;
+        }
+
+        private static void KeepDuringAction(Player player, Component previous)
+        {
+            if (!previous) return;
+            if (Time.unscaledTime >= until)
+            {
+                Diagnostics.Count(DiagEvent.DepositTimeout);
+                player.Message(MessageHud.MessageType.TopLeft, "Access timed out");
+                return;
+            }
+            pending = previous;
+        }
+
+        private static bool ConsumePendingMismatch(Component previous, Component input, bool allowed, bool pressed)
+        {
+            if (!previous) return false;
+            if (pressed)
+            {
+                if (input != previous) Diagnostics.Count(DiagEvent.DepositCancelled);
+                return false;
+            }
+            if (!allowed)
+            {
+                hoverLostAt = 0f;
+                Diagnostics.Count(DiagEvent.DepositCancelled);
+                return true;
+            }
+            if (input == previous) return false;
+            KeepDuringHoverLoss(previous);
+            return true;
         }
 
         private static void Handle(Player player, bool pressed)
         {
             var previous = pending;
             pending = null;
-            var input = CanDeposit() ? Target(player.GetHoverObject()) : null;
-            if (previous && input != previous) Diagnostics.Count(DiagEvent.DepositCancelled);
+            bool allowed = CanDeposit();
+            var input = allowed ? Target(player.GetHoverObject()) : null;
+            if (ConsumePendingMismatch(previous, input, allowed, pressed)) return;
+            hoverLostAt = 0f;
             if (!input || (!pressed && input != previous)) return;
             if (pressed) consumedFrame = Time.frameCount;
-            if (player.InAttack() || player.InDodge()) return;
+            if (player.InAttack() || player.InDodge()) { KeepDuringAction(player, previous); return; }
             Deposit(player, input, pressed);
         }
 

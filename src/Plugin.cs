@@ -113,6 +113,7 @@ namespace ValheimQoL
         private void OnDestroy()
         {
             ValheimQoL.BowAim.Detach();
+            MapSync.Shutdown();
             if (harmony != null) { harmony.UnpatchSelf(); harmony = null; }
             Diagnostics.Stop();
         }

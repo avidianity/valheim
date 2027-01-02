@@ -10,7 +10,7 @@ namespace ValheimQoL
     internal static class BlockCancel
     {
         private const float VanillaParryWindow = 0.25f;
-        private const float CancelFadeSeconds = 0.08f;
+        private const float CancelFadeSeconds = 0.04f;
         private const float TrailSuppressMargin = 0.05f;
         private const float WindupCancelCooldown = 0.08f;
         private const float MaxRecoveryCooldown = 3.0f;
@@ -123,8 +123,9 @@ namespace ValheimQoL
 
         private struct ParryState
         {
-            internal bool Local, Saved;
+            internal bool Local, Saved, PrevSucceeded;
             internal float Timer;
+            internal HitData PrevHit;
         }
 
         internal static bool Supported(Attack attack)
@@ -153,9 +154,11 @@ namespace ValheimQoL
                 case 1:
                 case 5:
                 case 14:
+                case 16:
                     return OneHandBlockHash;
                 case 2:
                 case 13:
+                case 17:
                     return TwoHandBlockHash;
                 case 3:
                     return BowBlockHash;
@@ -566,11 +569,12 @@ namespace ValheimQoL
             float len = info.length;
             if (IsPositiveFinite(len))
             {
-                float speed = len <= 5f
-                    ? (IsPositiveFinite(animSpeed) && animSpeed > 0.05f ? animSpeed : 1f)
-                    : (animSpeed < 0.01f ? animSpeed : 0f);
-                float unscaled = len * speed;
-                if (ValidClipDuration(unscaled)) return unscaled;
+                if (IsPositiveFinite(animSpeed))
+                {
+                    float unscaled = len * animSpeed;
+                    if (ValidClipDuration(unscaled)) return unscaled;
+                }
+                if (ValidClipDuration(len)) return len;
             }
             return ValidClipDuration(unfrozenClipLength) ? unfrozenClipLength : 0.5f;
         }
@@ -642,11 +646,6 @@ namespace ValheimQoL
             if (__result || !CanCancelBlockAttempt(__instance, ___m_blocking, ___m_currentAttack, ___m_animator, ___m_nview))
                 return;
             __result = true;
-            if (___m_currentAttack != null && !ReferenceEquals(___m_currentAttack, lastCancelled))
-            {
-                lastCancelled = ___m_currentAttack;
-                Diagnostics.Count(DiagEvent.BlockRecoveryCancel);
-            }
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Humanoid), "GetAttackSpeedFactorRotation")]
@@ -700,6 +699,17 @@ namespace ValheimQoL
             Diagnostics.Count(DiagEvent.BlockUnfreeze);
         }
 
+        private static void MarkSubTickCancel(Humanoid actor)
+        {
+            if (!Plugin.ResponsiveBlock || !cancelRequested) return;
+            var current = CurrentAttack(actor, null);
+            if (current != null && Supported(current) && !ReferenceEquals(current, lastCancelled))
+            {
+                lastCancelled = current;
+                Diagnostics.Count(DiagEvent.BlockRecoveryCancel);
+            }
+        }
+
         // Extend the timed parry window to Plugin.ParryWindow (vanilla 0.25s) and
         // allow frame-perfect sub-tick blocks (m_blockTimer == -1 before UpdateBlock ticks)
         // without altering how UpdateBlock tracks real elapsed block duration.
@@ -709,6 +719,8 @@ namespace ValheimQoL
         {
             __state = default(ParryState);
             if (__instance != Player.m_localPlayer) return;
+            var prevHit = activeBlockHit;
+            var prevSucceeded = blockHitSucceeded;
             activeBlockHit = __0;
             blockHitSucceeded = false;
             float window = Plugin.ParryWindow;
@@ -716,12 +728,13 @@ namespace ValheimQoL
                 ___m_blockTimer == -1f && __instance.IsBlocking();
             bool extended = window > VanillaParryWindow &&
                 ___m_blockTimer >= VanillaParryWindow && ___m_blockTimer < window;
+            if (subTick) MarkSubTickCancel(__instance);
             if (!subTick && !extended)
             {
-                __state = new ParryState { Local = true };
+                __state = new ParryState { Local = true, PrevHit = prevHit, PrevSucceeded = prevSucceeded };
                 return;
             }
-            __state = new ParryState { Local = true, Saved = true, Timer = ___m_blockTimer };
+            __state = new ParryState { Local = true, Saved = true, Timer = ___m_blockTimer, PrevHit = prevHit, PrevSucceeded = prevSucceeded };
             ___m_blockTimer = 0f;
         }
 
@@ -741,8 +754,8 @@ namespace ValheimQoL
             if (__state.Saved) ___m_blockTimer = __state.Timer;
             if (__state.Local)
             {
-                activeBlockHit = null;
-                blockHitSucceeded = false;
+                activeBlockHit = __state.PrevHit;
+                blockHitSucceeded = __state.PrevSucceeded;
             }
         }
 

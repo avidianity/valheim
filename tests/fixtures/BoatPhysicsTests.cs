@@ -76,6 +76,8 @@ namespace ValheimQoL
             Check(root.rotation.bank==180,"crowded query");
             Physics.obstacle=new GameObject("dock").AddComponent<Collider>();
             StepShip(args,8);Check(root.rotation.bank==180,"obstructed");
+            // Permanently obstructed unattended boat stops suppressing upside-down damage after 60s.
+            Check(StepShip(args,480),"obstructed boat yields to vanilla upside-down damage after 60s");
             Physics.obstacle.name="starboard";
             StepShip(args,8);
             Check(root.rotation.bank==0 && root.position.y==0.25f && root.linearVelocity==Vector3.zero &&

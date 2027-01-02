@@ -20,6 +20,7 @@ namespace ValheimQoL
         {
             if (!ReferenceEquals(owner, null)) Diagnostics.Event(DiagEvent.BuildCamera, 0, 1);
             owner = null;
+            movement = Vector3.zero;
         }
 
         // Decide before the game computes its normal view so other camera
@@ -80,6 +81,7 @@ namespace ValheimQoL
 
         private static void StepPosition(Transform view, float dt)
         {
+            dt = Mathf.Clamp(dt, 0f, 0.1f);
             Vector3 direction = movement;
             if (ZInput.GetButton("Jump") || ZInput.GetButton("JoyJump")) direction.y += 1f;
             if (ZInput.GetButton("Crouch") || ZInput.GetButton("JoyCrouch")) direction.y -= 1f;

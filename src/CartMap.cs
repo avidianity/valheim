@@ -161,6 +161,7 @@ namespace ValheimQoL
 
         internal static void Receive(ZPackage packet, double now)
         {
+            if (failed) return;
             if (packet.Size() < 8) throw new InvalidDataException("Missing vehicle counts");
             int carts = packet.ReadInt();
             int boats = packet.ReadInt();

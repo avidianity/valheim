@@ -196,13 +196,23 @@ namespace ValheimQoL
             return slots;
         }
 
+        private static void NotifyDeferred(Player player)
+        {
+            if (player.m_customData == null || !player.m_customData.ContainsKey(Key)) return;
+            ZLog.LogWarning("ValheimQoL kept dedicated slot items safely in save data on this world.");
+            player.Message(MessageHud.MessageType.Center, "Dedicated slots kept safely in save data on this world.");
+        }
+
         // Player.Load reads custom data just before re-equipping the saved items.
         [HarmonyPrefix, HarmonyPatch(typeof(Player), "EquipInventoryItems")]
         private static void Restore(Player __instance)
         {
             var inv = __instance.GetInventory();
-            if (!FeatureHandshake.CompatibleWorld) return;
-            if (!CanExtend(__instance, inv)) return;
+            if (!FeatureHandshake.CompatibleWorld || !CanExtend(__instance, inv))
+            {
+                NotifyDeferred(__instance);
+                return;
+            }
             string value;
             if (__instance.m_customData.TryGetValue(Key, out value))
             {

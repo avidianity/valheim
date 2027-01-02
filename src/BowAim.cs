@@ -23,6 +23,7 @@ namespace ValheimQoL
         private static readonly Action PreSimCallback = BeforeClothSimulation;
         private static FieldInfo clothPreSimField;
         private static bool clothFieldResolved;
+        private static float nextClothHookCheck;
         private static WeakReference lastSteepAttack, localState;
 
         static BowAim()
@@ -30,9 +31,16 @@ namespace ValheimQoL
             FirstPerson.BeforeEyeRead = ResetLocalPose;
         }
 
+        [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "StopAll")]
+        private static void OnSessionStop()
+        {
+            Detach();
+        }
+
         internal static void Detach()
         {
             UnbindClothHook();
+            nextClothHookCheck = 0f;
             for (int i = Active.Count - 1; i >= 0; i--)
             {
                 var state = Active[i];
@@ -109,7 +117,7 @@ namespace ValheimQoL
             float ___m_headLookWeight, float ___m_eyeLookWeight, float ___m_lookClamp)
         {
             AimState state;
-            if (!Plugin.BowAim || !___m_animator || !___m_character ||
+            if (Application.isBatchMode || !Plugin.BowAim || !___m_animator || !___m_character ||
                 !States.TryGetValue(__instance, out state) || state.Blend <= 0f) return;
             float keep = 1f - state.Blend;
             float bodyWeight = ___m_character.IsAttached() ? 0f : ___m_bodyLookWeight;
@@ -143,7 +151,7 @@ namespace ValheimQoL
         private static void PitchBowPose(CharacterAnimEvent __instance, float deltaTime,
             Character ___m_character, Animator ___m_animator, Vector3 ___m_headLookDir)
         {
-            if (!___m_animator) return;
+            if (Application.isBatchMode || !___m_animator) return;
             AimState state;
             if (!Plugin.BowAim)
             {
@@ -163,6 +171,7 @@ namespace ValheimQoL
         // transforms so FixedUpdate and non-FixedUpdate frames feed one steady pose.
         private static void BeforeClothSimulation()
         {
+            if (Application.isBatchMode) return;
             int frame = Time.frameCount;
             float deltaTime = Time.deltaTime;
             for (int i = Active.Count - 1; i >= 0; i--)
@@ -211,6 +220,7 @@ namespace ValheimQoL
             catch (Exception error)
             {
                 state.Failed = true;
+                ResetPose(state);
                 Diagnostics.Event(DiagEvent.BowAimFailure);
                 Plugin.Log.LogError(error);
             }
@@ -229,6 +239,9 @@ namespace ValheimQoL
 
         private static void EnsureClothHook()
         {
+            float now = Time.unscaledTime;
+            if (now < nextClothHookCheck) return;
+            nextClothHookCheck = now + 1f;
             var field = ResolveClothField();
             if (field == null) return;
             var current = field.GetValue(null) as Action;

@@ -162,9 +162,10 @@ class InventoryGrid:Component {
 class InventoryElement:Component { public bool m_used; }
 class InventoryGui:Component {
     public static InventoryGui instance;
+    public static bool open;
     public InventoryGrid m_playerGrid;
     public RectTransform m_player;
     public bool IsSplitDropping {get;set;}
     public void SetupDragItem(Item item,Inventory inventory,int amount){}
-    public static bool IsVisible(){return false;}
+    public static bool IsVisible(){return open;}
 }

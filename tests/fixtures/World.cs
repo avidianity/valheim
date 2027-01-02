@@ -205,6 +205,7 @@ namespace ValheimQoL {
         public static List<byte[]> packets=new List<byte[]>();
         public static void SendCarts(ZPackage p){packets.Add(p.GetArray());}
         public static void Tick(){}
+        public static void Shutdown(){}
         public static void Register(ZNet net,ZNetPeer peer){}
     }
     static class MapWire {

@@ -156,30 +156,24 @@ namespace ValheimQoL
         private static Surface Classify(Collider collider, Vector3 hitPoint, bool water)
         {
             if (!collider && !water) return Surface.None;
-            Surface liquid;
-            if (TryClassifyLiquid(hitPoint, water, out liquid)) return liquid;
+            bool inWater;
+            if (IsLethalLiquid(hitPoint, water, out inWater)) return Surface.None;
             var hit = Projectile.FindHitObject(collider);
+            if (hit && hit.GetComponent<Character>()) return Surface.Creature;
+            if (inWater) return Surface.Water;
             if (!hit) return Surface.Stone;
-            if (hit.GetComponent<Character>()) return Surface.Creature;
             if (hit.GetComponent<Heightmap>()) return IsExteriorLava(hitPoint) ? Surface.None : Surface.Ground;
             return ClassifyStructure(hit);
         }
 
-        private static bool TryClassifyLiquid(Vector3 hitPoint, bool water, out Surface surface)
+        private static bool IsLethalLiquid(Vector3 hitPoint, bool water, out bool inShallowWater)
         {
-            if (Floating.GetLiquidLevel(hitPoint, 1f, LiquidType.Tar) > hitPoint.y)
-            {
-                surface = Surface.None;
-                return true;
-            }
+            inShallowWater = false;
+            if (Floating.GetLiquidLevel(hitPoint, 1f, LiquidType.Tar) > hitPoint.y) return true;
             float waterLevel = Floating.GetLiquidLevel(hitPoint, 1f, LiquidType.Water);
-            if (water || waterLevel > hitPoint.y)
-            {
-                surface = IsShallowWater(hitPoint, waterLevel) ? Surface.Water : Surface.None;
-                return true;
-            }
-            surface = Surface.None;
-            return false;
+            if (!water && waterLevel <= hitPoint.y) return false;
+            if (IsShallowWater(hitPoint, waterLevel)) { inShallowWater = true; return false; }
+            return true;
         }
 
         private static bool IsShallowWater(Vector3 hitPoint, float waterLevel)
@@ -241,10 +235,18 @@ namespace ValheimQoL
                 Diagnostics.Count(DiagEvent.ArrowBroken);
                 return;
             }
-            if (!CanDrop(state.Ammo)) return;
+            if (!CanDrop(state.Ammo))
+            {
+                Diagnostics.Event(DiagEvent.ArrowRecoveryFailure, 3, (int)state.Surface);
+                return;
+            }
             var pos = SpawnPosition(hitPoint, normal, velocity);
             var rot = Quaternion.Euler(0f, UnityEngine.Random.Range(0f, 360f), 0f);
-            ItemDrop.DropItem(state.Ammo, 1, pos, rot);
+            if (!ItemDrop.DropItem(state.Ammo, 1, pos, rot))
+            {
+                Diagnostics.Event(DiagEvent.ArrowRecoveryFailure, 4, (int)state.Surface);
+                return;
+            }
             if (view && view.IsValid()) ZNetScene.instance.Destroy(projectile.gameObject);
             Diagnostics.Count(DiagEvent.ArrowRecovered);
         }

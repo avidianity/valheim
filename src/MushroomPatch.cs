@@ -6,7 +6,10 @@ using UnityEngine;
 namespace ValheimQoL
 {
     // Cloned only into the cultivator preview, never into a network object.
-    internal sealed class MushroomPreview : MonoBehaviour { }
+    internal sealed class MushroomPreview : MonoBehaviour
+    {
+        internal float Spacing = 0.5f;
+    }
 
     [HarmonyPatch]
     internal sealed class MushroomPatch : MonoBehaviour
@@ -27,6 +30,9 @@ namespace ValheimQoL
                 AccessTools.Method(typeof(Humanoid), "GetRightItem"));
         private ZNetView view;
         private bool removed;
+        private int cropTag = Planted;
+        private int refundCost = Cost;
+        private float spacing = 0.5f;
         private static readonly int Planted = "avidianity.valheim.mushroom".GetStableHashCode();
         private static readonly int Red = "Pickable_Mushroom".GetStableHashCode();
         private static readonly int Yellow = "Pickable_Mushroom_yellow".GetStableHashCode();
@@ -46,7 +52,7 @@ namespace ValheimQoL
             var crop = view.GetComponent<Pickable>();
             if (!crop) return null;
             view.GetZDO().Set(tag, true);
-            crop.m_respawnTimeMinutes = minutes;
+            if (minutes > 0) crop.m_respawnTimeMinutes = minutes;
             return crop;
         }
 
@@ -56,8 +62,32 @@ namespace ValheimQoL
             if (!FeatureHandshake.PlantingAllowed || !crop || !view || !view.IsValid()) return false;
             var data = view.GetZDO();
             if (!matches(data.GetPrefab()) || !data.GetBool(tag, false)) return false;
-            crop.m_respawnTimeMinutes = minutes;
+            if (minutes > 0) crop.m_respawnTimeMinutes = minutes;
             return true;
+        }
+
+        internal static void StartPlantedTimer(Pickable crop, ZNetView view)
+        {
+            // A full refund plus an instant first harvest would produce free
+            // crops on every replant. Start the native timer only once,
+            // and sync m_pickedTime so UpdateRespawn does not overwrite it.
+            SetPicked(crop, true);
+            if (PickedTime != null) PickedTime.SetValue(crop, view.GetZDO().GetLong(ZDOVars.s_pickedTime, 0L));
+        }
+
+        internal static void Attach(Pickable crop, ZNetView view, int cropTag, int cost, float radius, bool ring)
+        {
+            if (crop.GetComponent<MushroomPatch>()) return;
+            var patch = crop.gameObject.AddComponent<MushroomPatch>();
+            patch.cropTag = cropTag;
+            patch.refundCost = cost;
+            patch.spacing = radius;
+            patch.center = crop.transform.position;
+            patch.view = view;
+            patch.view.Register(Uproot, patch.Request);
+            if (Application.isBatchMode) return;
+            Loaded.Add(patch);
+            if (ring) patch.DrawRing();
         }
 
         // Only the placing player can stamp the newly created vanilla pickable.
@@ -65,27 +95,20 @@ namespace ValheimQoL
         {
             var crop = MarkPlantedCrop(view, IsMushroom, Planted, Minutes);
             if (!crop) return;
-            // A full refund plus an instant first harvest would produce free
-            // mushrooms on every replant. Start the native timer only once,
-            // and sync m_pickedTime so UpdateRespawn does not overwrite it.
-            SetPicked(crop, true);
-            if (PickedTime != null) PickedTime.SetValue(crop, view.GetZDO().GetLong(ZDOVars.s_pickedTime, 0L));
-            Restore(crop, view);
+            StartPlantedTimer(crop, view);
+            Attach(crop, view, Planted, Cost, 0.5f, true);
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Pickable), "Awake")]
         private static void Restore(Pickable __instance, ZNetView ___m_nview)
         {
-            if (!RestorePlantedCrop(__instance, ___m_nview, IsMushroom, Planted, Minutes)) return;
-            if (__instance.GetComponent<MushroomPatch>()) return;
-
-            var patch = __instance.gameObject.AddComponent<MushroomPatch>();
-            patch.center = __instance.transform.position;
-            patch.view = ___m_nview;
-            patch.view.Register(Uproot, patch.Request);
-            if (Application.isBatchMode) return;
-            Loaded.Add(patch);
-            patch.DrawRing();
+            if (RestorePlantedCrop(__instance, ___m_nview, IsMushroom, Planted, Minutes))
+            {
+                Attach(__instance, ___m_nview, Planted, Cost, 0.5f, true);
+                return;
+            }
+            if (RestorePlantedCrop(__instance, ___m_nview, Planting.IsOtherPickable, Planting.PlantedPickable, 0))
+                Attach(__instance, ___m_nview, Planting.PlantedPickable, Planting.PickableCost, 0.5f, false);
         }
 
         // Intercept the one timestamp written on Remove release, after vanilla
@@ -151,10 +174,7 @@ namespace ValheimQoL
                 if (target.Remove(player)) AddRemoveDebt(player);
             }
             else if (target.view.HasOwner() && target.Allowed(player))
-            {
                 target.view.InvokeRPC(Uproot);
-                AddRemoveDebt(player);
-            }
             else Diagnostics.Count(DiagEvent.UprootDenied);
         }
 
@@ -190,10 +210,17 @@ namespace ValheimQoL
             else Diagnostics.Count(DiagEvent.UprootDenied);
         }
 
+        private bool MatchesTag(int prefab)
+        {
+            if (cropTag == Planted) return IsMushroom(prefab);
+            if (cropTag == Planting.PlantedBerry) return Planting.IsBerry(prefab);
+            return cropTag == Planting.PlantedPickable && Planting.IsOtherPickable(prefab);
+        }
+
         private bool CanRemove(Player player, out ZDO data)
         {
             data = view.GetZDO();
-            if (data.GetBool(Planted, false) && IsMushroom(data.GetPrefab()) && Allowed(player)) return true;
+            if (data.GetBool(cropTag, false) && MatchesTag(data.GetPrefab()) && Allowed(player)) return true;
             Diagnostics.Count(DiagEvent.UprootDenied);
             return false;
         }
@@ -209,7 +236,7 @@ namespace ValheimQoL
             // Only the current owner issues a single world drop, even for
             // simultaneous requests. Invalidate the tag before spawning it.
             removed = true;
-            data.Set(Planted, false);
+            data.Set(cropTag, false);
             DropRefund(item, prefab, data);
             ZNetScene.instance.Destroy(gameObject);
             Diagnostics.Count(DiagEvent.PatchUprooted);
@@ -227,7 +254,7 @@ namespace ValheimQoL
             float height;
             if (ZoneSystem.instance && ZoneSystem.instance.GetGroundHeight(drop, out height) && height > drop.y)
                 drop.y = height;
-            ItemDrop.DropItem(refund, Cost, drop + Vector3.up * 0.35f, Quaternion.identity);
+            ItemDrop.DropItem(refund, refundCost, drop + Vector3.up * 0.35f, Quaternion.identity);
         }
 
         // Keep the line outside the mushroom model that Pickable hides on harvest.
@@ -286,14 +313,15 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(Player), "UpdatePlacementGhost")]
         private static void CheckSpacing(GameObject ___m_placementGhost, ref Player.PlacementStatus ___m_placementStatus)
         {
-            if (Loaded.Count == 0 || ___m_placementStatus != Player.PlacementStatus.Valid ||
-                !___m_placementGhost || !___m_placementGhost.GetComponent<MushroomPreview>()) return;
+            var preview = ___m_placementGhost ? ___m_placementGhost.GetComponent<MushroomPreview>() : null;
+            if (Loaded.Count == 0 || ___m_placementStatus != Player.PlacementStatus.Valid || !preview) return;
             var target = ___m_placementGhost.transform.position;
             foreach (var patch in Loaded)
             {
                 if (!patch) continue;
+                float min = System.Math.Max(preview.Spacing, patch.spacing);
                 float x = patch.center.x - target.x, z = patch.center.z - target.z;
-                if (x*x + z*z >= 0.25f || System.Math.Abs(patch.center.y - target.y) > 1f) continue;
+                if (x * x + z * z >= min * min || System.Math.Abs(patch.center.y - target.y) > 1f) continue;
                 ___m_placementStatus = Player.PlacementStatus.MoreSpace;
                 ___m_placementGhost.GetComponent<Piece>().SetInvalidPlacementHeightlight(true);
                 return;

@@ -274,12 +274,12 @@ namespace ValheimQoL
             anim.spine=spine;anim.chest=chest;anim.upperChest=upper;anim.bowAim=true;
 
             // Frame 100-101: first LateUpdate attaches alongside other subscriber without duplicating.
-            Time.frameCount=100;Time.deltaTime=0.1f;
+            Time.frameCount=100;Time.deltaTime=0.1f;Time.unscaledTime=10f;
             player.lookDir=new Vector3(0,-1f,0);
             Call(t,"PitchBowPose",ev,0.1f,player,anim,Vector3.zero);
             Check(MagicaCloth2.MagicaManager.OnPreSimulation!=null &&
                 MagicaCloth2.MagicaManager.OnPreSimulation.GetInvocationList().Length==2,"attaches alongside existing subscriber");
-            Time.frameCount=101;
+            Time.frameCount=101;Time.unscaledTime=11.5f;
             Call(t,"PitchBowPose",ev,0.1f,player,anim,Vector3.zero);
             Check(MagicaCloth2.MagicaManager.OnPreSimulation.GetInvocationList().Length==2,"no duplicate OnPreSimulation subscription");
 
@@ -353,20 +353,30 @@ namespace ValheimQoL
         static void TestBowClothResetAndDetach(Type t,CharacterAnimEvent ev,Animator anim,Transform spine,
             Action other,ref int otherCalls)
         {
-            // Self-heals if MagicaManager.Initialize()/Dispose() clears OnPreSimulation to null.
+            // Self-heals if MagicaManager.Initialize()/Dispose() clears OnPreSimulation to null (after 1s throttle).
             MagicaCloth2.MagicaManager.OnPreSimulation=null;
-            Time.frameCount=111;
+            Time.frameCount=111;Time.unscaledTime=11.8f;
+            Call(t,"PitchBowPose",ev,0.1f,player,anim,Vector3.zero);
+            Check(MagicaCloth2.MagicaManager.OnPreSimulation==null,"EnsureClothHook throttled within 1s window");
+            Time.frameCount=112;Time.unscaledTime=13f;
             Call(t,"PitchBowPose",ev,0.1f,player,anim,Vector3.zero);
             Check(MagicaCloth2.MagicaManager.OnPreSimulation!=null,"re-attaches after MagicaManager reset");
-            Time.frameCount=112;
+            Time.frameCount=113;Time.unscaledTime=15f;
             Call(t,"PitchBowPose",ev,0.1f,player,anim,Vector3.zero);
             Check(MagicaCloth2.MagicaManager.OnPreSimulation.GetInvocationList().Length==1,"sole subscriber fast path avoids duplicate");
 
-            // Detach unsubscribes only our callback and restores active poses.
+            // Dedicated server (batchMode) skips bone pitching, LookAt blending, and pre-sim callback.
+            Application.isBatchMode=true;
+            Call(t,"PitchBowPose",ev,0.1f,player,anim,Vector3.zero);
+            Call(t,"BlendLookAt",ev,player,anim,1f,0.5f,1f,0f,0.5f);
+            MagicaCloth2.MagicaManager.OnPreSimulation();
+            Application.isBatchMode=false;
+
+            // OnSessionStop detaches hook and clears state cleanly.
             MagicaCloth2.MagicaManager.OnPreSimulation=(Action)Delegate.Combine(other,MagicaCloth2.MagicaManager.OnPreSimulation);
-            BowAim.Detach();
+            Call(t,"OnSessionStop");
             Check(ReferenceEquals(MagicaCloth2.MagicaManager.OnPreSimulation,other) &&
-                Mathf.Approximately(spine.rotation.bank,5f),"Detach removes only our hook and restores active pose");
+                Mathf.Approximately(spine.rotation.bank,5f),"OnSessionStop detaches only our hook and restores active pose");
             int before=otherCalls;
             MagicaCloth2.MagicaManager.OnPreSimulation();
             Check(otherCalls==before+1,"other subscriber remains callable after Detach");
@@ -375,7 +385,7 @@ namespace ValheimQoL
         static void TestBowClothSync(Type t)
         {
             int prevFrame=Time.frameCount;
-            float prevDt=Time.deltaTime;
+            float prevDt=Time.deltaTime,prevUnscaled=Time.unscaledTime;
             BowAim.Detach();
             int otherCalls=0;
             Action other=()=>otherCalls++;
@@ -388,6 +398,7 @@ namespace ValheimQoL
 
             Time.frameCount=prevFrame;
             Time.deltaTime=prevDt;
+            Time.unscaledTime=prevUnscaled;
             player.lookDir=new Vector3(0,0,1);
             MagicaCloth2.MagicaManager.OnPreSimulation=null;
         }

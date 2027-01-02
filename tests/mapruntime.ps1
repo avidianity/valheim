@@ -668,11 +668,35 @@ public static class MapScenario {
         Tick(20);
         Check(!Read<IDictionary>(typeof(MapSync),"clients").Contains(dropOnRes),"SendResolution kept broken peer");
 
-        // OnShutdown ignores foreign ZNet instances and closes on the active instance.
+        // Stranded peer sending an area packet after drop gets Begin(-1) so client resets and rejoins.
+        dropOnArea.broken=false;
+        dropOnArea.Receive("Area",MapWire.Area(0,new byte[]{16}));
+        Check((int)dropOnArea.Last("Begin")[0]==-1,"Stranded peer not told to re-subscribe");
+
+        // OnShutdown ignores foreign ZNet instances and closes the active instance; Shutdown also closes cleanly.
         Run(typeof(MapSync),"OnShutdown",new ZNet());
         Check(MapSync.HasSubscribers,"Foreign ZNet shutdown closed active map sync");
         Run(typeof(MapSync),"OnShutdown",ZNet.instance);
-        Check(!MapSync.HasSubscribers,"Active ZNet shutdown did not close map sync");
+        Check(!MapSync.HasSubscribers,"OnShutdown did not close active map sync");
+        good.Receive("Join",65536);
+        Check(MapSync.HasSubscribers,"Rejoin after OnShutdown failed");
+        MapSync.Shutdown();
+        Check(!MapSync.HasSubscribers,"MapSync.Shutdown did not close map sync");
+
+        // Client Accept(-1) resets Ready so the client rejoins automatically.
+        ZNet.instance=new ZNet {host=false,world=123};
+        var srv=new ZRpc();ZNet.instance.upstream=srv;
+        var reconnectPeer=new ZNetPeer {m_rpc=srv};
+        MapSync.Register(ZNet.instance,reconnectPeer);
+        Player.m_localPlayer=new Player();
+        Minimap.instance=new Minimap();
+        Tick(20.1f);
+        srv.Receive("Begin",65536);
+        Check(MapSync.Ready,"Client did not accept initial Begin");
+        srv.Receive("Begin",-1);
+        Check(!MapSync.Ready,"Begin(-1) did not reset stranded client for rejoin");
+        srv.Receive("Begin",-1); // no-op when not Ready
+        Close();
 
         // Unexpected Tick exception stops sync cleanly.
         ZNet.instance=new ZNet {host=true,world=123,failServer=true};
@@ -723,6 +747,9 @@ public static class MapScenario {
             rpc.Receive("Carts",CartMap.Encode(positions,positions.Count));
             Check(!Render(map) && Diagnostics.events.Contains(DiagEvent.CartFailure) && MapSync.Ready,
                 "Graphics failure stopped shared map or escaped the cart renderer");
+            Diagnostics.events.Clear();
+            rpc.Receive("Carts",CartMap.Encode(positions,positions.Count));
+            Check(!Diagnostics.events.Contains(DiagEvent.CartReceived),"Disabled cart map still accepted packets");
         } finally { Texture2D.unavailable=false; }
         Run(typeof(CartMap),"Reset",new object[]{null});
     }

@@ -27,6 +27,13 @@ namespace ValheimQoL
             Call(t,"RecordTrigger",atk,player,st);
         }
 
+        static void SimulateStagger(System.Type t,Character actor)
+        {
+            var args=new object[]{actor,false};
+            Call(t,"CheckWasStaggering",args);
+            Call(t,"RecordStagger",actor,(bool)args[1]);
+        }
+
         static void SimulateBlockAttack(System.Type t,Humanoid actor,HitData hit,ref float blockTimer,bool result,bool blockedDamage,HitData otherDamageHit=null,Character parriedEnemy=null)
         {
             var widenArgs=new object[]{actor,hit,actor.m_animator,blockTimer,null};
@@ -34,7 +41,7 @@ namespace ValheimQoL
             blockTimer=(float)widenArgs[3];
             if(otherDamageHit!=null) Call(t,"RecordBlockedDamage",otherDamageHit);
             if(blockedDamage) Call(t,"RecordBlockedDamage",hit);
-            if(parriedEnemy!=null) Call(t,"RecordStagger",parriedEnemy);
+            if(parriedEnemy!=null) SimulateStagger(t,parriedEnemy);
             Call(t,"UnlockCounterOnBlock",actor,result,widenArgs[4]);
             var restoreArgs=new object[]{blockTimer,widenArgs[4]};
             Call(t,"RestoreBlockTimer",restoreArgs);
@@ -622,25 +629,82 @@ namespace ValheimQoL
                 "cancel rejection reason "+expectedReason+" emitted once per edge");
         }
 
+        static void TestNonParryBlockerTelemetry(System.Type t,Animator anim)
+        {
+            player.m_animator=anim;anim.statei=4;
+            Plugin.ResponsiveBlock=true;Plugin.ParryWindow=0.35f;
+            var hit=new HitData{totalDamage=42.6f};
+            // Tower shield (m_timedBlockBonus == 1f) cannot parry: timer untouched, outcomes classified as block (1).
+            player.blocker=new ItemDrop.ItemData{m_shared=new ItemDrop.ItemData.SharedData{m_timedBlockBonus=1f}};
+            AssertParryWindowMap(t,player,hit,0.30f,0.30f,"tower shield leaves extended m_blockTimer untouched");
+            player.blocking=true;
+            AssertParryWindowMap(t,player,hit,-1f,-1f,"tower shield leaves sub-tick m_blockTimer untouched");
+            AssertBlockOutcome(t,hit,0.12f,true,true,1,120,43,4|512,"tower shield inside vanilla window reports block");
+            AssertBlockOutcome(t,hit,0.30f,true,true,1,300,43,4|512,"tower shield inside extended window reports block");
+            AssertBlockOutcome(t,hit,-1f,true,true,1,-1,43,4|512,"tower shield sub-tick block reports block");
+            player.blocking=false;
+            // Null blocker and null shared data also cannot parry.
+            player.blocker=null;player.noBlocker=true;
+            AssertParryWindowMap(t,player,hit,0.30f,0.30f,"null blocker leaves m_blockTimer untouched");
+            AssertBlockOutcome(t,hit,0.12f,true,true,1,120,43,4|512,"null blocker inside parry window reports block");
+            player.noBlocker=false;
+            player.blocker=new ItemDrop.ItemData{m_shared=null};
+            AssertBlockOutcome(t,hit,0.12f,true,true,1,120,43,4|512,"blocker with null shared data reports block");
+            player.blocker=null;
+        }
+
+        static void TestFinishedAttackAndOrphanReject(System.Type t,Animator anim,ZNetView view)
+        {
+            // Finished attack (done=true) treated as idle: no bogus BlockCancelRejected(1).
+            var finished=new Attack{m_attackType=Attack.AttackType.Horizontal,done=true};
+            Call(t,"TrackBlockInput",player,false);Call(t,"TrackBlockInput",player,true);
+            int before=Seen(DiagEvent.BlockCancelRejected);
+            anim.crossFades.Clear();
+            Call(t,"CancelIntoBlock",new object[]{player,true,finished,(Attack)null,anim,view});
+            Check(Seen(DiagEvent.BlockCancelRejected)==before && anim.crossFades.Count==0,
+                "normal block after finished attack emits no BlockCancelRejected");
+            // Genuine unsupported active attack still reports reason 1.
+            TestCancelRejectReason(t,anim,view,new Attack{m_attackType=Attack.AttackType.Horizontal,m_loopingAttack=true},false,1,0);
+            // Orphaned recovery still runs gate checks and reports reason 3 when dodging.
+            var spear=new Attack{m_attackType=Attack.AttackType.Projectile,m_projectileBursts=1,m_consumeItem=true};
+            player.m_currentAttack=spear;player.attacking=true;
+            bool hitState;
+            TryHit(t,spear,out hitState);
+            spear.done=true;Call(t,"ClearOnStop",spear);player.m_currentAttack=null;
+            Call(t,"RecordTrigger",spear,player,hitState);
+            player.dodging=true;
+            TestCancelRejectReason(t,anim,view,(Attack)null,false,3,1);
+            player.dodging=false;player.attacking=false;
+            Call(t,"CancelIntoBlock",new object[]{player,false,(Attack)null,(Attack)null,anim,view});
+        }
+
         static void TestStaggerTelemetry(System.Type t)
         {
-            // CombatStagger: local player (1) and enemy parried (2); unrelated enemy ignored.
+            // CombatStagger: local player (1) and enemy parried (2); unrelated or already-staggering ignored.
             Time.time=110.5f; // within 1s of cancel at t=110f
             player.healthPct=0.625f;player.staminaPct=0.35f;player.blocking=true;player.attacking=true;
-            Call(t,"RecordStagger",player);
+            SimulateStagger(t,player);
             var st=Diagnostics.samples[DiagEvent.CombatStagger];
             Check(st[0]==1 && st[1]==(1|2|4) && st[2]==62 && st[3]==35,"local stagger telemetry");
             var enemy=new GameObject("Enemy").AddComponent<Character>();
             enemy.healthPct=0.80f;
             int stagBefore=Seen(DiagEvent.CombatStagger);
-            Call(t,"RecordStagger",enemy);
+            SimulateStagger(t,enemy);
             Check(Seen(DiagEvent.CombatStagger)==stagBefore,"unrelated enemy stagger ignored");
             float bt=0.10f;
             SimulateBlockAttack(t,player,new HitData{totalDamage=10f},ref bt,true,true,null,enemy);
             st=Diagnostics.samples[DiagEvent.CombatStagger];
             Check(Seen(DiagEvent.CombatStagger)==stagBefore+1 && st[0]==2 && st[2]==80 && st[3]==35,"enemy parried stagger telemetry");
+            enemy.staggering=true;
+            SimulateBlockAttack(t,player,new HitData{totalDamage=10f},ref bt,true,true,null,enemy);
+            enemy.staggering=false;
+            Check(Seen(DiagEvent.CombatStagger)==stagBefore+1,"already-staggering parried enemy not double-counted");
+            player.staggering=true;
+            SimulateStagger(t,player);
+            player.staggering=false;
+            Check(Seen(DiagEvent.CombatStagger)==stagBefore+1,"already-staggering local player not double-counted");
             var savedLocal=Player.m_localPlayer;Player.m_localPlayer=null;
-            Call(t,"RecordStagger",enemy);
+            SimulateStagger(t,enemy);
             Player.m_localPlayer=savedLocal;
             player.blocking=false;player.attacking=false;
         }
@@ -726,7 +790,9 @@ namespace ValheimQoL
             TestBlockCancelGatesAndQueues(t,prevSwing,sideAttack,anim,view,attackTag,other);
             TestHitstopUnfreezeAndParry(t,anim,view,attackTag,other);
             TestBlockOutcomeTelemetry(t,anim,other);
+            TestNonParryBlockerTelemetry(t,anim);
             TestBlockRejectAndDetailTelemetry(t,anim,view,attackTag);
+            TestFinishedAttackAndOrphanReject(t,anim,view);
             TestStaggerTelemetry(t);
             TestPlayerDeathTelemetry(t,other);
             TestActionSlowdownUnknownTelemetry(anim);

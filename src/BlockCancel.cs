@@ -29,6 +29,9 @@ namespace ValheimQoL
 
         private static readonly AttackCadence DefaultCadence = new AttackCadence(1.0f, 0.25f, 1.0f);
         private static readonly FieldInfo currentAttackField = AccessTools.Field(typeof(Humanoid), "m_currentAttack");
+        private static readonly Func<Humanoid, ItemDrop.ItemData> CurrentBlocker =
+            (Func<Humanoid, ItemDrop.ItemData>)Delegate.CreateDelegate(typeof(Func<Humanoid, ItemDrop.ItemData>),
+                AccessTools.Method(typeof(Humanoid), "GetCurrentBlocker"));
         private static readonly int StateIHash = Animator.StringToHash("statei");
         private static readonly int AttackTagHash = Animator.StringToHash("attack");
         private static readonly int MovementHash = Animator.StringToHash("Movement");
@@ -124,7 +127,7 @@ namespace ValheimQoL
 
         private struct ParryState
         {
-            internal bool Local, Saved, PrevSucceeded, SubTick, Extended, VanillaParry, AfterCancel;
+            internal bool Local, Saved, PrevSucceeded, CanParry, SubTick, Extended, VanillaParry, AfterCancel;
             internal float Timer;
             internal int IncomingDmg, StateI;
             internal HitData PrevHit;
@@ -565,6 +568,7 @@ namespace ValheimQoL
 
         private static bool TryReportRejectedCancel(Humanoid actor, Attack current, Animator animator, ZNetView view)
         {
+            if (current != null && current.IsDone()) current = null;
             int subflags;
             int reason = RejectCancelReason(actor, current, animator, view, out subflags);
             if (reason == 0) return false;
@@ -854,10 +858,17 @@ namespace ValheimQoL
             return window > VanillaParryWindow && origTimer >= VanillaParryWindow && origTimer < window;
         }
 
+        private static bool CanBlockerParry(Humanoid actor)
+        {
+            var blocker = CurrentBlocker(actor);
+            return blocker != null && blocker.m_shared != null && blocker.m_shared.m_timedBlockBonus > 1f;
+        }
+
         private static ParryState CreateParryState(Humanoid actor, HitData hit, Animator animator,
             float origTimer, HitData prevHit, bool prevSucceeded)
         {
             float window = Plugin.ParryWindow;
+            bool canParry = CanBlockerParry(actor);
             bool subTick = IsSubTickParry(actor, origTimer, window);
             bool extended = IsExtendedParry(origTimer, window);
             bool vanillaParry = origTimer >= 0f && origTimer < VanillaParryWindow;
@@ -865,10 +876,11 @@ namespace ValheimQoL
             return new ParryState
             {
                 Local = true,
-                Saved = subTick || extended,
+                Saved = canParry && (subTick || extended),
                 Timer = origTimer,
                 PrevHit = prevHit,
                 PrevSucceeded = prevSucceeded,
+                CanParry = canParry,
                 SubTick = subTick,
                 Extended = extended,
                 VanillaParry = vanillaParry,
@@ -920,6 +932,7 @@ namespace ValheimQoL
         {
             if (!result) return 6;
             if (!succeeded) return 5;
+            if (!state.CanParry) return 1;
             if (state.SubTick) return 4;
             if (state.Extended) return 3;
             return state.VanillaParry ? 2 : 1;
@@ -944,9 +957,16 @@ namespace ValheimQoL
             Diagnostics.Event(DiagEvent.BlockOutcome, outcome, timerMs, __state.IncomingDmg, flags);
         }
 
-        [HarmonyPostfix, HarmonyPatch(typeof(Character), "Stagger")]
-        private static void RecordStagger(Character __instance)
+        [HarmonyPrefix, HarmonyPatch(typeof(Character), "Stagger")]
+        private static void CheckWasStaggering(Character __instance, out bool __state)
         {
+            __state = __instance != null && __instance.IsStaggering();
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Character), "Stagger")]
+        private static void RecordStagger(Character __instance, bool __state)
+        {
+            if (__state) return;
             var player = Player.m_localPlayer;
             if (!player) return;
             int actor = __instance == player ? 1 : (activeBlockHit != null ? 2 : 0);

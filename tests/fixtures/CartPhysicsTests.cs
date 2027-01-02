@@ -322,6 +322,55 @@ namespace ValheimQoL
             root.linearVelocity=Vector3.zero;
         }
 
+        static void TestCartCooldownSettledAssist(Rigidbody root,CartAxle axle,System.Reflection.MethodInfo tick,Player h1,Player h2)
+        {
+            // Settled hauler count inside 2s cooldown (1->2->1) logs once cooldown expires.
+            h1.transform.position=new Vector3(20,0,0);
+            h2.transform.position=new Vector3(20,0,0);
+            Time.fixedTimeAsDouble=200d;
+            tick.Invoke(axle,null);
+            Time.fixedTimeAsDouble=205d;
+            h1.transform.position=new Vector3(8,0,0);
+            tick.Invoke(axle,null);
+            int before=Seen(DiagEvent.CartCoopAssist);
+            Check(Diagnostics.samples[DiagEvent.CartCoopAssist][0]==1 &&
+                Diagnostics.samples[DiagEvent.CartCoopAssist][1]==2,"1->2 logged before cooldown");
+            Time.fixedTimeAsDouble=205.5d;
+            h1.transform.position=new Vector3(20,0,0);
+            tick.Invoke(axle,null);
+            Check(Mathf.Approximately(root.mass,50f) && Seen(DiagEvent.CartCoopAssist)==before,
+                "2->1 inside cooldown updates mass immediately without logging yet");
+            Time.fixedTimeAsDouble=207.1d;
+            tick.Invoke(axle,null);
+            Check(Seen(DiagEvent.CartCoopAssist)==before+1 &&
+                Diagnostics.samples[DiagEvent.CartCoopAssist][0]==2 &&
+                Diagnostics.samples[DiagEvent.CartCoopAssist][1]==1,"settled 1 hauler logged once cooldown expires");
+            Time.fixedTimeAsDouble=210d;
+            tick.Invoke(axle,null);
+            Check(Seen(DiagEvent.CartCoopAssist)==before+1,"settled hauler count not logged twice");
+            // 1->2->3->2 inside cooldown returns to lastLoggedHaulers without emitting a bogus (2,2) event.
+            h1.transform.position=new Vector3(8,0,0);
+            tick.Invoke(axle,null);
+            int beforeOsc=Seen(DiagEvent.CartCoopAssist);
+            Time.fixedTimeAsDouble=210.5d;
+            h2.transform.position=new Vector3(12,0,0);
+            tick.Invoke(axle,null);
+            Time.fixedTimeAsDouble=211.0d;
+            h2.transform.position=new Vector3(20,0,0);
+            tick.Invoke(axle,null);
+            Time.fixedTimeAsDouble=213.0d;
+            tick.Invoke(axle,null);
+            Check(Seen(DiagEvent.CartCoopAssist)==beforeOsc,"returning to lastLoggedHaulers within cooldown emits no no-op event");
+        }
+
+        static void TestCartMissingFieldGetter(Vagon cart)
+        {
+            var getter=(System.Func<Vagon,ConfigurableJoint>)AccessTools.Method(typeof(CartAxle),"MakeGetter")
+                .MakeGenericMethod(typeof(Vagon),typeof(ConfigurableJoint))
+                .Invoke(null,new object[]{"m_missingField"});
+            Check(getter(cart)==null,"missing field MakeGetter returns safe default");
+        }
+
         static void CartPhysics()
         {
             var t=typeof(CartHandling);
@@ -336,6 +385,8 @@ namespace ValheimQoL
             TestCartHelperExclusions(root,axle,tick,h1,h2,h3);
             TestCartCargoRefresh(t,go,cart,root,view,a,b,axle,tick,h1,h2,h3);
             TestCartDetachTelemetry(t,cart,root,view,hitch);
+            TestCartCooldownSettledAssist(root,axle,tick,h1,h2);
+            TestCartMissingFieldGetter(cart);
             TestCartDisableAndNullPlayers(t,cart,root,view,axle,tick);
         }
     }

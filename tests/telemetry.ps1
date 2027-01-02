@@ -14,9 +14,32 @@ function Test-InfoEvents([object]$events) {
         'UpdateWindow','LateUpdateWindow','RuntimeGc','RuntimeNetQuality','SpikePhase','ZoneSpawnTiming',
         'BowAimTiming','BowAimRestored','BowAimSteep','BowAimFailure',
         'BlockRecoveryCancel','BlockUnfreeze','BlockQueueCleared',
-        'CartCoopAssist','BerryPlanted','BerryRestored','BoatDestroyed')
+        'CartCoopAssist','BerryPlanted','BerryRestored','BoatDestroyed','ChestBusy','ChestStale') + $newEvents
     foreach ($name in $names) {
         Assert-Probe (Invoke-Diagnostic Allows ([Enum]::Parse($events,$name))) "Missing at Info level $name"
+    }
+}
+
+# The shared event contract. Names and order must match the release notes and readers.
+$newEvents=@('RuntimeError','ConfigSnapshot','WriterEviction','WriterDrainTimeout',
+    'PlantResult','CropHarvest','CropRegrown','CropStunted','UprootResult','CropTagFailed',
+    'ResourceHit','ResourceDestroyed','ToolTooWeak','ToolBroken','PickupBlocked','EncumberedChanged',
+    'BlockOutcome','BlockCancelDetail','BlockCancelRejected','CombatStagger','PlayerDeath',
+    'BowClothHook','BowShot','ArrowSurfaceSummary','MeleeAimSummary',
+    'ActionSlowdownUnknown','BowAimAnomaly','CartDetach',
+    'AccessDenied','AccessTimeout','CraftResult','BuildResult','ChestSaveFailed','SlotDeferred')
+
+function Test-NewEventContract([object]$events) {
+    $first=[int][Enum]::Parse($events,'BoatDestroyed')+1
+    $tail=@([Enum]::GetNames($events) | Select-Object -Skip $first)
+    Assert-Probe (($tail -join ',') -eq ($newEvents -join ',')) 'Event contract changed'
+    $errors=@('RuntimeError','ChestSaveFailed')
+    $warnings=@('WriterEviction','WriterDrainTimeout','CropStunted','CropTagFailed','ToolTooWeak','ToolBroken',
+        'PickupBlocked','PlayerDeath','BowClothHook','BowAimAnomaly','AccessTimeout','SlotDeferred','CartUnsupported')
+    $severity=$mod.GetType('ValheimQoL.DiagRecord',$true).GetMethod('Severity',$static)
+    foreach ($name in $newEvents + 'CartUnsupported','ChestBusy','ChestStale') {
+        $want=if ($name -in $errors) {1} elseif ($name -in $warnings) {2} else {3}
+        Assert-Probe ($severity.Invoke($null,@([Enum]::Parse($events,$name))) -eq $want) "Severity of $name"
     }
 }
 
@@ -24,7 +47,7 @@ function Get-DecodedWireRecords([object]$decode,[object]$events,[string[]]$local
     foreach ($name in $localOnly) {
         $packet=[ZPackage]::new()
         $code=[Enum]::Parse($events,$name)
-        foreach ($word in @(1,[int]$code,0,0,0,0,1)) { $packet.Write([int]$word) }
+        foreach ($word in @(1,[int]$code,0,0,0,0,1,0,1)) { $packet.Write([int]$word) }
         Assert-Probe ($null -eq $decode.Invoke($null,@([ZPackage]::new($packet.GetArray())))) "Accepted local code $name"
     }
     $names=@([Enum]::GetNames($events) | Where-Object { $_ -notin $localOnly })
@@ -35,7 +58,7 @@ function Get-DecodedWireRecords([object]$decode,[object]$events,[string[]]$local
         $packet.Write([int]$size)
         for ($j=0; $j -lt $size; ++$j) {
             $code=[Enum]::Parse($events,$names[$i+$j])
-            foreach ($word in @([int]$code,4,3,2,1,5)) { $packet.Write([int]$word) }
+            foreach ($word in @([int]$code,4,3,2,1,5,250,($i+$j+1))) { $packet.Write([int]$word) }
         }
         $decode.Invoke($null,@([ZPackage]::new($packet.GetArray())))
     })
@@ -57,7 +80,7 @@ function Assert-PeerLogs([string]$dir,[string[]]$names) {
     foreach ($row in $rows) {
         $name=$row.event
         $total=if ($name -in $warnings.event) {10} else {5}
-        Assert-Probe ($row.peer -eq 2 -and $row.count -eq 5 -and $summary.events.$name -eq $total) "Bad routing or summary $name"
+        Assert-Probe ($row.peer -eq 2 -and $row.count -eq 5 -and $row.age -eq 250 -and $row.seq -ge 1 -and $summary.events.$name -eq $total) "Bad routing or summary $name"
     }
     return $rows
 }
@@ -126,17 +149,18 @@ try {
     $wire=$mod.GetType('ValheimQoL.DiagnosticWire',$true)
     $decode=$wire.GetMethod('Decode',$static)
     Test-InfoEvents $events
+    Test-NewEventContract $events
     # Exercise every transferable event in real wire-sized batches.
     $localOnly=@('Unknown','UploadSent','UploadReceived','UploadDropped','PacketRejected',
-        'PeerJoined','PeerLeft','DiagnosticConnectionFailure')
+        'PeerJoined','PeerLeft','DiagnosticConnectionFailure','WriterEviction','WriterDrainTimeout')
     $batch=Get-DecodedWireRecords $decode $events $localOnly
     $names=$batch.Names
     $records=$batch.Records
-    foreach ($record in $records) { Invoke-Diagnostic Remote 2 $record }
+    foreach ($record in $records) { Assert-Probe (Invoke-Diagnostic Remote 2 $record) 'Debug filtered a record' }
     Set-Detail Warning
-    foreach ($record in $records) { Invoke-Diagnostic Remote 3 $record }
+    foreach ($record in $records) { $null=Invoke-Diagnostic Remote 3 $record }
     Set-Detail Off
-    foreach ($record in $records) { Invoke-Diagnostic Remote 4 $record }
+    foreach ($record in $records) { Assert-Probe (!(Invoke-Diagnostic Remote 4 $record)) 'Off claimed a write' }
     $writer.Dispose()
     $dir=(Get-ChildItem $root -Directory | Select-Object -First 1).FullName
     $rows=Assert-PeerLogs $dir $names

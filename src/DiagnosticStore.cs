@@ -20,6 +20,9 @@ namespace ValheimQoL
         internal long Dropped { get { return Interlocked.Read(ref dropped); } }
         private long summaryFailures;
         internal long SummaryFailures { get { return Interlocked.Read(ref summaryFailures); } }
+        private long evictedFiles;
+        internal long EvictedFiles { get { return Interlocked.Read(ref evictedFiles); } }
+        internal bool DrainTimedOut { get; private set; }
 
         private readonly string root;
         private readonly int days;
@@ -28,13 +31,25 @@ namespace ValheimQoL
         private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
         private static readonly string[] Levels = { "", "error", "warn", "info", "debug" };
         private static readonly Regex Owned = new Regex(
-            @"\A(?:summary\.json(?:\.tmp)?|(?:local|server|player-(?:0[1-9]|[1-9][0-9]+))(?:\.[0-9]{18,19})?\.jsonl)\z");
+            @"\A(?:summary(?:\.[a-f0-9]{32})?\.json(?:\.tmp)?|(?:local|server|player-(?:0[1-9]|[1-9][0-9]+))(?:\.[0-9]{18,19})?\.jsonl)\z");
 
-        // Only the writer touches disk and maintains these daily counters.
+        private static readonly Regex Rotated = new Regex(@"\.[0-9]{18,19}\.jsonl\z");
+
+        private sealed class DayStats
+        {
+            internal long Records;
+            internal readonly long[] Totals = new long[5];
+            internal readonly Dictionary<DiagEvent, long> Events = new Dictionary<DiagEvent, long>();
+        }
+
+        // Only the writer touches disk and maintains these daily counters. Keep
+        // each day so a late record cannot restart a summary already on disk.
         private DateTime day;
-        private long used, records, lastRotation;
-        private readonly long[] totals = new long[5];
-        private readonly Dictionary<DiagEvent, long> events = new Dictionary<DiagEvent, long>();
+        private long used, lastRotation;
+        private DayStats stats;
+        private readonly Dictionary<DateTime, DayStats> history = new Dictionary<DateTime, DayStats>();
+        // Streams known to end with a complete line.
+        private readonly HashSet<string> intact = new HashSet<string>(StringComparer.Ordinal);
 
         internal static Action<Thread> StartWorker = thread => thread.Start();
 
@@ -71,7 +86,9 @@ namespace ValheimQoL
                 Monitor.Pulse(queue);
             }
             // Give queued entries a chance to drain, even during scene teardown.
-            if (worker != null) worker.Join(2000);
+            if (worker == null) return;
+            bool drained = worker.Join(2000);
+            DrainTimedOut = !drained;
         }
 
         private void Run()
@@ -80,16 +97,7 @@ namespace ValheimQoL
             for (;;)
             {
                 ReadBatch(batch);
-                try
-                {
-                    PrepareDay(DateTime.UtcNow.Date);
-                    if (batch.Count != 0) SaveBatch(batch);
-                }
-                catch (Exception)
-                {
-                    used = budget + 1; // Recount after a failed scan or summary replacement.
-                    Interlocked.Add(ref dropped, batch.Count);
-                }
+                SaveBatch(batch);
                 lock (queue)
                 {
                     if (stopping && queue.Count == 0) return;
@@ -117,19 +125,45 @@ namespace ValheimQoL
             if (today != day)
             {
                 day = today;
-                records = 0;
-                Array.Clear(totals, 0, totals.Length);
-                events.Clear();
+                if (!history.TryGetValue(today, out stats)) history[today] = stats = new DayStats();
+                intact.Clear();
                 used = budget + 1;
             }
             Reserve(0);
         }
 
+        private static DateTime RecordDay(DiagRecord record)
+        {
+            return record.UtcTicks > 0 ? new DateTime(record.UtcTicks, DateTimeKind.Utc).Date : DateTime.UtcNow.Date;
+        }
+
+        // Entries queued before midnight can drain after it. File them by their own date.
         private void SaveBatch(List<Entry> batch)
+        {
+            if (batch.Count == 0) SaveDay(DateTime.UtcNow.Date, batch);
+            foreach (var group in batch.GroupBy(e => RecordDay(e.Record)).OrderBy(g => g.Key))
+                SaveDay(group.Key, group.ToList());
+        }
+
+        private void SaveDay(DateTime date, List<Entry> entries)
+        {
+            try
+            {
+                PrepareDay(date);
+                if (entries.Count != 0) SaveStreams(entries);
+            }
+            catch (Exception)
+            {
+                used = budget + 1; // Recount after a failed scan or summary replacement.
+                Interlocked.Add(ref dropped, entries.Count);
+            }
+        }
+
+        private void SaveStreams(List<Entry> entries)
         {
             var dir = Directory.CreateDirectory(Path.Combine(root, day.ToString("yyyy-MM-dd", Invariant)));
             CheckPath(dir);
-            foreach (var group in batch.GroupBy(e => e.Peer))
+            foreach (var group in entries.GroupBy(e => e.Peer))
             {
                 try { SaveStream(dir.FullName, group); }
                 catch (Exception)
@@ -140,7 +174,6 @@ namespace ValheimQoL
                 }
             }
             // A summary failure does not lose the already appended records.
-            batch.Clear();
             try { SaveSummary(dir.FullName); }
             catch (Exception)
             {
@@ -160,10 +193,10 @@ namespace ValheimQoL
             {
                 var r = e.Record;
                 long n;
-                events.TryGetValue(r.Code, out n);
-                events[r.Code] = n + r.Count;
-                ++totals[r.Level]; // Severity totals count rows. Event totals retain units such as bytes.
-                records++;
+                stats.Events.TryGetValue(r.Code, out n);
+                stats.Events[r.Code] = n + r.Count;
+                ++stats.Totals[r.Level]; // Severity totals count rows. Event totals retain units such as bytes.
+                stats.Records++;
             }
         }
 
@@ -172,14 +205,14 @@ namespace ValheimQoL
             var r = e.Record;
             lines.AppendFormat(Invariant,
                 @"{{""utc"":""{0:o}"",""session"":""{1}"",""version"":""{2}"",""peer"":{3}," +
-                @"""level"":""{4}"",""event"":""{5}"",""count"":{6},""a"":{7},""b"":{8},""c"":{9},""d"":{10}}}" + "\n",
+                @"""level"":""{4}"",""event"":""{5}"",""count"":{6},""a"":{7},""b"":{8},""c"":{9},""d"":{10},""age"":{11},""seq"":{12}}}" + "\n",
                 new DateTime(r.UtcTicks, DateTimeKind.Utc), session, Plugin.Version, e.Peer,
-                Levels[r.Level], r.Code, r.Count, r.A, r.B, r.C, r.D);
+                Levels[r.Level], r.Code, r.Count, r.A, r.B, r.C, r.D, r.AgeMs, r.Seq);
         }
 
         private void Append(string stem, byte[] data)
         {
-            Reserve(data.Length);
+            Reserve(data.Length + 1);
             var file = new FileInfo(stem + ".jsonl");
             if (file.Exists)
             {
@@ -193,23 +226,51 @@ namespace ValheimQoL
                     file.MoveTo(target);
                 }
             }
-            using (var stream = new FileStream(stem + ".jsonl", FileMode.Append, FileAccess.Write, FileShare.Read))
+            WriteLines(stem + ".jsonl", data); // MoveTo points file at the rotated segment.
+        }
+
+        // A crash can leave half a row at the end. Close it before the first append
+        // so that it cannot merge with a new row. Check again after a failed write.
+        private void WriteLines(string path, byte[] data)
+        {
+            bool known = intact.Remove(path);
+            using (var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read))
+            {
+                long before = stream.Length;
+                if (!known && EndsMidLine(stream)) data = new[] { (byte)'\n' }.Concat(data).ToArray();
+                stream.Seek(0, SeekOrigin.End);
                 stream.Write(data, 0, data.Length);
-            used += data.Length;
+                used += stream.Length - before;
+            }
+            intact.Add(path);
+        }
+
+        private static bool EndsMidLine(FileStream stream)
+        {
+            if (stream.Length == 0) return false;
+            stream.Seek(-1, SeekOrigin.End);
+            return stream.ReadByte() != '\n';
         }
 
         private void SaveSummary(string dir)
         {
-            var counts = string.Join(",", events.Select(p =>
+            var counts = string.Join(",", stats.Events.Select(p =>
                 string.Format(Invariant, @"""{0}"":{1}", p.Key, p.Value)));
             var json = string.Format(Invariant,
                 @"{{""session"":""{0}"",""version"":""{1}"",""updatedUtc"":""{2:o}"",""records"":{3}," +
-                @"""errors"":{4},""warnings"":{5},""info"":{6},""debug"":{7},""dropped"":{8},""events"":{{{9}}}}}" + "\n",
-                session, Plugin.Version, DateTime.UtcNow, records, totals[1], totals[2], totals[3], totals[4],
-                Dropped, counts);
+                @"""errors"":{4},""warnings"":{5},""info"":{6},""debug"":{7},""dropped"":{8},""evicted"":{9},""events"":{{{10}}}}}" + "\n",
+                session, Plugin.Version, DateTime.UtcNow, stats.Records, stats.Totals[1], stats.Totals[2],
+                stats.Totals[3], stats.Totals[4], Dropped, EvictedFiles, counts);
             var bytes = Encoding.UTF8.GetBytes(json);
+            // A restart replaces the latest summary, never one from an earlier session.
+            ReplaceFile(Path.Combine(dir, "summary." + session + ".json"), bytes);
+            ReplaceFile(Path.Combine(dir, "summary.json"), bytes);
+        }
+
+        private void ReplaceFile(string path, byte[] bytes)
+        {
             Reserve(bytes.Length);
-            var file = new FileInfo(Path.Combine(dir, "summary.json"));
+            var file = new FileInfo(path);
             var temp = new FileInfo(file.FullName + ".tmp");
             long previous = 0;
             if (temp.Exists) { CheckPath(temp); previous += temp.Length; }
@@ -235,9 +296,10 @@ namespace ValheimQoL
             var folder = Directory.CreateDirectory(root);
             CheckPath(folder);
             foreach (var dir in folder.GetDirectories()) ScanDay(dir, files);
+            // Oldest date first, then finished segments before streams still in use.
             foreach (var file in files
-                .OrderBy(f => f.Name.StartsWith("player-", StringComparison.Ordinal) ? 0 : 1)
-                .ThenBy(f => f.DirectoryName, StringComparer.Ordinal)
+                .OrderBy(f => f.DirectoryName, StringComparer.Ordinal)
+                .ThenBy(f => IsActiveToday(f) ? 1 : 0)
                 .ThenBy(f => f.LastWriteTimeUtc))
             {
                 if (used + bytes <= budget) break;
@@ -246,11 +308,17 @@ namespace ValheimQoL
                     long len = file.Length;
                     file.Delete();
                     used -= len;
+                    Interlocked.Increment(ref evictedFiles);
                 }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
             if (used + bytes > budget) throw new IOException();
+        }
+
+        private static bool IsActiveToday(FileInfo file)
+        {
+            return file.Directory.Name == DateTime.UtcNow.ToString("yyyy-MM-dd", Invariant) && !Rotated.IsMatch(file.Name);
         }
 
         private void ScanDay(DirectoryInfo dir, List<FileInfo> files)

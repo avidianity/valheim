@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using HarmonyLib;
@@ -21,11 +22,13 @@ namespace ValheimQoL
         private static readonly Distribution ticks = new Distribution();
         private static readonly Distribution phase = new Distribution();
         private static readonly Distribution scripts = new Distribution();
-        private static long tickStart, scriptsEnd, completedSave;
+        private static long tickStart, scriptsEnd;
+        private const int MaxSaves = 16;
+        private static readonly Queue<long> completedSaves = new Queue<long>(MaxSaves);
         private static int generation;
         private static readonly Distribution physics = new Distribution();
-        private static readonly System.Reflection.FieldInfo zones = AccessTools.Field(typeof(ZoneSystem), "m_zones");
-        private static readonly System.Reflection.FieldInfo generatedZones =
+        private static System.Reflection.FieldInfo zones = AccessTools.Field(typeof(ZoneSystem), "m_zones");
+        private static System.Reflection.FieldInfo generatedZones =
             AccessTools.Field(typeof(ZoneSystem), "m_generatedZones");
         private static readonly System.Reflection.PropertyInfo generatedCount =
             generatedZones != null ? generatedZones.FieldType.GetProperty("Count") : null;
@@ -118,8 +121,34 @@ namespace ValheimQoL
         private static int CountGenerated(ZoneSystem system)
         {
             if (!system || generatedZones == null || generatedCount == null) return -1;
-            var set = generatedZones.GetValue(system);
-            return set == null ? -1 : (int)generatedCount.GetValue(set, null);
+            try
+            {
+                var set = generatedZones.GetValue(system);
+                return set == null ? -1 : (int)generatedCount.GetValue(set, null);
+            }
+            catch (Exception)
+            {
+                // Runs inside zone spawning. Lose this counter, never the spawn.
+                generatedZones = null;
+                Diagnostics.Event(DiagEvent.SamplerFailure, 7);
+                return -1;
+            }
+        }
+
+        private static int CountLoaded(ZoneSystem system)
+        {
+            if (!system || zones == null) return -1;
+            try
+            {
+                var loaded = zones.GetValue(system) as ICollection;
+                return loaded == null ? -1 : loaded.Count;
+            }
+            catch (Exception)
+            {
+                zones = null;
+                Diagnostics.Event(DiagEvent.SamplerFailure, 7);
+                return -1;
+            }
         }
 
         internal static void Begin()
@@ -147,7 +176,7 @@ namespace ValheimQoL
             if (flush) DrainSave();
             if (flush && frames.HasSamples) Report();
             Interlocked.Increment(ref generation);
-            Interlocked.Exchange(ref completedSave, 0);
+            lock (completedSaves) completedSaves.Clear();
             try { simulation.Dispose(); }
             catch (Exception) { Diagnostics.Event(DiagEvent.SamplerFailure, 2); }
             simulation = default(ProfilerRecorder);
@@ -288,13 +317,28 @@ namespace ValheimQoL
         {
             if ((__state.Generation & 1) == 0 || __state.Generation != Volatile.Read(ref generation)) return;
             int ms = Micros(Stopwatch.GetTimestamp() - __state.Start) / 1000;
-            Interlocked.Exchange(ref completedSave, ((long)__state.Generation << 32) | (uint)ms);
+            lock (completedSaves)
+            {
+                if (completedSaves.Count == MaxSaves) completedSaves.Dequeue();
+                completedSaves.Enqueue(((long)__state.Generation << 32) | (uint)ms);
+            }
         }
 
         private static void DrainSave()
         {
-            long value = Interlocked.Exchange(ref completedSave, 0);
-            if (value == 0 || (int)(value >> 32) != generation || !ZNet.instance || !ZNet.instance.IsServer()) return;
+            long[] saves;
+            lock (completedSaves)
+            {
+                if (completedSaves.Count == 0) return;
+                saves = completedSaves.ToArray();
+                completedSaves.Clear();
+            }
+            foreach (long save in saves) ReportSave(save);
+        }
+
+        private static void ReportSave(long value)
+        {
+            if ((int)(value >> 32) != generation || !ZNet.instance || !ZNet.instance.IsServer()) return;
             int prep = (int)Math.Max(0, (ZNet.instance.SaveThreadStartTime - ZNet.instance.SaveStartTime) * 1000);
             int worker = (int)value;
             Diagnostics.Event(DiagEvent.WorldSave, prep + worker, prep, worker);
@@ -364,7 +408,7 @@ namespace ValheimQoL
         {
             RecordFrameInterval(now);
             last = now;
-            if (Interlocked.Read(ref completedSave) != 0) DrainSave();
+            DrainSave();
             SampleWindow(now);
             worstFrame = worstTick = worstUpdate = worstLate = worstScripts = 0;
             if (now >= nextReport)
@@ -382,7 +426,7 @@ namespace ValheimQoL
 
         private static Snapshot Read(double now)
         {
-            var sample = new Snapshot { At = now, Zones = -1, GeneratedZones = -1 };
+            var sample = new Snapshot { At = now };
             sample.Gen0 = GC.CollectionCount(0);
             sample.Gen1 = Collections(1);
             sample.Gen2 = Collections(2);
@@ -393,11 +437,7 @@ namespace ValheimQoL
             sample.Characters = Character.GetAllCharacters().Count;
             sample.Instances = ZNetScene.instance.NrOfInstances();
             sample.Objects = ZDOMan.instance == null ? -1 : ZDOMan.instance.NrOfObjects();
-            if (ZoneSystem.instance && zones != null)
-            {
-                var loaded = zones.GetValue(ZoneSystem.instance) as ICollection;
-                if (loaded != null) sample.Zones = loaded.Count;
-            }
+            sample.Zones = CountLoaded(ZoneSystem.instance);
             sample.GeneratedZones = CountGenerated(ZoneSystem.instance);
             var net = ZNet.instance;
             sample.Peers = net.GetPeers().Count;

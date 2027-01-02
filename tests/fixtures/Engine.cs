@@ -318,12 +318,14 @@ namespace ValheimQoL
     static class Diagnostics
     {
         public static bool Enabled=true;
-        public static int Features=1;
+        public static int Features=1,UploadSeconds=30;
+        public static int ConfigFlags(){return 99;}
         public static readonly List<DiagEvent> events=new List<DiagEvent>();
         public static readonly Dictionary<DiagEvent,int[]> samples=new Dictionary<DiagEvent,int[]>();
         public static bool Allows(DiagEvent e){return Enabled;}
         public static void Event(DiagEvent e,params int[] values){events.Add(e);samples[e]=values;}
         public static void Count(DiagEvent e,int n=1){if(n>0)events.Add(e);}
+        public static void Tally(DiagEvent e,int bucket,int amount=1){Count(e,amount);}
         public static void Elapsed(DiagEvent e,long start){events.Add(e);}
         public static long StartTimer(){return 1;}
         public static void Tick(double now){}

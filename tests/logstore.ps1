@@ -36,6 +36,34 @@ namespace ValheimQoL {
             store.Dispose();
             store.Write(0, new DiagRecord());
         }
+        // Batches wait up to 250 ms, so the pause puts the repeats in a later batch.
+        public static void AcrossMidnight(string root, long before, long after) {
+            using (var store = new DiagnosticStore(root, 14, 1)) {
+                for (int i = 0; i < 2; i++) {
+                    foreach (long ticks in new [] { before, after, 0L })
+                        store.Write(-1, new DiagRecord(DiagEvent.CartSent, i, 0, 0, 0, 1, 7, 9) { UtcTicks = ticks });
+                    System.Threading.Thread.Sleep(600);
+                }
+            }
+        }
+        public static long Evicted(string root) {
+            var store = new DiagnosticStore(root, 14, 1);
+            using (store) store.Write(0, new DiagRecord(DiagEvent.CartSent, 0, 0, 0, 0, 1));
+            if (store.DrainTimedOut) throw new Exception("Idle writer reported a drain timeout");
+            return store.EvictedFiles;
+        }
+        public static void StalledDrain(string root) {
+            var store = new DiagnosticStore(root, 14, 1);
+            var queue = typeof(DiagnosticStore).GetField("queue",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(store);
+            lock (queue) {
+                store.Write(0, new DiagRecord(DiagEvent.CartSent, 0, 0, 0, 0, 1));
+                store.Dispose();
+            }
+            if (!store.DrainTimedOut) throw new Exception("Stalled writer not reported");
+            ((System.Threading.Thread)typeof(DiagnosticStore).GetField("worker",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(store)).Join();
+        }
         public static void WorkerFault(string root) {
             var saved = DiagnosticStore.StartWorker;
             DiagnosticStore.StartWorker = t => { throw new OutOfMemoryException("simulated thread failure"); };
@@ -171,6 +199,62 @@ function Test-LogStoreGuardFaults([string]$root, [DateTime]$now) {
     }
 }
 
+function New-LogStoreCase([string]$root, [string]$name, [DateTime]$now) {
+    $case = Join-Path $root $name
+    $days = foreach ($age in 0,1) {
+        [IO.Directory]::CreateDirectory((Join-Path $case $now.AddDays(-$age).ToString('yyyy-MM-dd'))).FullName
+    }
+    return @{ Root=$case; Today=$days[0]; Yesterday=$days[1] }
+}
+
+function Assert-DaySummary([string]$dir, [int]$records) {
+    $latest = Get-Content "$dir\summary.json" -Raw | ConvertFrom-Json
+    $own = Get-Content "$dir\summary.$($latest.session).json" -Raw | ConvertFrom-Json
+    $rows = @(Get-Content "$dir\local.jsonl" | ConvertFrom-Json)
+    if ($rows.Count -ne $records -or $latest.records -ne $records -or $own.records -ne $records -or
+        $latest.events.CartSent -ne $records) { throw "Wrong UTC date or restarted totals in $dir" }
+    if (@($rows | Where-Object { $_.age -ne 7 -or $_.seq -ne 9 }).Count) { throw 'Missing age or sequence' }
+}
+
+function Test-LogStoreMidnight([string]$root, [DateTime]$now) {
+    $case = New-LogStoreCase $root 'midnight' $now
+    [ValheimQoL.StoreProbe]::AcrossMidnight($case.Root, $now.Date.Ticks - 1, $now.Date.Ticks)
+    Assert-DaySummary $case.Yesterday 2
+    Assert-DaySummary $case.Today 4
+}
+
+function Test-LogStoreRestart([string]$root, [DateTime]$now) {
+    $case = New-LogStoreCase $root 'restart' $now
+    # Simulate a crash halfway through a row.
+    [IO.File]::WriteAllText("$($case.Today)\server.jsonl", '{"utc":"2027-')
+    foreach ($run in 1..2) { [ValheimQoL.StoreProbe]::Emit($case.Root, 1) }
+    $lines = @(Get-Content "$($case.Today)\server.jsonl")
+    if ($lines.Count -ne 3 -or $lines[0] -ne '{"utc":"2027-') { throw 'Partial row merged or blank line added' }
+    $sessions = @($lines[1..2] | ConvertFrom-Json | ForEach-Object session)
+    foreach ($session in $sessions) {
+        $own = Get-Content "$($case.Today)\summary.$session.json" -Raw | ConvertFrom-Json
+        if ($own.session -ne $session -or $own.records -ne 3) { throw 'Restart replaced an earlier session summary' }
+    }
+    $latest = Get-Content "$($case.Today)\summary.json" -Raw | ConvertFrom-Json
+    if ($latest.session -ne $sessions[1] -or $latest.evicted -ne 0) { throw 'Latest summary' }
+}
+
+function Test-LogStoreEviction([string]$root, [DateTime]$now) {
+    $case = New-LogStoreCase $root 'eviction' $now
+    $old = "$($case.Yesterday)\server.jsonl"
+    $live = "$($case.Today)\player-05.jsonl"
+    $rotated = "$($case.Today)\player-05.123456789012345678.jsonl"
+    [IO.File]::WriteAllBytes($live, [byte[]]::new(520KB))
+    [IO.File]::WriteAllBytes($rotated, [byte[]]::new(520KB))
+    [IO.File]::WriteAllBytes($old, [byte[]]::new(100KB))
+    # Make the live stream look oldest by write time.
+    [IO.File]::SetLastWriteTimeUtc($live, $now.AddDays(-2))
+    $evicted = [ValheimQoL.StoreProbe]::Evicted($case.Root)
+    if ($evicted -ne 2 -or (Test-Path $old) -or (Test-Path $rotated) -or !(Test-Path $live)) { throw 'Eviction order' }
+    $summary = Get-Content "$($case.Today)\summary.json" -Raw | ConvertFrom-Json
+    if ($summary.evicted -ne 2 -or $summary.dropped) { throw 'Eviction accounting' }
+}
+
 $root = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
 try {
     $now = [DateTime]::UtcNow
@@ -179,6 +263,10 @@ try {
     Test-LogStoreRotationAndOverflow $root $today
     Test-LogStoreLockedFiles $root $today $dirs.Old $dirs.Foreign
     Test-LogStoreGuardFaults $root $now
+    Test-LogStoreMidnight $root $now
+    Test-LogStoreRestart $root $now
+    Test-LogStoreEviction $root $now
+    [ValheimQoL.StoreProbe]::StalledDrain((Join-Path $root 'stalled'))
     'Diagnostic storage tests passed.'
 } finally {
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }

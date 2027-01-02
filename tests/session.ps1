@@ -5,10 +5,10 @@ $ErrorActionPreference = 'Stop'
 
 function Test-SessionRow($row, $summary) {
     if ($row.version -ne $summary.version -or
-        ($row.PSObject.Properties.Name | Sort-Object) -join ',' -ne 'a,b,c,count,d,event,level,peer,session,utc,version') {
+        ($row.PSObject.Properties.Name | Sort-Object) -join ',' -ne 'a,age,b,c,count,d,event,level,peer,seq,session,utc,version') {
         throw 'Unexpected version or fields'
     }
-    foreach ($key in 'peer','count','a','b','c','d') {
+    foreach ($key in 'peer','count','a','b','c','d','age','seq') {
         if ($row.$key -isnot [int] -and $row.$key -isnot [long]) { throw "Unexpected value for $key" }
     }
 }
@@ -28,6 +28,7 @@ function Test-ClientPeerStream($group, $hostRows) {
     $peer = $group.Group[0].peer
     $receipts = @($hostRows | Where-Object { $_.event -eq 'UploadReceived' -and $_.a -eq $peer })
     if (($receipts | Measure-Object b -Sum).Sum -ne $group.Count) { throw "Receipt mismatch for $peer" }
+    if (@($group.Group | Where-Object { $_.seq -lt 1 }).Count) { throw "Missing send order from $peer" }
     foreach ($required in 'SessionStart','MapConnected','SessionEnd') {
         if ($required -notin $group.Group.event) { throw "Missing $required from $peer" }
     }

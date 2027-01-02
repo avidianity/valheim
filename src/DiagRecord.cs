@@ -2,7 +2,7 @@ using System;
 
 namespace ValheimQoL
 {
-    // Only these codes and four integers can cross the diagnostic channel.
+    // Only these codes and bounded integers can cross the diagnostic channel.
     // The handshake requires the same mod version before interpreting codes.
     internal enum DiagEvent
     {
@@ -36,16 +36,28 @@ namespace ValheimQoL
         UpdateWindow, LateUpdateWindow, RuntimeGc, RuntimeNetQuality, SpikePhase, ZoneSpawnTiming,
         BowAimTiming, BowAimRestored, BowAimSteep, BowAimFailure,
         BlockRecoveryCancel, BlockUnfreeze, BlockQueueCleared,
-        CartCoopAssist, BerryPlanted, BerryRestored, BoatDestroyed
+        CartCoopAssist, BerryPlanted, BerryRestored, BoatDestroyed,
+        RuntimeError, ConfigSnapshot, WriterEviction, WriterDrainTimeout,
+        PlantResult, CropHarvest, CropRegrown, CropStunted, UprootResult, CropTagFailed,
+        ResourceHit, ResourceDestroyed, ToolTooWeak, ToolBroken, PickupBlocked, EncumberedChanged,
+        BlockOutcome, BlockCancelDetail, BlockCancelRejected, CombatStagger, PlayerDeath,
+        BowClothHook, BowShot, ArrowSurfaceSummary, MeleeAimSummary,
+        ActionSlowdownUnknown, BowAimAnomaly, CartDetach,
+        AccessDenied, AccessTimeout, CraftResult, BuildResult, ChestSaveFailed, SlotDeferred
     }
 
     internal struct DiagRecord
     {
         internal DiagEvent Code;
         internal int A, B, C, D, Count, Level;
+        // Sender age and send order. Zero for records made on this machine.
+        internal int AgeMs, Seq;
         internal long UtcTicks;
 
         internal DiagRecord(DiagEvent code, int a, int b, int c, int d, int count)
+            : this(code, a, b, c, d, count, 0, 0) { }
+
+        internal DiagRecord(DiagEvent code, int a, int b, int c, int d, int count, int ageMs, int seq)
         {
             Code = code;
             A = a;
@@ -55,6 +67,8 @@ namespace ValheimQoL
             Count = count;
             Level = Severity(code);
             UtcTicks = DateTime.UtcNow.Ticks;
+            AgeMs = ageMs;
+            Seq = seq;
         }
 
         internal static int Severity(DiagEvent code)
@@ -74,6 +88,8 @@ namespace ValheimQoL
                 case DiagEvent.CraftFailure:
                 case DiagEvent.BuildFailure:
                 case DiagEvent.ArrowRecoveryFailure:
+                case DiagEvent.RuntimeError:
+                case DiagEvent.ChestSaveFailed:
                 case DiagEvent.MapStopped:
                 case DiagEvent.MapSaveFailed:
                 case DiagEvent.MapJournalFailed: return 1;
@@ -93,12 +109,23 @@ namespace ValheimQoL
                 case DiagEvent.CartInvalid:
                 case DiagEvent.CartSendFailed:
                 case DiagEvent.DiagnosticConnectionFailure:
+                case DiagEvent.CartUnsupported:
+                case DiagEvent.WriterEviction:
+                case DiagEvent.WriterDrainTimeout:
+                case DiagEvent.CropStunted:
+                case DiagEvent.CropTagFailed:
+                case DiagEvent.ToolTooWeak:
+                case DiagEvent.ToolBroken:
+                case DiagEvent.PickupBlocked:
+                case DiagEvent.PlayerDeath:
+                case DiagEvent.BowClothHook:
+                case DiagEvent.BowAimAnomaly:
+                case DiagEvent.AccessTimeout:
+                case DiagEvent.SlotDeferred:
                 case DiagEvent.DiagnosticsDropped: return 2;
                 case DiagEvent.SlotControllerMove:
                 case DiagEvent.SlotControllerJump:
                 case DiagEvent.CameraClip:
-                case DiagEvent.ChestBusy:
-                case DiagEvent.ChestStale:
                 case DiagEvent.PinAttempt: return 4;
                 default: return 3;
             }

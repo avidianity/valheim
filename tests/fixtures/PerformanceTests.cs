@@ -195,6 +195,41 @@ namespace ValheimQoL {
             TestPerformanceSaveAndDedicated(t,data);
             TestPerformanceSamplerFaults(data);
             TestPerformanceTickFaults();
+            TestPerformanceSaveQueue(t,data);
+            TestPerformanceZoneFaults(t,data);
+        }
+        static void TestPerformanceSaveQueue(Type t,Dictionary<DiagEvent,int[]> data){
+            int before=Seen(DiagEvent.WorldSave);
+            object[] save={null};
+            Performance.Begin();Frame(600);
+            Call(t,"BeforeSave",save);
+            Call(t,"AfterSave",save);Call(t,"AfterSave",save);Frame(600.01);
+            Check(Seen(DiagEvent.WorldSave)==before+2,"back-to-back saves both reported");
+            for(int n=0;n<20;n++)Call(t,"AfterSave",save);
+            Frame(600.02);Frame(600.03);
+            Check(Seen(DiagEvent.WorldSave)==before+18,"save queue bounded and drained once");
+            Call(t,"AfterSave",save);Performance.End(true);
+            Check(Seen(DiagEvent.WorldSave)==before+19,"final save drained at session end");
+        }
+        static void TestPerformanceZoneFaults(Type t,Dictionary<DiagEvent,int[]> data){
+            // Reading another type's field from ZoneSystem throws inside reflection.
+            var wrong=HarmonyLib.AccessTools.Field(typeof(Character),"m_animator");
+            foreach(var name in new[]{"zones","generatedZones"}){
+                var field=HarmonyLib.AccessTools.Field(t,name);
+                var saved=field.GetValue(null);
+                int faults=Seen(DiagEvent.SamplerFailure),reports=Seen(DiagEvent.RuntimeWorld);
+                Performance.Begin();Frame(700);
+                field.SetValue(null,wrong);
+                try {
+                    object[] spawn={ZoneSystem.instance,null};
+                    Call(t,"BeforeZoneSpawn",spawn);Call(t,"AfterZoneSpawn",ZoneSystem.instance,spawn[1],true);
+                    Frame(701);Frame(710);Performance.End(true);
+                    Check(field.GetValue(null)==null && Seen(DiagEvent.SamplerFailure)==faults+1 &&
+                        data[DiagEvent.SamplerFailure][0]==7,name+" fault disables one field once");
+                    Check(Seen(DiagEvent.RuntimeWorld)==reports+1 &&
+                        data[DiagEvent.RuntimeWorld][3]==(name=="zones"?-1:2),name+" fault keeps other samples");
+                } finally { field.SetValue(null,saved); }
+            }
         }
         static void TestPerformanceTickFaults(){
             var t=typeof(Performance);

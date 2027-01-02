@@ -6,7 +6,14 @@ $record = Get-Content -Raw "$PSScriptRoot\..\src\DiagRecord.cs"
 $runner = @'
 namespace UnityEngine {
     enum KeyCode { None, F }
-    static class Application { internal static bool isBatchMode; }
+    enum LogType { Error, Assert, Warning, Log, Exception }
+    delegate void LogCallback(string condition, string stackTrace, LogType type);
+    static class Application {
+        internal static bool isBatchMode;
+        internal static event LogCallback logMessageReceivedThreaded;
+        internal static bool Hooked { get { return logMessageReceivedThreaded != null; } }
+        internal static void Raise(string text, string trace, LogType type) { logMessageReceivedThreaded(text, trace, type); }
+    }
 }
 namespace BepInEx {
     static class Paths { internal static string BepInExRootPath = "isolated"; }
@@ -23,7 +30,7 @@ namespace BepInEx.Configuration {
     class Setting<T> { internal T Value; }
     class ConfigFile {
         internal bool off,fail;
-        internal int values;
+        internal int values, storageMax;
         internal Setting<T> Bind<T>(string section,string key,T value,object description) {
             if (fail) throw new IOException("configuration unavailable");
             if (section!="Diagnostics") throw new ArgumentException(section);
@@ -32,6 +39,7 @@ namespace BepInEx.Configuration {
             if (desc!=null) {
                 var n=(int)(object)value;
                 if (n<desc.range.min || n>desc.range.max) throw new ArgumentOutOfRangeException(key);
+                if (key=="MaxStorageMB") storageMax=desc.range.max;
                 ++values;
             }
             return new Setting<T>{Value=value};
@@ -42,7 +50,7 @@ namespace ValheimQoL {
     static class Plugin {
         internal static bool EnabledSlots,PlantingEnabled,SharedMap,ChestBuilding,FirstPersonEnabled,
             BuildToggleAllowed,ChestCrafting,ChestPlanting,VerticalMelee,CartHandling,BoatHandling,
-            RemoveActionSlowdown,RecoverableArrows,BowAim,ResponsiveBlock;
+            RemoveActionSlowdown,RecoverableArrows,BowAim,ResponsiveBlock,PerformanceSamples,CameraDiagnostics;
         internal static UnityEngine.KeyCode DepositKey;
         internal static LogSink Log = new LogSink();
     }
@@ -54,13 +62,20 @@ namespace ValheimQoL {
         internal static DiagnosticStore current;
         internal int peer,days,budget;
         internal string path;
-        internal long Dropped, SummaryFailures;
-        internal bool disposed;
+        internal long Dropped, SummaryFailures, EvictedFiles;
+        internal bool disposed, DrainTimedOut;
         internal DiagRecord last;
+        internal string evictions="";
+        internal System.Collections.Generic.List<DiagRecord> faults = new System.Collections.Generic.List<DiagRecord>();
         internal DiagnosticStore(string root,int retention,int mb) {
             path=root; days=retention; budget=mb; current=this;
         }
-        internal void Write(int number,DiagRecord entry) { peer=number; last=entry; }
+        internal void Write(int number,DiagRecord entry) {
+            peer=number;
+            last=entry;
+            if (entry.Code==DiagEvent.RuntimeError) faults.Add(entry);
+            if (entry.Code==DiagEvent.WriterEviction) evictions+=entry.A+" ";
+        }
         internal void Dispose() { disposed=true; }
     }
     static class DiagnosticWire {
@@ -72,6 +87,70 @@ namespace ValheimQoL {
     public static class FacadeProbe {
         static void Check(bool ok,string label) {
             if (!ok) throw new InvalidOperationException(label);
+        }
+        static void Capture(string text, string trace, UnityEngine.LogType type) {
+            UnityEngine.Application.Raise(text, trace, type);
+        }
+        static bool IsFault(DiagRecord r, int kind, int message, int frame, int repeat) {
+            return r.A==kind && r.B==message && r.C==frame && r.D==repeat;
+        }
+        static void OpenBurst(long until) {
+            typeof(Diagnostics).GetField("window",System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic).SetValue(null,until);
+        }
+        static void CheckRuntimeFaults() {
+            Diagnostics.CaptureUnityLog("before startup",null,UnityEngine.LogType.Error);
+            Diagnostics.Start(new ConfigFile());
+            var store=DiagnosticStore.current;
+            Check(UnityEngine.Application.Hooked,"log hook missing");
+            Capture("ignored","",UnityEngine.LogType.Warning);
+            Capture("ignored","",UnityEngine.LogType.Log);
+            Diagnostics.Tick(1f);
+            Check(store.faults.Count==0,"captured ordinary or disabled logging");
+            Capture("a"," \r\n  b  \r\nsecond",UnityEngine.LogType.Exception);
+            Capture("a","b\nother caller",UnityEngine.LogType.Exception);
+            Capture("a","b",UnityEngine.LogType.Assert);
+            Capture(null,null,UnityEngine.LogType.Error);
+            Diagnostics.Tick(2f);
+            // Published FNV-1a vectors for "a", "b" and the empty string.
+            const int a=unchecked((int)0xe40c292c), b=unchecked((int)0xe70c2de5), empty=unchecked((int)0x811c9dc5);
+            Check(store.faults.Count==3 && IsFault(store.faults[0],3,a,b,2) &&
+                IsFault(store.faults[1],2,a,b,1) && IsFault(store.faults[2],1,empty,empty,1),"fault hashes or repeats");
+            CheckFaultOverflow(store);
+        }
+        static void CheckFaultOverflow(DiagnosticStore store) {
+            OpenBurst(0);
+            for (int i=0; i<70; i++) Capture("fault "+i,"frame",UnityEngine.LogType.Error);
+            Capture("fault 0","frame",UnityEngine.LogType.Error);
+            Diagnostics.Tick(3f);
+            Check(store.faults.Count==11 && store.faults[3].D==2,"direct event cap or full queue repeat");
+            Diagnostics.FlushMetrics();
+            // Six did not fit in the queue and 56 exceeded the direct event cap.
+            Check(store.last.Code==DiagEvent.DiagnosticsDropped && store.last.A==62,"fault loss accounting");
+            OpenBurst(0);
+            Capture("last","frame",UnityEngine.LogType.Exception);
+            Diagnostics.Stop();
+            Check(store.faults.Count==12 && !UnityEngine.Application.Hooked,"fault lost on shutdown or hook kept");
+        }
+        static void CheckConfigFlags() {
+            Plugin.PerformanceSamples=Plugin.CameraDiagnostics=false;
+            Check(Diagnostics.ConfigFlags()==19,"Info and centralized flags");
+            Plugin.PerformanceSamples=true;
+            Check(Diagnostics.ConfigFlags()==51,"performance flag");
+            Plugin.CameraDiagnostics=true;
+            Check(Diagnostics.ConfigFlags()==115,"camera flag");
+        }
+        static void CheckEvictions(DiagnosticStore store) {
+            int before=Plugin.Log.warnings.Count;
+            store.EvictedFiles=3;
+            Diagnostics.Tick(181f);
+            Check(Plugin.Log.warnings.Count==before+1 && Plugin.Log.warnings[before].Contains("MaxStorageMB"),"missing eviction warning");
+            Diagnostics.Tick(241f);
+            Check(Plugin.Log.warnings.Count==before+1,"repeated eviction warning");
+            store.EvictedFiles=5;
+            Diagnostics.Tick(301f);
+            Check(store.evictions=="3 2 " && Plugin.Log.warnings.Count==before+2,"eviction events must report new deletions");
+            Plugin.Log.warnings.RemoveRange(before,2);
         }
         public static void Run() {
             var warnings=Plugin.Log.warnings;
@@ -89,8 +168,8 @@ namespace ValheimQoL {
             UnityEngine.Application.isBatchMode=true;
             Diagnostics.Start(config);
             var store=DiagnosticStore.current;
-            Check(Diagnostics.Enabled && Diagnostics.Central && config.values==4 &&
-                Diagnostics.UploadSeconds==30 && store.days==14 && store.budget==100 &&
+            Check(Diagnostics.Enabled && Diagnostics.Central && config.values==4 && config.storageMax==4096 &&
+                Diagnostics.UploadSeconds==30 && store.days==14 && store.budget==256 &&
                 store.path==Path.Combine("isolated","logs","ValheimQoL"),"startup settings");
             Diagnostics.Event(DiagEvent.Startup,Diagnostics.Features);
             Check(store.peer==0 && store.last.A==65535,"dedicated role and feature bits");
@@ -109,6 +188,8 @@ namespace ValheimQoL {
                 warnings[2].Contains("summary updates failed"),"missing writer warnings");
             Diagnostics.Tick(121f);
             Check(warnings.Count==3,"repeated warnings without new losses");
+            CheckConfigFlags();
+            CheckEvictions(store);
             store.Dropped++;
             Diagnostics.Stop();
             Check(warnings.Count==4 && store.disposed && store.last.Code==DiagEvent.Shutdown,
@@ -124,8 +205,13 @@ namespace ValheimQoL {
             Diagnostics.Event(DiagEvent.Startup,Diagnostics.Features);
             Check(store.peer==-1 && store.last.A==128,"client role and melee-only feature bits");
             store.Dropped=1;
+            store.EvictedFiles=1;
+            store.DrainTimedOut=true;
             Diagnostics.Stop();
-            Check(store.disposed && warnings.Count==5,"new writer inherited old loss threshold");
+            Check(store.disposed && warnings.Count==7,"new writer inherited old loss threshold");
+            Check(warnings[6].Contains("timed out draining") && store.last.Code==DiagEvent.Shutdown,
+                "drain timeout hidden or event written after shutdown");
+            CheckRuntimeFaults();
         }
     }
 }

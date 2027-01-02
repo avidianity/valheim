@@ -12,6 +12,7 @@ namespace ValheimQoL
         private const float Delay = 3f;
         private const float MaxObstructedSeconds = 60f;
         private const float TiltLimit = 0.81915205f; // cos(35 degrees)
+        private const float CapsizeRearmY = 0.35f;
         private static readonly ConditionalWeakTable<Ship, Rescue> states = new ConditionalWeakTable<Ship, Rescue>();
         private static readonly Collider[] nearby = new Collider[128];
         // Main-thread scratch space. Snapshot transforms once for both arcs.
@@ -45,7 +46,7 @@ namespace ValheimQoL
             internal double LastStep, Retry;
             internal float Inverted, ObstructedAt;
             internal int Kind, BlockReason;
-            internal bool Blocked, Yielded, Failed;
+            internal bool Blocked, Yielded, Failed, CapsizeLogged;
             internal WaterVolume Water;
         }
 
@@ -119,7 +120,8 @@ namespace ValheimQoL
 
         private static bool YieldObstructed(Ship ship, Rescue state)
         {
-            return state.Blocked && state.Inverted - state.ObstructedAt >= MaxObstructedSeconds &&
+            return state.Blocked && state.ObstructedAt > 0f &&
+                state.Inverted - state.ObstructedAt >= MaxObstructedSeconds &&
                 !ship.HasPlayerOnboard();
         }
 
@@ -135,6 +137,7 @@ namespace ValheimQoL
                     speed = Ship.Speed.Stop;
                     rudder = 0f;
                     Reset(state);
+                    state.CapsizeLogged = false;
                     Diagnostics.Event(DiagEvent.BoatRecovered, state.Kind, invertedMs, depthCm, 0);
                 }
             }
@@ -165,18 +168,39 @@ namespace ValheimQoL
                 if (!CanSimulate(___m_nview, ___m_body)) { Reset(state); return true; }
                 var up = ___m_body.rotation * Vector3.up;
                 if (!(up.sqrMagnitude > 0.5f)) { Reset(state); return true; }
-                if (up.y >= 0f) { Reset(state); Stabilize(___m_body, up, state); return true; }
+                if (up.y >= 0f)
+                {
+                    Reset(state);
+                    if (up.y >= CapsizeRearmY) state.CapsizeLogged = false;
+                    Stabilize(___m_body, up, state);
+                    return true;
+                }
                 return HandleUpsideDown(__instance, __0, ___m_nview, ___m_body, state,
                     ref ___m_speed, ref ___m_rudderValue, ref ___m_upsideDownDmgTimer);
             }
             catch (Exception error)
             {
-                state.Failed = true;
-                Diagnostics.Event(DiagEvent.BoatPhysicsFailure, state.Kind, state.Inverted > 0f ? 1 : 0,
-                    MeasureDepthCm(___m_body), MeasureSpeedCm(___m_body));
-                Plugin.Log.LogError(error);
+                ReportFailure(state, ___m_body, error);
                 return true;
             }
+        }
+
+        private static void ReportFailure(Rescue state, Rigidbody body, Exception error)
+        {
+            state.Failed = true;
+            Plugin.Log.LogError(error);
+            int depthCm = 0, speedCm = 0;
+            try
+            {
+                if (body)
+                {
+                    speedCm = MeasureSpeedCm(body);
+                    depthCm = MeasureDepthCm(body);
+                }
+            }
+            catch (Exception) { depthCm = 0; }
+            Diagnostics.Event(DiagEvent.BoatPhysicsFailure, state.Kind, state.Inverted > 0f ? 1 : 0,
+                depthCm, speedCm);
         }
 
         private static bool CanSimulate(ZNetView view, Rigidbody body)
@@ -201,9 +225,12 @@ namespace ValheimQoL
             double now = Time.fixedTimeAsDouble;
             if (now - state.LastStep > 1.5f * dt) Reset(state);
             state.LastStep = now;
-            if (state.Inverted == 0f)
+            if (!state.CapsizeLogged)
+            {
+                state.CapsizeLogged = true;
                 Diagnostics.Event(DiagEvent.BoatCapsized, state.Kind, ship.HasPlayerOnboard() ? 1 : 0,
                     MeasureDepthCm(body), MeasureSpeedCm(body));
+            }
             state.Inverted += dt;
             if (state.Inverted < Delay || now < state.Retry) return false;
             state.Retry = now + 1f;
@@ -259,7 +286,8 @@ namespace ValheimQoL
 
         private static bool Blocked(Rigidbody body, Rescue state, int reason)
         {
-            if (!state.Blocked) state.ObstructedAt = state.Inverted;
+            if (reason == 1) state.ObstructedAt = 0f;
+            else if (state.ObstructedAt == 0f) state.ObstructedAt = state.Inverted;
             state.Blocked = true;
             if (state.BlockReason != reason)
             {

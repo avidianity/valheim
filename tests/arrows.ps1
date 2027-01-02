@@ -180,7 +180,7 @@ namespace ValheimQoL {
         public ProjectileType m_type=ProjectileType.Arrow;
         public bool m_respawnItemOnHit;
         public ItemDrop.ItemData m_spawnItem;
-        public static GameObject FindHitObject(Collider c){return c==null?null:c.hitRoot;}
+        public static GameObject FindHitObject(Collider c){if(c==null)throw new NullReferenceException();return c.hitRoot;}
     }
     static class FeatureHandshake { public static bool RecoverableArrowsAllowed=true; }
     static class Plugin {
@@ -448,6 +448,18 @@ namespace ValheimQoL {
             CallAfter(shallowProj,new Vector3(0,3.4f,0),new Vector3(0,-1,0),view,new Vector3(0,-5,0),true,hsShallow);
             Check(ItemDrop.drops.Count==1 && Math.Abs(ItemDrop.drops[0].pos.y-3.7f)<1e-4f &&
                 Diagnostics.tallies[DiagEvent.ArrowSurfaceSummary][2]==1,"shallow water 50% hit tallied in bucket 2");
+
+            ResetEnv();
+            Floating.waterLevel=5f;
+            ZoneSystem.instance.hasGroundHeight=true;
+            ZoneSystem.instance.groundHeight=3.8f;
+            UnityEngine.Random.nextValue=0.49f;
+            var shallowSurfaceProj=FireArrow(local,woodArrow);
+            var hsShallowSurf=CallBefore(shallowSurfaceProj,null,new Vector3(0,4.9f,0),true,view,local,false);
+            CallAfter(shallowSurfaceProj,new Vector3(0,4.9f,0),Vector3.up,view,new Vector3(0,-5,0),true,hsShallowSurf);
+            Check(ItemDrop.drops.Count==1 && Plugin.Log.errors.Count==0 &&
+                Diagnostics.events.Count==1 && Diagnostics.events[0]==DiagEvent.ArrowRecovered &&
+                Diagnostics.tallies[DiagEvent.ArrowSurfaceSummary][2]==1,"shallow water surface hit (null collider) recovers without NRE");
 
             ResetEnv();
             Floating.waterLevel=5f;

@@ -8,6 +8,19 @@ namespace ValheimQoL
     internal static class MeleeAim
     {
         private static readonly RaycastHit[] hits = new RaycastHit[24];
+        private static int meleeDepth;
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Attack), "DoMeleeAttack")]
+        private static void BeginMeleeHit()
+        {
+            ++meleeDepth;
+        }
+
+        [HarmonyFinalizer, HarmonyPatch(typeof(Attack), "DoMeleeAttack")]
+        private static void EndMeleeHit()
+        {
+            if (meleeDepth > 0) --meleeDepth;
+        }
 
         internal static bool Supported(Attack.AttackType type, Skills.SkillType skill, bool mining, bool harvest)
         {
@@ -53,15 +66,15 @@ namespace ValheimQoL
 
         // A third-person camera can look down at a target above the weapon.
         // Measure the pitch from Valheim's actual swing origin in that case.
-        private static float Pitch(Player player, Vector3 start, float reach, int mask)
+        private static float Pitch(Player player, Vector3 start, float reach, int mask, bool record)
         {
             var camera = Utils.GetMainCamera();
-            if (!camera) return Fallback(player, 3);
+            if (!camera) return Fallback(player, 3, record);
             var view = camera.transform;
             var facing = player.transform;
             float limit = Vector3.Distance(view.position, start) + reach;
             int count = Physics.RaycastNonAlloc(view.position, view.forward, hits, limit, mask, QueryTriggerInteraction.Ignore);
-            if (count == hits.Length) return Fallback(player, 2);
+            if (count == hits.Length) return Fallback(player, 2, record);
             float pitch = player.GetLookDir().y;
             var forward = facing.forward;
             float nearest = float.PositiveInfinity;
@@ -76,38 +89,49 @@ namespace ValheimQoL
             return pitch;
         }
 
-        private static float Fallback(Player player, int reason)
+        private static float Fallback(Player player, int reason, bool record)
         {
-            Diagnostics.Count(DiagEvent.MeleeFallback);
-            Diagnostics.Tally(DiagEvent.MeleeAimSummary, reason);
+            if (record)
+            {
+                Diagnostics.Count(DiagEvent.MeleeFallback);
+                Diagnostics.Tally(DiagEvent.MeleeAimSummary, reason);
+            }
             return player.GetLookDir().y;
+        }
+
+        private static bool CanAim(Attack attack, Transform origin, Humanoid actor, ItemDrop.ItemData weapon,
+            out Player player)
+        {
+            player = Player.m_localPlayer;
+            return Plugin.VerticalMelee && origin && weapon != null && actor == player &&
+                Plugin.CanUseCamera(player) && !BuildCamera.Active &&
+                attack.m_attackAngle < 360f && Supported(attack.m_attackType, weapon.m_shared.m_skillType,
+                    attack.m_pickaxeSpecial, attack.m_harvest);
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Attack), "GetMeleeAttackDir")]
         private static void Aim(Attack __instance, Transform __0, ref Vector3 __1, Humanoid ___m_character,
             ItemDrop.ItemData ___m_weapon, int ___m_attackMaskTerrain)
         {
-            if (!Plugin.VerticalMelee || !__0 || ___m_weapon == null || ___m_character != Player.m_localPlayer) return;
-            var player = Player.m_localPlayer;
-            if (!Plugin.CanUseCamera(player) || BuildCamera.Active) return;
-            if (__instance.m_attackAngle >= 360f || !Supported(__instance.m_attackType, ___m_weapon.m_shared.m_skillType,
-                __instance.m_pickaxeSpecial, __instance.m_harvest)) return;
-            long timer = Diagnostics.StartTimer();
-            Diagnostics.Tally(DiagEvent.MeleeAimSummary, 0);
+            Player player;
+            if (!CanAim(__instance, __0, ___m_character, ___m_weapon, out player)) return;
+            bool record = meleeDepth > 0;
+            long timer = record ? Diagnostics.StartTimer() : 0L;
             var start = __0.position + Vector3.up * __instance.m_attackHeight +
                 player.transform.right * __instance.m_attackOffset;
             float before = __1.y;
-            float pitch = Pitch(player, start, __instance.m_attackRange, ___m_attackMaskTerrain);
-            if (Math.Abs(pitch) > MaxVertical) Diagnostics.Tally(DiagEvent.MeleeAimSummary, 1);
+            float pitch = Pitch(player, start, __instance.m_attackRange, ___m_attackMaskTerrain, record);
             __1 = Tilt(__1, pitch);
-            RecordTilt(__1.y - before);
-            Diagnostics.Elapsed(DiagEvent.MeleeTiming, timer);
+            if (record) RecordAim(pitch, __1.y - before, timer);
         }
 
-        private static void RecordTilt(float delta)
+        private static void RecordAim(float pitch, float delta, long timer)
         {
+            Diagnostics.Tally(DiagEvent.MeleeAimSummary, 0);
+            if (Math.Abs(pitch) > MaxVertical) Diagnostics.Tally(DiagEvent.MeleeAimSummary, 1);
             if (delta > 0.001f) Diagnostics.Count(DiagEvent.MeleeRaised);
             if (delta < -0.001f) Diagnostics.Count(DiagEvent.MeleeLowered);
+            Diagnostics.Elapsed(DiagEvent.MeleeTiming, timer);
         }
     }
 }

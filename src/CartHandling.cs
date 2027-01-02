@@ -142,6 +142,7 @@ namespace ValheimQoL
         private static Func<T, TField> MakeGetter<T, TField>(string name)
         {
             var field = AccessTools.Field(typeof(T), name);
+            if (field == null) return _ => default(TField);
             var method = new DynamicMethod("get_" + name, typeof(TField), new[] { typeof(T) }, typeof(T), true);
             var il = method.GetILGenerator();
             il.Emit(OpCodes.Ldarg_0);
@@ -162,6 +163,7 @@ namespace ValheimQoL
         private bool remote;
         private float baseMass;
         private int haulers = 1;
+        private int lastLoggedHaulers = 1;
         private double lastAssistLog = double.NegativeInfinity;
 
         private sealed class Wheel
@@ -277,19 +279,31 @@ namespace ValheimQoL
                 if (stock > 0f) baseMass = stock;
             }
             int next = CountHaulers();
-            if (next == haulers) return;
-            int prev = haulers;
-            haulers = next;
-            double now = Time.fixedTimeAsDouble;
-            if ((prev > 1 || next > 1) && now - lastAssistLog >= AssistLogCooldown)
+            if (next != haulers)
             {
-                lastAssistLog = now;
-                Diagnostics.Event(DiagEvent.CartCoopAssist, prev, next, (int)baseMass,
-                    (int)Math.Round(baseMass / next));
+                haulers = next;
+                ApplyHaulerMass();
             }
+            LogAssistIfDue();
+        }
+
+        private void ApplyHaulerMass()
+        {
             if (baseMass <= 0f) return;
             float perBody = baseMass / (3f * haulers);
             chassis.mass = left.Body.mass = right.Body.mass = perBody;
+        }
+
+        private void LogAssistIfDue()
+        {
+            if (haulers == lastLoggedHaulers) return;
+            double now = Time.fixedTimeAsDouble;
+            if (now - lastAssistLog < AssistLogCooldown) return;
+            int prev = lastLoggedHaulers;
+            lastLoggedHaulers = haulers;
+            lastAssistLog = now;
+            Diagnostics.Event(DiagEvent.CartCoopAssist, prev, haulers, (int)baseMass,
+                (int)Math.Round(baseMass / haulers));
         }
 
         private int CountHaulers()
@@ -372,6 +386,7 @@ namespace ValheimQoL
         private void RestoreMass()
         {
             helpers.Clear();
+            lastLoggedHaulers = 1;
             if (haulers <= 1) return;
             haulers = 1;
             if (baseMass > 0f && DynamicBodies())

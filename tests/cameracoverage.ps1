@@ -589,6 +589,43 @@ function Get-Swing($aim, $attack, $player, $weapon) {
     return $call[2]
 }
 
+function Get-HitSwing($aim, $attack, $player, $weapon) {
+    [void](Invoke-Patch MeleeAim BeginMeleeHit)
+    try { return Get-Swing $aim $attack $player $weapon }
+    finally { [void](Invoke-Patch MeleeAim EndMeleeHit) }
+}
+
+function Get-DiagMetricCount([string]$name) {
+    $metrics = Get-State Diagnostics metrics
+    $idx = [int][Enum]::Parse($mod.GetType('ValheimQoL.DiagEvent', $true), $name)
+    $entry = $metrics.GetValue($idx)
+    return [int]$entry.GetType().GetField('Count', [Reflection.BindingFlags]'Instance,NonPublic,Public').GetValue($entry)
+}
+
+function Test-MeleeTrailAndFinalizer($aim, $attack, $player, $weapon, $camera, $meleeIdx) {
+    $tallies = Get-State Diagnostics tallies
+    # Trail-only calls (outside DoMeleeAttack) still tilt direction without recording any telemetry.
+    Assert-Point (Get-Swing $aim $attack $player $weapon) 0 -0.6 0.8
+    [Offline.Utils]::camera=$camera
+    [Offline.Physics]::scene=@((New-Hit 1.75 2 $null))
+    Assert-Point (Get-Swing $aim $attack $player $weapon) 0 0.6 0.8
+    Assert-Scene ($tallies[$meleeIdx] -eq 0 -and $tallies[$meleeIdx+1] -eq 0 -and
+        $tallies[$meleeIdx+2] -eq 0 -and $tallies[$meleeIdx+3] -eq 0 -and
+        (Get-DiagMetricCount MeleeFallback) -eq 0 -and (Get-DiagMetricCount MeleeRaised) -eq 0 -and
+        (Get-DiagMetricCount MeleeLowered) -eq 0 -and (Get-DiagMetricCount MeleeTiming) -eq 0) 'trail-only GetMeleeAttackDir skips telemetry'
+    # Finalizer cleans up meleeDepth after an exception and never underflows below zero.
+    Invoke-Patch MeleeAim BeginMeleeHit
+    Assert-Scene ((Get-State MeleeAim meleeDepth) -eq 1) 'BeginMeleeHit increments depth'
+    try { throw 'simulated DoMeleeAttack exception' }
+    catch { $null = $_ }
+    finally { Invoke-Patch MeleeAim EndMeleeHit }
+    Invoke-Patch MeleeAim EndMeleeHit
+    Assert-Scene ((Get-State MeleeAim meleeDepth) -eq 0) 'EndMeleeHit cleans up on exception without underflow'
+    Assert-Point (Get-Swing $aim $attack $player $weapon) 0 0.6 0.8
+    Assert-Scene ($tallies[$meleeIdx] -eq 0 -and (Get-DiagMetricCount MeleeTiming) -eq 0) 'post-exception trail call stays quiet'
+    [Offline.Utils]::camera=$null
+}
+
 function Test-MeleeAimScene($player, $camera) {
     $attack=[Offline.Attack]::new()
     $attack.m_attackHeight=1; $attack.m_attackRange=2; $attack.m_attackAngle=75
@@ -597,29 +634,32 @@ function Test-MeleeAimScene($player, $camera) {
     $aim=Get-Patch MeleeAim Aim
     $move=[UnityEngine.Vector3]::forward
     $player.look=[UnityEngine.Vector3]::new(0,-0.6,0.8)
-    Assert-Point (Get-Swing $aim $attack $player $weapon) 0 -0.6 0.8
+    $meleeIdx = [int][Enum]::Parse($mod.GetType('ValheimQoL.DiagEvent', $true), 'MeleeAimSummary') * 4
+    Test-MeleeTrailAndFinalizer $aim $attack $player $weapon $camera $meleeIdx
+    Assert-Point (Get-HitSwing $aim $attack $player $weapon) 0 -0.6 0.8
     [Offline.Utils]::camera=$camera
     [Offline.Physics]::scene=@((New-Hit 0.25 3 $null),(New-Hit 0 1 $player.transform),(New-Hit 1.75 2 $null),(New-Hit 1 4 $null))
-    Assert-Point (Get-Swing $aim $attack $player $weapon) 0 0.6 0.8
+    Assert-Point (Get-HitSwing $aim $attack $player $weapon) 0 0.6 0.8
     foreach ($sign in -1,1) {
         $steep=New-Hit (1+1.5*$sign) 2 $null
         $steep.point=[UnityEngine.Vector3]::new(0,(1+1.5*$sign),0.5)
         [Offline.Physics]::scene=@($steep)
-        Assert-Point (Get-Swing $aim $attack $player $weapon) 0 ($sign*0.9486833) 0.3162278
+        Assert-Point (Get-HitSwing $aim $attack $player $weapon) 0 ($sign*0.9486833) 0.3162278
         $steep.point=[UnityEngine.Vector3]::new(0,(1+1.5*$sign),0.25)
         [Offline.Physics]::scene=@($steep)
-        Assert-Point (Get-Swing $aim $attack $player $weapon) 0 ($sign*0.9659258) 0.258819
+        Assert-Point (Get-HitSwing $aim $attack $player $weapon) 0 ($sign*0.9659258) 0.258819
     }
     [Offline.Physics]::scene=[Offline.RaycastHit[]]::new(24)
-    Assert-Point (Get-Swing $aim $attack $player $weapon) 0 -0.6 0.8
+    Assert-Point (Get-HitSwing $aim $attack $player $weapon) 0 -0.6 0.8
     $tallies = Get-State Diagnostics tallies
-    $meleeIdx = [int][Enum]::Parse($mod.GetType('ValheimQoL.DiagEvent', $true), 'MeleeAimSummary') * 4
     Assert-Scene ($tallies[$meleeIdx] -eq 7 -and $tallies[$meleeIdx+1] -eq 2 -and
-        $tallies[$meleeIdx+2] -eq 1 -and $tallies[$meleeIdx+3] -eq 1) 'MeleeAimSummary tallies'
-    $attack.m_attackAngle=360; Assert-Point (Get-Swing $aim $attack $player $weapon) 0 0 1
-    $attack.m_attackAngle=75; $attack.m_pickaxeSpecial=$true; Assert-Point (Get-Swing $aim $attack $player $weapon) 0 0 1
-    $attack.m_pickaxeSpecial=$false; $weapon.m_shared.m_skillType='Bows'; Assert-Point (Get-Swing $aim $attack $player $weapon) 0 0 1
-    $weapon.m_shared.m_skillType='Swords'; [Offline.GameCamera]::free=$true; Assert-Point (Get-Swing $aim $attack $player $weapon) 0 0 1
+        $tallies[$meleeIdx+2] -eq 1 -and $tallies[$meleeIdx+3] -eq 1 -and
+        (Get-DiagMetricCount MeleeFallback) -eq 2 -and (Get-DiagMetricCount MeleeRaised) -eq 3 -and
+        (Get-DiagMetricCount MeleeLowered) -eq 4 -and (Get-DiagMetricCount MeleeTiming) -eq 7) 'MeleeAimSummary and hit telemetry counts'
+    $attack.m_attackAngle=360; Assert-Point (Get-HitSwing $aim $attack $player $weapon) 0 0 1
+    $attack.m_attackAngle=75; $attack.m_pickaxeSpecial=$true; Assert-Point (Get-HitSwing $aim $attack $player $weapon) 0 0 1
+    $attack.m_pickaxeSpecial=$false; $weapon.m_shared.m_skillType='Bows'; Assert-Point (Get-HitSwing $aim $attack $player $weapon) 0 0 1
+    $weapon.m_shared.m_skillType='Swords'; [Offline.GameCamera]::free=$true; Assert-Point (Get-HitSwing $aim $attack $player $weapon) 0 0 1
     [Offline.GameCamera]::free=$false
     foreach ($bad in [single]::NaN,[single]::NegativeInfinity,[single]::PositiveInfinity) {
         Assert-Point (Invoke-Patch MeleeAim Tilt $move $bad) 0 0 1

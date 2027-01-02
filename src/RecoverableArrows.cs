@@ -169,9 +169,13 @@ namespace ValheimQoL
             if (!collider && !water) return Surface.None;
             bool inWater;
             if (IsLethalLiquid(hitPoint, water, out inWater)) return Surface.None;
-            var hit = Projectile.FindHitObject(collider);
+            var hit = collider ? Projectile.FindHitObject(collider) : null;
             if (hit && hit.GetComponent<Character>()) return Surface.Creature;
-            if (inWater) return Surface.Water;
+            return inWater ? Surface.Water : ClassifySolid(hit, hitPoint);
+        }
+
+        private static Surface ClassifySolid(GameObject hit, Vector3 hitPoint)
+        {
             if (!hit) return Surface.Stone;
             if (hit.GetComponent<Heightmap>()) return IsExteriorLava(hitPoint) ? Surface.None : Surface.Ground;
             return ClassifyStructure(hit);

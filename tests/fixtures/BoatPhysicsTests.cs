@@ -6,7 +6,8 @@ class WaterVolume {}
 class Floating : Component
 {
     public static float level;
-    public static float GetWaterLevel(Vector3 p,ref WaterVolume v){return level;}
+    public static bool fail;
+    public static float GetWaterLevel(Vector3 p,ref WaterVolume v){if(fail)throw new InvalidOperationException();return level;}
 }
 class ShipControlls:Component {
     public bool busy;
@@ -176,6 +177,75 @@ namespace ValheimQoL
             Check((Diagnostics.samples[DiagEvent.BoatDestroyed][1]&(16|32))==(16|32),"BoatDestroyed includes Blocked and Failed flags");
         }
 
+        static object[] CreateRegisteredShip(string name,out Ship ship,out Rigidbody root)
+        {
+            var go=new GameObject(name);
+            ship=go.AddComponent<Ship>();
+            root=go.AddComponent<Rigidbody>();
+            var view=go.AddComponent<ZNetView>();
+            go.AddComponent<Collider>().attachedRigidbody=root;
+            Call(typeof(BoatPhysics),"Register",ship,view);
+            return new object[]{ship,0.125f,view,root,Ship.Speed.Stop,0f,0f};
+        }
+
+        static void TestShipOnboardNotCountedInYieldTimer()
+        {
+            Ship ship;Rigidbody root;
+            var args=CreateRegisteredShip("Karve",out ship,out root);
+            root.rotation.bank=180;
+            ship.occupied=true;
+            Check(!StepShip(args,520),"onboard player delays recovery past 60s without yielding");
+            ship.occupied=false;
+            Physics.obstacle=new GameObject("dock").AddComponent<Collider>();
+            Check(!StepShip(args,1),"leaving ship does not yield before unattended obstruction timer starts");
+            Check(!StepShip(args,486),"unattended obstruction waits full 60s after reason>=2 begins");
+            Check(StepShip(args,1) && Diagnostics.samples[DiagEvent.BoatObstructed][1]==6,
+                "unattended obstruction yields after full 60s");
+            Physics.obstacle=null;
+        }
+
+        static void TestShipCapsizeLoggingHysteresis()
+        {
+            Ship ship;Rigidbody root;
+            var args=CreateRegisteredShip("Karve",out ship,out root);
+            int capsizes=Seen(DiagEvent.BoatCapsized);
+            root.rotation.bank=95;
+            StepShip(args,20);
+            Check(Seen(DiagEvent.BoatCapsized)==capsizes+1,"initial capsize logs BoatCapsized");
+            root.rotation.bank=85;
+            StepShip(args,1); // 0 <= up.y < 0.35 resets physics recovery but does not re-arm log
+            root.rotation.bank=95;
+            StepShip(args,10);
+            Check(root.rotation.bank==95 && Seen(DiagEvent.BoatCapsized)==capsizes+1,
+                "rocking around 90 degrees resets physics timer without spamming BoatCapsized");
+            root.rotation.bank=72;
+            StepShip(args,1); // up.y ~= 0.309 < 0.35
+            root.rotation.bank=95;
+            StepShip(args,1);
+            Check(Seen(DiagEvent.BoatCapsized)==capsizes+1,"sub-hysteresis upright tilt does not re-arm BoatCapsized");
+            root.rotation.bank=65;
+            StepShip(args,1); // up.y ~= 0.423 >= 0.35 re-arms
+            root.rotation.bank=95;
+            StepShip(args,1);
+            Check(Seen(DiagEvent.BoatCapsized)==capsizes+2,"upright hysteresis >=0.35 re-arms BoatCapsized");
+        }
+
+        static void TestShipFailureWaterQueryIsolation()
+        {
+            Ship ship;Rigidbody root;
+            var args=CreateRegisteredShip("Karve",out ship,out root);
+            root.rotation.bank=55;
+            root.linearVelocity=new Vector3(2f,0,0);
+            int before=Seen(DiagEvent.BoatPhysicsFailure);
+            Floating.fail=true;
+            Check(StepShip(args,1),"water query exception inside Protect and catch stays isolated");
+            Floating.fail=false;
+            var sample=Diagnostics.samples[DiagEvent.BoatPhysicsFailure];
+            Check(Seen(DiagEvent.BoatPhysicsFailure)==before+1 && sample[0]==2 &&
+                sample[1]==0 && sample[2]==0 && sample[3]==200,"failure metric falls back depth to 0 while keeping speed");
+            Check(StepShip(args,1) && Seen(DiagEvent.BoatPhysicsFailure)==before+1,"failed ship skips subsequent Protect calls");
+        }
+
         static void ShipPhysics()
         {
             foreach(var name in new[]{"Karve","Raft","VikingShip","VikingShip_Ashlands"}){
@@ -185,6 +255,9 @@ namespace ValheimQoL
                 TestShipRecoveryArcs(root,args);
                 TestShipUptimeAndFaultIsolation(root,args);
             }
+            TestShipOnboardNotCountedInYieldTimer();
+            TestShipCapsizeLoggingHysteresis();
+            TestShipFailureWaterQueryIsolation();
             TestBoatDestroyedTelemetry();
         }
     }

@@ -37,6 +37,26 @@ Kilns can consume valuable wood types too. Unhitch a battering ram before fillin
 Away from these targets F still activates your Forsaken power. Change
 `[Interaction] DepositKey` to another Unity key or `None` to disable it.
 
+## Inventory deposit and mass harvest
+
+Both actions use `DepositKey` (**F** by default) and are enabled by default
+under `[Interaction]`.
+
+- `InventoryDeposit`: Open your inventory with **Tab** and press **F** to move
+  matching backpack items into nearby public chests. `InventoryDepositRange`
+  sets the horizontal search radius (default 20 m, range 4–40 m).
+- `MassHarvest`: Aim at a ready crop, berry bush or mushroom and press **F**.
+  `MassHarvestRange` sets the horizontal radius around the target (default 6 m,
+  range 2–15 m). `MassHarvestSameTypeOnly` defaults to `true`. Set it to
+  `false` to include plants that yield different items.
+
+## Neck tails
+
+`[Gameplay] NeckDropBoost` defaults to `true`. Match it on the server and
+all clients. A zero-star Neck drops 1–2 tails at the standard resource rate.
+Stars and world resource settings scale the yield as usual. Trophy odds stay
+unchanged.
+
 ## Cart handling
 
 `[Carts] ImprovedHandling` defaults to `true`. Match this setting on the server

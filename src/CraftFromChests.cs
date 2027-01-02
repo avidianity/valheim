@@ -117,6 +117,20 @@ namespace ValheimQoL
         private static BuildPayment active;
         private static readonly CraftWait wait = new CraftWait();
         private static object waitingAt;
+        private static float requestedAt;
+        private static int targetHash, lastState;
+        private static Attempt current, pending;
+
+        private struct Attempt
+        {
+            internal int Hash, Level, Batches;
+
+            internal void Report(int outcome)
+            {
+                if (Level != 0) Diagnostics.Event(DiagEvent.CraftResult, Hash, Level, Batches, outcome);
+                Level = 0;
+            }
+        }
 
         [HarmonyPrefix, HarmonyPatch(typeof(InventoryGui), "OnCraftPressed")]
         private static void NewCraft() { ResetWait(); }
@@ -132,6 +146,7 @@ namespace ValheimQoL
             if (wait.Pending) BuildIntent.Current.Clear();
             wait.Clear();
             waitingAt = null;
+            pending = default(Attempt);
         }
 
         // UpdateRecipe sets the timer to -1 immediately after DoCrafting,
@@ -278,6 +293,7 @@ namespace ValheimQoL
         {
             internal bool Entered;
             internal BuildPayment Previous;
+            internal Attempt PreviousAttempt;
             internal long Start;
         }
 
@@ -287,12 +303,17 @@ namespace ValheimQoL
             if (wait.Expired(now)) return Timeout(player);
             if (!wait.Due(now, timer)) return false;
             if (station && ReferenceEquals(station, waitingAt) && station.CheckUsable(player, false)) return true;
+            current.Report(6);
             ResetWait();
             return false;
         }
 
         private static bool Timeout(Player player)
         {
+            if (wait.Pending)
+                Diagnostics.Event(DiagEvent.AccessTimeout, 2, targetHash,
+                    (int)Math.Min(60000f, (Time.unscaledTime - requestedAt) * 1000f), lastState);
+            current.Report(4);
             ResetWait();
             player.Message(MessageHud.MessageType.TopLeft, "Chest access timed out. Try crafting again.");
             return false;
@@ -302,7 +323,8 @@ namespace ValheimQoL
         private static bool Begin(Player __0, Recipe ___m_craftRecipe, ItemDrop.ItemData ___m_craftUpgradeItem,
             bool ___m_multiCrafting, int ___m_multiCraftAmount, float ___m_craftTimer, out State __state)
         {
-            __state = new State { Entered = true, Previous = active };
+            __state = new State { Entered = true, Previous = active, PreviousAttempt = current };
+            current = pending;
             active = null;
             var station = Station(__0);
             if (wait.Pending && !RetryDue(__0, station, ___m_craftTimer)) return false;
@@ -311,10 +333,16 @@ namespace ValheimQoL
             __state.Start = Diagnostics.StartTimer();
             int level = ___m_craftUpgradeItem == null ? 1 : ___m_craftUpgradeItem.m_quality + 1;
             int batches = ___m_multiCrafting ? ___m_multiCraftAmount : 1;
-            if (batches < 1) return false;
+            current = new Attempt { Level = level, Batches = batches, Hash = OutputHash(___m_craftRecipe.m_item) };
+            if (batches < 1) { current.Report(3); return false; }
             var chests = Scan(__0, station, true);
             var plan = Costs(__0, ___m_craftRecipe, station.m_upgrader, level, batches);
             return Authorize(__0, station, chests, plan, ___m_craftTimer);
+        }
+
+        private static int OutputHash(ItemDrop output)
+        {
+            return output ? (output.m_itemData.m_shared.m_name ?? "").GetStableHashCode() : 0;
         }
 
         private static bool Authorize(Player player, CraftingStation station, List<Container> chests,
@@ -322,6 +350,7 @@ namespace ValheimQoL
         {
             if (wait.Changed(plan))
             {
+                pending.Report(5);
                 ResetWait();
                 player.Message(MessageHud.MessageType.TopLeft, "Ingredients changed. Check the recipe and try again.");
                 return false;
@@ -342,6 +371,12 @@ namespace ValheimQoL
             if (wait.Defer(Time.unscaledTime, timer, plan, allowEmpty))
             {
                 waitingAt = station;
+                pending = current;
+                if (first) requestedAt = Time.unscaledTime;
+                var chest = BuildChests.PendingSource;
+                var view = chest ? chest.GetComponent<ZNetView>() : null;
+                targetHash = view && view.IsValid() ? view.GetZDO().GetPrefab() : 0;
+                lastState = view && view.IsOwner() ? 2 : 1;
                 if (first) Diagnostics.Count(DiagEvent.CraftWaiting);
                 return false;
             }
@@ -374,6 +409,8 @@ namespace ValheimQoL
 
         private static bool Missing(Player player)
         {
+            current.Report(3);
+            ResetWait();
             Diagnostics.Count(DiagEvent.CraftMissing);
             player.Message(MessageHud.MessageType.TopLeft, "$msg_missingrequirement");
             return false;
@@ -387,7 +424,13 @@ namespace ValheimQoL
             if (paymentView) Invalidate();
             if (active != null) BuildChests.EndIntent();
             active = __state.Previous;
-            if (__exception != null) Diagnostics.Event(DiagEvent.CraftFailure);
+            if (__exception != null)
+            {
+                current.Report(7);
+                ResetWait();
+                Diagnostics.Event(DiagEvent.CraftFailure);
+            }
+            current = __state.PreviousAttempt;
             Diagnostics.Elapsed(DiagEvent.CraftTiming, __state.Start);
         }
 
@@ -404,10 +447,11 @@ namespace ValheimQoL
             // the backpack covered the entire cost, discard that scan before
             // vanilla rebuilds the recipe list for the next craft.
             if (paymentView) Invalidate();
-            if (active == null) return;
+            if (active == null) { current.Report(1); return; }
             var draws = active.Finish(true);
             if (draws == null) return;
             BuildFromChests.Debit(draws);
+            current.Report(2);
             Diagnostics.Count(DiagEvent.CraftPaid);
         }
 

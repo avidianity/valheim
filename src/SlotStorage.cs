@@ -199,6 +199,13 @@ namespace ValheimQoL
         private static void NotifyDeferred(Player player)
         {
             if (player.m_customData == null || !player.m_customData.ContainsKey(Key)) return;
+            if (Diagnostics.Allows(DiagEvent.SlotDeferred))
+            {
+                int count;
+                try { count = SlotSnapshot.Decode(player.m_customData[Key]).Count; }
+                catch (Exception) { count = 0; }
+                Diagnostics.Event(DiagEvent.SlotDeferred, FeatureHandshake.CompatibleWorld ? 2 : 1, count);
+            }
             ZLog.LogWarning("ValheimQoL kept dedicated slot items safely in save data on this world.");
             player.Message(MessageHud.MessageType.Center, "Dedicated slots kept safely in save data on this world.");
         }

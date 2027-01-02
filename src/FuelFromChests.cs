@@ -15,6 +15,7 @@ namespace ValheimQoL
         private static Container source;
         private static float deadline;
         private static float nextRequest;
+        private static int targetHash, lastState;
 
         [HarmonyPostfix, HarmonyPatch(typeof(Fireplace), "Awake")]
         private static void Register(Fireplace __instance, ZNetView ___m_nview)
@@ -57,7 +58,7 @@ namespace ValheimQoL
             if (!view.HasOwner()) view.ClaimOwnership();
             if (!view.IsOwner()) view.InvokeRPC(QuickDeposit.Request);
             if (ready && view.IsOwner()) accepted = Fill(player, fire, view, chest);
-            else Wait(fire, chest);
+            else Wait(fire, chest, view);
             return false;
         }
 
@@ -82,8 +83,9 @@ namespace ValheimQoL
 
         private static bool ValidTarget(Fireplace fire, ZNetView view, Player player)
         {
-            return fire.m_canRefill && !fire.m_infiniteFuel && fire.m_fuelItem &&
-                view && view.IsValid() && QuickDeposit.Allowed(fire, view, player);
+            if (!fire.m_canRefill || fire.m_infiniteFuel || !fire.m_fuelItem) return false;
+            if (!view || !view.IsValid()) return QuickDeposit.Denied(fire, view, 5);
+            return QuickDeposit.Allowed(fire, view, player);
         }
 
         private static bool CanFill(Fireplace fire, ZNetView view, Player player)
@@ -103,7 +105,7 @@ namespace ValheimQoL
             return null;
         }
 
-        private static void Wait(Fireplace fire, Container chest)
+        private static void Wait(Fireplace fire, Container chest, ZNetView view)
         {
             waiting = fire;
             source = chest;
@@ -116,7 +118,14 @@ namespace ValheimQoL
                 BuildIntent.Current.Begin(now);
                 BuildIntent.Current.Include(bag);
             }
-            Diagnostics.Count(DiagEvent.DepositWaiting);
+            Track(view, chest.GetComponent<ZNetView>());
+        }
+
+        private static void Track(ZNetView view, ZNetView storage)
+        {
+            var target = Owned(view) ? storage : view;
+            targetHash = target && target.IsValid() ? target.GetZDO().GetPrefab() : 0;
+            lastState = Owned(target) ? 2 : 1;
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "OnDestroy")]
@@ -146,13 +155,13 @@ namespace ValheimQoL
             if (!fire || !chest || !StillTargeting(player, fire))
             {
                 Reset();
-                Diagnostics.Count(DiagEvent.DepositCancelled);
                 return;
             }
             if (Time.unscaledTime >= deadline)
             {
                 Reset();
-                Diagnostics.Count(DiagEvent.DepositTimeout);
+                Diagnostics.Event(DiagEvent.AccessTimeout, 4, targetHash,
+                    (int)Math.Min(60000f, (Time.unscaledTime - deadline + 2f) * 1000f), lastState);
                 player.Message(MessageHud.MessageType.TopLeft, "Refuel timed out");
                 return;
             }
@@ -163,6 +172,7 @@ namespace ValheimQoL
         {
             var view = fire.GetComponent<ZNetView>();
             var storage = chest.GetComponent<ZNetView>();
+            Track(view, storage);
             if (!Owned(view) || !Owned(storage))
             {
                 RequestOwnership(view, chest, storage, player);
@@ -170,8 +180,9 @@ namespace ValheimQoL
             }
             if (!ChestState.Current(chest, storage.GetZDO().DataRevision)) return;
             Reset();
-            if (CanFill(fire, view, player) && BuildChests.PrepareChest(chest, player, null))
-                Fill(player, fire, view, chest);
+            if (!CanFill(fire, view, player)) return;
+            if (BuildChests.PrepareChest(chest, player, null)) Fill(player, fire, view, chest);
+            else QuickDeposit.Denied(fire, storage, chest.IsInUse() ? 3 : 4);
         }
 
         private static void RequestOwnership(ZNetView view, Container chest, ZNetView storage, Player player)
@@ -228,7 +239,7 @@ namespace ValheimQoL
         private static void Failure(Exception error)
         {
             Reset();
-            Diagnostics.Event(DiagEvent.DepositFailure);
+            Diagnostics.Event(DiagEvent.DepositFailure, 1, 1, 0, 0);
             Plugin.Log.LogError(error);
         }
     }

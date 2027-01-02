@@ -11,12 +11,13 @@ namespace ValheimQoL
     {
         // Match InventoryGui.RepairOneItem's skill award per item. Only the
         // notification, station effect and interface refresh are batched.
-        internal static int Apply(List<Item> worn, Func<Item, bool> eligible, Action<float> award)
+        internal static int Apply(List<Item> worn, Func<Item, bool> eligible, Action<float> award, out int skipped)
         {
             int repaired = 0;
+            skipped = 0;
             foreach (var item in worn)
             {
-                if (!eligible(item)) continue;
+                if (!eligible(item)) { skipped++; continue; }
                 float maximum = item.GetMaxDurability();
                 if (maximum <= 0f || item.m_durability >= maximum) continue;
                 award(1f - item.m_durability / maximum);
@@ -150,7 +151,11 @@ namespace ValheimQoL
             var player = Player.m_localPlayer;
             if (!owner || !player || !button || !button.IsInteractable()) return;
             var station = player.GetCurrentCraftingStation();
-            if (!station || !station.m_canRepair || !station.InUseDistance(player) || !station.CheckUsable(player, false)) return;
+            if (!station || !station.m_canRepair || !station.InUseDistance(player) || !station.CheckUsable(player, false))
+            {
+                Diagnostics.Event(DiagEvent.RepairAll, 0, 0, 0, 1);
+                return;
+            }
             try
             {
                 Repair(player, station);
@@ -168,8 +173,10 @@ namespace ValheimQoL
         {
             var worn = new List<Item>();
             player.GetInventory().GetWornItems(worn);
-            int count = RepairBatch.Apply(worn, canRepair, amount => player.RaiseSkill(Skills.SkillType.Crafting, amount));
-            Diagnostics.Event(DiagEvent.RepairAll, count, worn.Count);
+            int skipped;
+            int count = RepairBatch.Apply(worn, canRepair,
+                amount => player.RaiseSkill(Skills.SkillType.Crafting, amount), out skipped);
+            Diagnostics.Event(DiagEvent.RepairAll, count, worn.Count, skipped, worn.Count == 0 ? 2 : count < worn.Count ? 3 : 0);
             if (count == 0) return;
             station.m_repairItemDoneEffects.Create(station.transform.position, Quaternion.identity);
             player.Message(MessageHud.MessageType.Center, "Repaired " + count + (count == 1 ? " item" : " items"));

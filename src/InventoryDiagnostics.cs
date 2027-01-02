@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 
 namespace ValheimQoL
@@ -76,10 +77,22 @@ namespace ValheimQoL
             Diagnostics.Event(DiagEvent.SlotRestore, firstStacks, slots.NrOfItems(), firstUnits, secondUnits);
         }
 
+        private static readonly ConditionalWeakTable<Inventory, object> Graves = new ConditionalWeakTable<Inventory, object>();
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Container), "Awake")]
+        private static void TrackGrave(Container __instance)
+        {
+            if (!Diagnostics.Enabled || !__instance.GetComponent<TombStone>()) return;
+            var inventory = __instance.GetInventory();
+            if (inventory != null) Graves.GetOrCreateValue(inventory);
+        }
+
         [HarmonyPrefix, HarmonyPatch(typeof(Inventory), "MoveAll")]
         private static void BeforeTake(Inventory __instance, Inventory __0, out InventoryDiagnostics __state)
         {
-            __state = SlotStorage.Active(__instance) ? Begin(__0, __instance) : null;
+            object marker;
+            __state = SlotStorage.Active(__instance) || (__0 != null && Graves.TryGetValue(__0, out marker))
+                ? Begin(__0, __instance) : null;
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(Inventory), "MoveInventoryToGrave")]

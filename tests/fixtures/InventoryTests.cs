@@ -112,6 +112,10 @@ namespace ValheimQoL
             Storage("Restore",player);Inventory.corrupt=false;
             Check(!SlotStorage.Active(restored)&&player.m_customData[key]==saved&&restored.NrOfItems()==1,"failed validation leaves inventory intact");
             player.message=null;player.rows="5";Storage("Restore",player);player.rows="4";
+            Check(Diagnostics.samples[DiagEvent.SlotDeferred].SequenceEqual(new[]{2,2}),"stored count preserved");
+            player.m_customData[key]="invalid";player.rows="5";Storage("Restore",player);player.rows="4";
+            Check(Diagnostics.samples[DiagEvent.SlotDeferred].SequenceEqual(new[]{2,0}),"corrupt deferred count");
+            player.m_customData[key]=saved;
             Check(player.message!=null&&player.message.Contains("safely in save data")&&player.m_customData[key]==saved,"deferred restore notifies player without discarding slots");
             Check(!(bool)Storage("BlockRowUpgrade",new Trader.TradeItem{m_incrementKey="invrows"}),"row upgrade blocked while un-restored slot data exists");
             var parts=saved.Split(':');parts[1]="invalid";player.m_customData[key]=string.Join(":",parts);
@@ -138,6 +142,16 @@ namespace ValheimQoL
             Call(t,"AfterTake",take);Call(t,"EndTake",take[2]);
             Check(Diagnostics.events.Contains(DiagEvent.InventoryDeath)&&Diagnostics.events.Contains(DiagEvent.InventoryTake),"death and recovery audited");
             Check(!Diagnostics.events.Contains(DiagEvent.InventoryIntegrity),"consistent transfers");
+            var box=new GameObject().AddComponent<Container>();
+            box.gameObject.AddComponent<TombStone>();
+            Call(t,"TrackGrave",box);
+            Add(box.inventory,"Coal",0,0,3);
+            var normal=new Inventory();
+            object[] recover={normal,box.inventory,null};
+            Call(t,"BeforeTake",recover);
+            normal.GetAllItems().AddRange(box.inventory.GetAllItems());box.inventory.GetAllItems().Clear();
+            Call(t,"AfterTake",recover);
+            Check(Diagnostics.samples[DiagEvent.InventoryTake].SequenceEqual(new[]{3,0,0,3}),"vanilla grave take");
         }
         static void LayoutTests(InventoryGrid grid){
             var il=new DynamicMethod("selection",typeof(void),Type.EmptyTypes).GetILGenerator();

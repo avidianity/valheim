@@ -55,6 +55,7 @@ namespace UnityEngine {
 }
 namespace ValheimQoL {
     static class Utils {
+        public static int GetStableHashCode(this string value){return value.GetHashCode();}
         public static string GetPrefabName(string s){return s;}
         public static float DistanceXZ(Vector3 a,Vector3 b){return Math.Abs(a.x-b.x);}
     }
@@ -67,7 +68,8 @@ namespace ValheimQoL {
     static class Diagnostics {
         public static List<DiagEvent> seen=new List<DiagEvent>();
         public static void Count(DiagEvent code){seen.Add(code);}
-        public static void Event(DiagEvent code,params int[] args){seen.Add(code);}
+        public static Dictionary<DiagEvent,int[]> samples=new Dictionary<DiagEvent,int[]>();
+        public static void Event(DiagEvent code,params int[] args){seen.Add(code);samples[code]=args;}
         public static bool Allows(DiagEvent code){return true;}
         public static long StartTimer(){return 1;}
         public static void Elapsed(DiagEvent code,long start){if(start!=0)seen.Add(code);}
@@ -103,6 +105,7 @@ namespace ValheimQoL {
         }
     }
     class Inventory {
+        public int NrOfItems(){return items.Count;}
         public Action m_onChanged;
         readonly List<ItemDrop.ItemData> items=new List<ItemDrop.ItemData>();
         public ItemDrop.ItemData Put(string name,int n){
@@ -128,6 +131,7 @@ namespace ValheimQoL {
         }
     }
     class Piece:Component {
+        public string m_name="Wall";
         public class Requirement {
             public ItemDrop m_resItem;
             public bool m_upgraderResource=false;
@@ -142,6 +146,7 @@ namespace ValheimQoL {
         public GlobalKeys FreeBuildKey(){return GlobalKeys.NoBuildCost;}
     }
     class Recipe:Component {
+        public ItemDrop m_item=new ItemDrop("Output",1);
         public Piece.Requirement[] m_resources=new Piece.Requirement[0];
         public bool m_requireOnlyOneIngredient=false;
     }
@@ -194,6 +199,7 @@ namespace ValheimQoL {
         public bool IsPermitted(long id){return id==permit;}
     }
     class ZDO {
+        public int GetPrefab(){return 123;}
         public long m_uid=10,owner=1;
         public uint DataRevision=1;
         public int busy=0;
@@ -250,6 +256,10 @@ namespace ValheimQoL {
             return AccessTools.Method(type,name).Invoke(null,args);
         }
         static void Check(bool ok,string reason){if(!ok)throw new Exception(reason);}
+        static void Sample(DiagEvent code,int a,int b,int c,int d){
+            var values=Diagnostics.samples[code];
+            Check(values[0]==a&&values[1]==b&&values[2]==c&&values[3]==d,"payload "+code);
+        }
         static Player p=new Player(1),friend=new Player(2);
         static CraftingStation bench=new CraftingStation();
         static Container chest=new Container();
@@ -286,11 +296,18 @@ namespace ValheimQoL {
             chest.Sync(2);
             var ward=new PrivateArea();PrivateArea.m_allAreas.Add(ward);
             var grant=chest.view.handlers["ValheimQoL.RequestCraftChest"];
+            grant(0);Sample(DiagEvent.AccessDenied,2,1,123,1);
+            chest.view.data.busy=1;grant(2);Sample(DiagEvent.AccessDenied,2,2,123,1);
+            chest.view.data.busy=0;
+            chest.piece.creator=0;grant(2);Sample(DiagEvent.AccessDenied,2,6,123,1);
+            chest.piece.creator=1;
+            grant(2);Sample(DiagEvent.AccessDenied,2,5,123,1);
             grant(2);grant(999);
             Check(chest.view.data.owner==1,"remote ward or unknown sender");
             ward.permit=2;
             BuildIntent.Current.Begin(Time.unscaledTime);BuildIntent.Current.Include(chest.bag);
             grant(2);Check(chest.view.data.owner==1,"active intent not honored");
+            Sample(DiagEvent.AccessDenied,2,3,123,1);
             BuildChests.EndIntent();grant(2);
             Check(chest.view.data.owner==2&&ZDOMan.instance.last==2,"handoff");
             chest.view.data.owner=1;PrivateArea.m_allAreas.Clear();
@@ -341,6 +358,9 @@ namespace ValheimQoL {
             Check((bool)have[3],"hammer preview");Call(build,"EndPreview",preview[0]);
             chest.view.data.owner=2;
             Check(!(bool)Call(build,"AuthorizeBuild",p,piece)&&chest.view.request=="ValheimQoL.RequestBuildChest","remote build");
+            Sample(DiagEvent.BuildResult,"Wall".GetStableHashCode(),5,0,0);
+            Time.unscaledTime+=2;Call(build,"ObserveWait",p);
+            Sample(DiagEvent.AccessTimeout,1,123,2000,1);
             chest.view.data.owner=1;
             object[] scope={null};Call(build,"BeginPlacement",scope);
             Check((bool)Call(build,"AuthorizeBuild",p,piece),"approved build");
@@ -354,12 +374,15 @@ namespace ValheimQoL {
             Call(build,"AfterPlace",true);Call(build,"AfterPlace",true);
             Call(build,"EndPlacement",scope[0],null);
             Check(wood.m_stack==0&&p.bag.CountItems("Wood")==4,"wrong chest shortfall");
+            Sample(DiagEvent.BuildResult,"Wall".GetStableHashCode(),2,1,0);
             Check(!(bool)Call(build,"AuthorizeBuild",p,piece),"missing requirement ignored");
             ZoneSystem.instance.free=true;
             Check((bool)Call(build,"AuthorizeBuild",p,piece),"free-build world gated");
             ZoneSystem.instance.free=false;
             piece.m_resources[0].cost=4;
             Check((bool)Call(build,"AuthorizeBuild",p,piece),"backpack-only payment");
+            Call(build,"AfterPlace",true);
+            Sample(DiagEvent.BuildResult,"Wall".GetStableHashCode(),1,0,0);
             piece.m_resources=new[]{new Piece.Requirement("Wood",int.MaxValue),new Piece.Requirement("Wood",1)};
             try {Call(build,"AuthorizeBuild",p,piece);throw new Exception("overflow accepted");}
             catch(TargetInvocationException e){Check(e.InnerException is OverflowException,"wrong planning exception");}
@@ -389,6 +412,7 @@ namespace ValheimQoL {
                 throw new Exception("expected debit callback fault");
             } catch (InvalidOperationException) { Check(faultCalls==3 && Diagnostics.seen.Contains(DiagEvent.BuildFailure),"deferred flush did not retry and report save fault"); }
             chest.bag.m_onChanged=null;
+            Sample(DiagEvent.ChestSaveFailed,chest.bag.NrOfItems(),0,0,0);
             // A concurrent removal after planning must surface a mismatch.
             BuildFromChests.Debit(new List<BuildPayment.Draw>{
                 new BuildPayment.Draw{Source=chest.bag,Name="Wood",Amount=1,Quality=-1}
@@ -458,6 +482,8 @@ namespace ValheimQoL {
             Check(!BuildChests.Nearby(p,true,null,true).Contains(chest)&&BuildChests.SkippedStale,"stale plant chest");
             Check(!BuildChests.PrepareChest(chest,p,null,true),"stale prepare plant");
             Check(!(bool)Call(build,"AuthorizeBuild",p,carrot)&&p.message.Contains("Try planting again"),"stale plant waits");
+            Time.unscaledTime+=2;Call(build,"ObserveWait",p);
+            Sample(DiagEvent.AccessTimeout,1,123,2000,2);
             chest.Sync(2);
             // Missing materials, IsKnown exclusion, and backpack-only planting.
             var pricey=new Piece{m_resources=new[]{new Piece.Requirement("CarrotSeeds",10)}};
@@ -537,15 +563,20 @@ namespace ValheimQoL {
             Check((float)timer[0]==2f&&!TryCraft(recipe,2,false),"retry throttle");
             Time.unscaledTime+=.3f;
             Check(!TryCraft(recipe,1,false)&&p.message.Contains("changed"),"recipe changed during wait");
+            Sample(DiagEvent.CraftResult,"Output".GetStableHashCode(),1,2,5);
             Check(!TryCraft(recipe,2,false),"missing second ownership request");
             Time.unscaledTime+=2;
             Check(!TryCraft(recipe,2,false)&&p.message.Contains("timed out"),"timeout");
+            Sample(DiagEvent.AccessTimeout,2,123,2000,1);
+            Sample(DiagEvent.CraftResult,"Output".GetStableHashCode(),1,2,4);
             Check(!TryCraft(recipe,2,false),"remote ownership missing");
             bench.usable=false;Time.unscaledTime+=.3f;
             Check(!TryCraft(recipe,2,false),"unusable station");bench.usable=true;
+            Sample(DiagEvent.CraftResult,"Output".GetStableHashCode(),1,2,6);
             Check(!TryCraft(recipe,2,false),"missing ownership retry");
             chest.view.data.owner=1;Time.unscaledTime+=.3f;
             Check(TryCraft(recipe,2,true)&&Count()==0,"multi-batch debit");
+            Sample(DiagEvent.CraftResult,"Output".GetStableHashCode(),1,2,2);
             var fish=chest.bag.Put("Fish",7);fish.m_quality=2;fish.m_cheated=true;
             var lower=chest.bag.Put("Fish",3);Call(access,"ContentsChanged",chest.view);
             var alternate=new Recipe{m_requireOnlyOneIngredient=true,m_resources=new[]{new Piece.Requirement("Fish",4)}};
@@ -554,6 +585,12 @@ namespace ValheimQoL {
             Check(p.selection==fish&&TryCraft(alternate,1,true)&&fish.m_stack==3&&lower.m_stack==3,"graded ingredient");
             p.bag.Put("Bronze",5);
             Check(TryCraft(recipe,1,false),"carried material ignored");
+            object[] bagCraft={p,recipe,null,false,1,2f,null};
+            Call(craft,"Begin",bagCraft);Call(craft,"End",bagCraft[6],new Exception());
+            Sample(DiagEvent.CraftResult,"Output".GetStableHashCode(),1,1,7);
+            Call(craft,"Begin",bagCraft);Call(craft,"Consume",p,recipe.m_resources,1,-1,1);
+            Call(craft,"End",bagCraft[6],null);
+            Sample(DiagEvent.CraftResult,"Output".GetStableHashCode(),1,1,1);
             Call(craft,"CancelCraft");Call(craft,"HideMenu");Call(craft,"ClearTips");
             ZNetScene.instance=new ZNetScene();
             Call(craft,"OnSceneDestroy",new ZNetScene());

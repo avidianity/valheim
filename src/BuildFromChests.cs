@@ -14,6 +14,8 @@ namespace ValheimQoL
         private static readonly List<Inventory> sources = new List<Inventory>();
         private static float nextCount;
         private static bool cachedPlanting;
+        private static Container waiting;
+        private static float requestedAt;
         private struct CheckState
         {
             internal bool Entered;
@@ -27,6 +29,7 @@ namespace ValheimQoL
         internal static void ClearWorld()
         {
             hammer = cultivator = null;
+            waiting = null;
             available.Clear();
             sources.Clear();
             nextCount = 0;
@@ -140,12 +143,14 @@ namespace ValheimQoL
         // spawning the piece. Keep the game's own bypass and tagging rules.
         [ThreadStatic] private static BuildPayment active;
         [ThreadStatic] private static bool activePlanting;
+        [ThreadStatic] private static Piece attempted;
 
         private struct PlacementState
         {
             internal bool Entered;
             internal BuildPayment Previous;
             internal bool PreviousPlanting;
+            internal Piece PreviousPiece;
             internal long Start;
         }
 
@@ -162,8 +167,10 @@ namespace ValheimQoL
         {
             __state = new PlacementState
             {
-                Entered = true, Previous = active, PreviousPlanting = activePlanting, Start = Diagnostics.StartTimer()
+                Entered = true, Previous = active, PreviousPlanting = activePlanting, PreviousPiece = attempted,
+                Start = Diagnostics.StartTimer()
             };
+            attempted = null;
             active = null;
             activePlanting = false;
         }
@@ -174,6 +181,8 @@ namespace ValheimQoL
             if (!__state.Entered) return;
             bool planned = active != null;
             bool planting = activePlanting;
+            if (__exception != null) Result(6, 0);
+            attempted = __state.PreviousPiece;
             if (planned) BuildChests.EndIntent();
             active = __state.Previous;
             activePlanting = __state.PreviousPlanting;
@@ -211,11 +220,15 @@ namespace ValheimQoL
             try
             {
                 activePlanting = planting;
-                return PlanPayment(player, piece, planting, out active);
+                attempted = piece;
+                bool allowed = PlanPayment(player, piece, planting, out active);
+                if (allowed) waiting = null;
+                return allowed;
             }
             catch (Exception)
             {
                 Diagnostics.Event(DiagEvent.BuildFailure, 1);
+                Result(6, 0);
                 throw;
             }
         }
@@ -270,23 +283,59 @@ namespace ValheimQoL
 
         private static bool Reject(Player player, string reason, DiagEvent code)
         {
+            bool deferred = code == DiagEvent.ChestWaiting;
+            var target = deferred ? BuildChests.PendingSource : null;
+            if (target != waiting) requestedAt = Time.unscaledTime;
+            waiting = target;
+            Result(deferred ? 5 : 4, 0);
             Diagnostics.Count(code);
             nextCount = 0;
             player.Message(MessageHud.MessageType.TopLeft, reason);
             return false;
         }
 
+        // Placement is manual. Observe the outstanding request without replaying the action.
+        [HarmonyPostfix, HarmonyPatch(typeof(Player), "UpdateHover")]
+        private static void ObserveWait(Player __instance)
+        {
+            if (ReferenceEquals(waiting, null) || __instance != Player.m_localPlayer || Time.unscaledTime < requestedAt + 2f) return;
+            var chest = waiting;
+            waiting = null;
+            if (!chest) return;
+            var view = chest.GetComponent<ZNetView>();
+            if (!view || !view.IsValid()) return;
+            if (view.IsOwner() && ChestState.Current(chest, view.GetZDO().DataRevision)) return;
+            Diagnostics.Event(DiagEvent.AccessTimeout, 1, view.GetZDO().GetPrefab(),
+                (int)Math.Min(60000f, (Time.unscaledTime - requestedAt) * 1000f), view.IsOwner() ? 2 : 1);
+        }
+
+        private static void Result(int outcome, int used)
+        {
+            if (!ReferenceEquals(attempted, null))
+                Diagnostics.Event(DiagEvent.BuildResult, (attempted.m_name ?? "").GetStableHashCode(), outcome, used, 0);
+            attempted = null;
+        }
+
         [HarmonyPostfix, HarmonyPatch(typeof(Player), "TryPlacePiece")]
         private static void AfterPlace(bool __result)
         {
-            if (active == null) return;
+            if (active == null)
+            {
+                Result(__result ? 1 : 3, 0);
+                return;
+            }
             var charges = active.Finish(__result);
             if (charges == null)
             {
                 if (!__result) Diagnostics.Count(DiagEvent.BuildBlocked);
+                Result(3, 0);
                 return;
             }
             Debit(charges);
+            int used = 0;
+            for (int i = 0; i < charges.Count; i++)
+                if (!HasLaterDraw(charges, i)) used++;
+            Result(2, used);
             Diagnostics.Count(activePlanting ? DiagEvent.PlantPaid : DiagEvent.BuildPlaced);
         }
 
@@ -313,6 +362,7 @@ namespace ValheimQoL
                 catch (Exception error)
                 {
                     Diagnostics.Event(DiagEvent.BuildFailure, 3);
+                    Diagnostics.Event(DiagEvent.ChestSaveFailed, source.NrOfItems(), 0, 0, 0);
                     Plugin.Log.LogError(error);
                 }
             }

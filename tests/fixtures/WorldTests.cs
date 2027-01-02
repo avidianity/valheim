@@ -327,12 +327,18 @@ namespace ValheimQoL
             Add(bag,"Wood",0,1,9);Add(c.inventory,"Wood",0,0,1);
             Add(bag,"Axe",1,1,1,Kind.Utility);
             c.accessError=true;Press(go);c.accessError=false;
+            Check(Diagnostics.samples[DiagEvent.DepositFailure].SequenceEqual(new[]{1,0,0,0}),"deposit failure kind");
+            view.grant(0);
+            Check(Diagnostics.samples[DiagEvent.AccessDenied][1]==5,"invalid grant");
+            Check(!QuickDeposit.Allowed(c,view,null),"missing requester denied");
             Check(Diagnostics.events.Contains(DiagEvent.DepositFailure)&&bag.NrOfItems()==2,"fail closed on access error");
             go.transform.position=new Vector3(10,0,0);view.grant(2);
             Check(view.IsOwner(),"remote requester out of reach");
+            Check(Diagnostics.samples[DiagEvent.AccessDenied].SequenceEqual(new[]{3,1,view.data.GetPrefab(),1}),"range denial");
             go.transform.position=new Vector3();
             BuildIntent.Current.reserved=true;view.grant(2);BuildIntent.Current.reserved=false;
             Check(view.IsOwner(),"build reservation prevents handoff");
+            Check(Diagnostics.samples[DiagEvent.AccessDenied][1]==2,"reserved denial");
             c.allowed=false;Press(go);
             Check(bag.NrOfItems()==2 && player.message=="Storage unavailable","private chest");
             c.allowed=true;c.busy=true;Press(go);c.busy=false;
@@ -352,13 +358,16 @@ namespace ValheimQoL
             Time.unscaledTime=1f;Press(go);Press(null,true);
             Time.unscaledTime=1f;Press(go);player.dodging=true;Time.unscaledTime=3.5f;Press(go,false);player.dodging=false;
             Check(player.message=="Access timed out","action-held pending times out cleanly");
+            Check(Diagnostics.samples[DiagEvent.AccessTimeout][3]==3,"held action timeout");
             Time.unscaledTime=0;Press(go);Time.unscaledTime=3;Press(go,false);
             Check(player.message=="Access timed out" && bag.NrOfItems()==2,"timeout");
+            Check(Diagnostics.samples[DiagEvent.AccessTimeout].SequenceEqual(new[]{3,view.data.GetPrefab(),3000,1}),"owner timeout");
             view.data.owner=1;view.grant(2);
             Check(view.data.owner==2,"valid ownership handoff");
             Press(go);view.data.owner=1;Press(go,false);
             Check(c.inventory.CountItems("Wood",-1,true)==10 && bag.NrOfItems()==1,"deferred deposit exactly once");
             Press(go);Check(player.message.Contains("No matching"),"repeat deposit");
+            Check(Diagnostics.samples[DiagEvent.QuickDeposit].SequenceEqual(new[]{0,0,0,1}),"no match");
         }
         static void TestChestDepositProtection(GameObject go,Container c,Inventory bag){
             Add(c.inventory,"TrophyDeer",4,0,7,Kind.Trophy).m_shared.m_maxStackSize=20;
@@ -380,6 +389,7 @@ namespace ValheimQoL
                 bag.CountItems("SwordIron",-1,true)==3 &&
                 bag.CountItems("TrophyDeer",-1,true)==0 && bag.CountItems("AncientSeed",-1,true)==0,
                 "F deposits matching trophy and Misc items while protecting sheathed and queued-equip gear");
+            Check(Diagnostics.samples[DiagEvent.QuickDeposit].SequenceEqual(new[]{0,4,3,3}),"protected stacks");
             player.m_hiddenRightItem=player.m_hiddenLeftItem=player.queuedEquip=null;
             Hook("Reset");
         }
@@ -405,10 +415,25 @@ namespace ValheimQoL
             var view=c.m_nview=go.AddComponent<ZNetView>();
             TestChestDepositGuards(go,c,view,player.inventory);
             TestChestDepositProtection(go,c,player.inventory);
+            TestFullChest();
             foreach(string name in new[]{"Cart","Sled","Karve","VikingShip","VikingShip_Ashlands"})
                 Cargo(name);
             TestDepositPotsAndLoot();
             TestQuickDepositEdgeGuards();
+        }
+        static void TestFullChest(){
+            var go=new GameObject("Chest");go.AddComponent<Piece>();
+            var chest=go.AddComponent<Container>();
+            chest.m_nview=go.AddComponent<ZNetView>();
+            chest.inventory=new Inventory("Full",null,1,1);
+            var wood=Add(chest.inventory,"Wood",0,0,1);
+            wood.m_shared.m_maxStackSize=50;
+            var stack=Add(player.inventory=new Inventory(),"Wood",0,0,2);
+            stack.m_cheated=true;
+            Press(go);
+            Check(Diagnostics.samples[DiagEvent.QuickDeposit].SequenceEqual(new[]{0,0,1,4}),"unmergeable provenance");
+            wood.m_stack=50;Press(go);
+            Check(Diagnostics.samples[DiagEvent.QuickDeposit].SequenceEqual(new[]{0,0,1,2}),"full chest");
         }
         static void TestQuickDepositEdgeGuards(){
             var uncachedGo=new GameObject("UncachedSmelter");
@@ -516,6 +541,11 @@ namespace ValheimQoL
             bag.m_onChanged=null;view.data.owner=1;
             Press(input);Press(input);
             Check(machine.queue.Count==10&&bag.CountItems("Tin",-1,true)==4,"mixed ore no duplication");
+            Check(Diagnostics.samples[DiagEvent.QuickDeposit].SequenceEqual(new[]{1,0,1,2}),"queue full");
+            machine.queue.Clear();machine.queue.Add("Copper");
+            foreach(var stack in bag.GetAllItems())stack.m_cheated=true;
+            Press(input);
+            Check(Diagnostics.samples[DiagEvent.QuickDeposit][3]==4,"incompatible provenance");
         }
         static Inventory TestWindmillAndReach(){
             // Windmill loads Consumable Oat from regular backpack rows while protecting active Dedicated Food Slots.

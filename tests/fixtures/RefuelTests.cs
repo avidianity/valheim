@@ -79,10 +79,13 @@ namespace ValheimQoL
             chest.busy=true;owner.data.DataRevision=0;
             Call(type,"Retry",player);
             Check(resin.m_stack==2 && view.data.fuel==1,"newly busy chest");
+            Check(Diagnostics.samples[DiagEvent.AccessDenied][0]==4,"fuel source denial");
             chest.busy=false;
             owner.data.owner=2;
             UseFire(fire);player.hover=null;Call(type,"Retry",player);
             player.hover=go;UseFire(fire);Time.unscaledTime+=3;Call(type,"Retry",player);
+            var timeout=Diagnostics.samples[DiagEvent.AccessTimeout];
+            Check(timeout[0]==4 && timeout[1]==owner.data.GetPrefab() && timeout[2]>=2999 && timeout[3]==1,"fuel owner timeout");
             owner.data.owner=1;Call(type,"Retry",player);
             Check(resin.m_stack==2,"look away or timeout");
         }

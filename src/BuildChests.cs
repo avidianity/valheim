@@ -190,24 +190,38 @@ namespace ValheimQoL
             return !protectedArea;
         }
 
-        private static bool Available(Container chest, ZNetView view)
+        private static int Eligibility(Container chest, Piece piece, ZNetView view, Player player, List<StationRange> ranges)
         {
-            return view && view.HasOwner() && !chest.IsInUse() && view.GetZDO().GetInt(ZDOVars.s_inUse, 0) == 0 &&
-                chest.m_privacy == Container.PrivacySetting.Public && chest.GetInventory() != null;
+            if (!chest || !piece || !piece.IsPlacedByPlayer()) return 6;
+            if (!view || !view.IsValid() || !view.HasOwner()) return 1;
+            if (!player || !Covered(ranges, chest.transform.position)) return 4;
+            return AccessReason(chest, view, player);
         }
 
-        private static bool Eligible(Container chest, Piece piece, ZNetView view, Player player, List<StationRange> ranges)
+        private static int AccessReason(Container chest, ZNetView view, Player player)
         {
-            if (!chest || !Covered(ranges, chest.transform.position) || !Available(chest, view)) return false;
-            return piece && piece.IsPlacedByPlayer() && WardAccess(player, chest.transform.position);
+            if (chest.IsInUse() || view.GetZDO().GetInt(ZDOVars.s_inUse, 0) != 0) return 2;
+            if (chest.m_privacy != Container.PrivacySetting.Public || chest.GetInventory() == null) return 6;
+            return WardAccess(player, chest.transform.position) ? 0 : 5;
         }
 
+        private static bool Denied(Scope scope, ZNetView view, int reason)
+        {
+            bool valid = view && view.IsValid();
+            int owner = valid && view.HasOwner() ? (view.IsOwner() ? 1 : 2) : 0;
+            Diagnostics.Event(DiagEvent.AccessDenied, scope == Scope.Craft ? 2 : 1, reason,
+                valid ? view.GetZDO().GetPrefab() : 0, owner);
+            return false;
+        }
+
+        internal static Container PendingSource { get; private set; }
         internal static bool SkippedStale { get; private set; }
 
         internal static List<Container> Nearby(Player player, bool forPlacement, CraftingStation station = null, bool planting = false)
         {
             long start = Diagnostics.StartTimer();
             SkippedStale = false;
+            PendingSource = null;
             Cached.Clear();
             Remote.Clear();
             var ranges = ScopeRanges(player, ScopeOf(station, planting), station);
@@ -222,11 +236,12 @@ namespace ValheimQoL
             foreach (var entry in Storage)
             {
                 var item = entry.Value;
-                if (!Eligible(item.Chest, item.Piece, entry.Key, player, ranges)) continue;
+                if (Eligibility(item.Chest, item.Piece, entry.Key, player, ranges) != 0) continue;
                 // A stale chest must not prevent a different, ready chest from paying.
                 if (forPlacement && !ChestState.Current(item.Chest, entry.Key.GetZDO().DataRevision))
                 {
                     SkippedStale = true;
+                    PendingSource = item.Chest;
                     Diagnostics.Count(DiagEvent.ChestStale);
                     continue;
                 }
@@ -257,6 +272,7 @@ namespace ValheimQoL
             Remote.Clear();
             ScanRanges.Clear();
             SkippedStale = false;
+            PendingSource = null;
             BuildFromChests.ClearWorld();
             InvalidateMenus();
         }
@@ -270,9 +286,11 @@ namespace ValheimQoL
             var scope = ScopeOf(station, planting);
             var ranges = ScopeRanges(player, scope, station);
             ChestEntry entry;
-            if (!Registered(chest, view, out entry) || !Eligible(chest, entry.Piece, view, player, ranges)) return false;
+            int reason = Registered(chest, view, out entry) ? Eligibility(chest, entry.Piece, view, player, ranges) : 6;
+            if (reason != 0) return Denied(scope, view, reason);
             if (!view.IsOwner())
             {
+                PendingSource = chest;
                 view.InvokeRPC(RequestFor(scope));
                 Diagnostics.Count(DiagEvent.ChestRequest);
                 return false;
@@ -280,7 +298,11 @@ namespace ValheimQoL
             // Vanilla owns deserialization. Wait for its next CheckForChanges
             // instead of forcing a load of every chest on each hammer click.
             bool current = ChestState.Current(chest, view.GetZDO().DataRevision);
-            if (!current) Diagnostics.Count(DiagEvent.ChestStale);
+            if (!current)
+            {
+                PendingSource = chest;
+                Diagnostics.Count(DiagEvent.ChestStale);
+            }
             return current;
         }
 
@@ -310,11 +332,17 @@ namespace ValheimQoL
 
         private static void Grant(Container chest, Piece piece, ZNetView view, long sender, Scope scope)
         {
-            if (!view || !view.IsValid() || !view.IsOwner() || sender == 0) return;
+            if (!view || !view.IsValid() || !view.IsOwner() || sender == 0)
+            {
+                Denied(scope, view, 1);
+                return;
+            }
             Player player = Requester(sender);
             var ranges = ScopeRanges(player, scope);
-            if (!player || !Eligible(chest, piece, view, player, ranges))
+            int reason = player ? Eligibility(chest, piece, view, player, ranges) : 1;
+            if (reason != 0)
             {
+                Denied(scope, view, reason);
                 Diagnostics.Count(DiagEvent.ChestDenied);
                 return;
             }
@@ -323,6 +351,7 @@ namespace ValheimQoL
             if (Intent.Keep(chest.GetInventory(), zdo.GetOwner(), sender, Time.unscaledTime))
             {
                 Diagnostics.Count(DiagEvent.ChestBusy);
+                Denied(scope, view, 3);
                 return;
             }
             ZDOMan.instance.ForceSendZDO(sender, zdo.m_uid);

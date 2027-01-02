@@ -14,9 +14,10 @@ function New-WornGear($gear, $name, $durability, $quality, $row) {
 }
 
 function Test-WorkbenchRepairs($batch, $worn, $bench, $skill, $awards, $items) {
-    if ($batch.Invoke($null,@($worn,$bench,$skill)) -ne 2) {throw 'Missed an eligible item'}
+    $call = @($worn,$bench,$skill,0)
+    if ($batch.Invoke($null,$call) -ne 2 -or $call[3] -ne 2) {throw 'Incorrect repair or exclusion count'}
     Assert-WorkbenchDurabilities $items
-    if ($batch.Invoke($null,@($worn,$bench,$skill)) -ne 0 -or $awards.Count -ne 2 -or
+    if ($batch.Invoke($null,$call) -ne 0 -or $call[3] -ne 2 -or $awards.Count -ne 2 -or
         $awards[0] -ne 1 -or $awards[1] -ne 0.5) {throw 'Repeated repair or incorrect skill awards'}
 }
 
@@ -27,10 +28,11 @@ function Assert-WorkbenchDurabilities($items) {
 }
 
 function Test-ForgeRepairs($batch, $worn, $forge, $skill, $awards, $items) {
-    if ($batch.Invoke($null,@($worn,$forge,$skill)) -ne 1 -or $items.metal.m_durability -ne 100 -or
+    $call = @($worn,$forge,$skill,0)
+    if ($batch.Invoke($null,$call) -ne 1 -or $call[3] -ne 3 -or $items.metal.m_durability -ne 100 -or
         $items.unrepairable.m_durability -ne 6) {throw 'Wrong items repaired at forge'}
     $worn.Clear()
-    if ($batch.Invoke($null,@($worn,$forge,$skill)) -ne 0 -or $awards.Count -ne 3) {throw 'Empty repair changed skills'}
+    if ($batch.Invoke($null,$call) -ne 0 -or $call[3] -ne 0 -or $awards.Count -ne 3) {throw 'Empty repair changed skills'}
 }
 
 $batch = $mod.GetType('ValheimQoL.RepairBatch',$true).GetMethod('Apply',$flags)

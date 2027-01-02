@@ -18,6 +18,14 @@ class Attack
 
 class CharacterAnimEvent : Component {}
 
+namespace MagicaCloth2
+{
+    static class MagicaManager
+    {
+        public static Action OnPreSimulation;
+    }
+}
+
 namespace ValheimQoL
 {
     public static partial class WorldTests
@@ -254,6 +262,136 @@ namespace ValheimQoL
             player.lookDir=new Vector3(0,0,1);
         }
 
+        static void TestBowClothPreSimFrames(Type t,out CharacterAnimEvent ev,out Animator anim,
+            out Transform spine,out Transform chest,out Transform upper,Action other,ref int otherCalls)
+        {
+            var evGo=new GameObject("ClothAnim");
+            ev=evGo.AddComponent<CharacterAnimEvent>();
+            anim=evGo.AddComponent<Animator>();
+            spine=new GameObject("CSpine").transform;
+            chest=new GameObject("CChest").transform;
+            upper=new GameObject("CUpper").transform;
+            anim.spine=spine;anim.chest=chest;anim.upperChest=upper;anim.bowAim=true;
+
+            // Frame 100-101: first LateUpdate attaches alongside other subscriber without duplicating.
+            Time.frameCount=100;Time.deltaTime=0.1f;
+            player.lookDir=new Vector3(0,-1f,0);
+            Call(t,"PitchBowPose",ev,0.1f,player,anim,Vector3.zero);
+            Check(MagicaCloth2.MagicaManager.OnPreSimulation!=null &&
+                MagicaCloth2.MagicaManager.OnPreSimulation.GetInvocationList().Length==2,"attaches alongside existing subscriber");
+            Time.frameCount=101;
+            Call(t,"PitchBowPose",ev,0.1f,player,anim,Vector3.zero);
+            Check(MagicaCloth2.MagicaManager.OnPreSimulation.GetInvocationList().Length==2,"no duplicate OnPreSimulation subscription");
+
+            // Frame 102 (FixedUpdate): Animator resets to 0, OnPreSimulation pitches before cloth reads, LateUpdate skips.
+            Time.frameCount=102;Time.deltaTime=0.02f;
+            spine.rotation=chest.rotation=upper.rotation=new Quaternion();
+            Call(t,"MarkAnimUpdated",ev);
+            MagicaCloth2.MagicaManager.OnPreSimulation();
+            Check(otherCalls==1 && Mathf.Approximately(spine.rotation.bank,28f) &&
+                Mathf.Approximately(chest.rotation.bank,28f) &&
+                Mathf.Approximately(upper.rotation.bank,24f),"FixedUpdate frame pitched before cloth read");
+            Call(t,"PitchBowPose",ev,0.02f,player,anim,Vector3.zero);
+            Check(Mathf.Approximately(spine.rotation.bank,28f),"same-frame CustomLateUpdate skips duplicate pitch");
+
+            // Frame 103 (non-FixedUpdate) & 104 (FixedUpdate new base): cloth always reads steady pitched pose.
+            Time.frameCount=103;
+            MagicaCloth2.MagicaManager.OnPreSimulation();
+            Check(Mathf.Approximately(spine.rotation.bank,28f) && Mathf.Approximately(chest.rotation.bank,28f) &&
+                Mathf.Approximately(upper.rotation.bank,24f),"non-FixedUpdate frame feeds identical pitched pose to cloth");
+            Time.frameCount=104;
+            spine.rotation=new Quaternion{bank=5f};
+            chest.rotation=new Quaternion{bank=3f};
+            upper.rotation=new Quaternion{bank=2f};
+            Call(t,"MarkAnimUpdated",ev);
+            MagicaCloth2.MagicaManager.OnPreSimulation();
+            Check(Mathf.Approximately(spine.rotation.bank,33f) && Mathf.Approximately(chest.rotation.bank,31f) &&
+                Mathf.Approximately(upper.rotation.bank,26f),"fresh animated base pitched before cloth read");
+        }
+
+        static void TestBowClothRemoteAndDisable(Type t,Transform spine,Transform chest,Transform upper)
+        {
+            // Disabling BowAim resets bones inside OnPreSimulation before cloth reads transforms.
+            Time.frameCount=105;
+            Plugin.BowAim=false;
+            MagicaCloth2.MagicaManager.OnPreSimulation();
+            Check(Mathf.Approximately(spine.rotation.bank,5f) && Mathf.Approximately(chest.rotation.bank,3f) &&
+                Mathf.Approximately(upper.rotation.bank,2f),"disabling BowAim resets pose before cloth simulation");
+            Plugin.BowAim=true;
+
+            // Remote player HeadLookDir updated in CustomLateUpdate drives next frame's OnPreSimulation.
+            var remote=new GameObject("ClothRemote").AddComponent<Player>();
+            var rEv=new GameObject("ClothRemoteAnim").AddComponent<CharacterAnimEvent>();
+            var rAnim=rEv.gameObject.AddComponent<Animator>();
+            var rSpine=new GameObject("RSpine").transform;
+            rAnim.spine=rSpine;rAnim.bowAim=true;
+            Time.frameCount=106;Time.deltaTime=0.1f;
+            Call(t,"PitchBowPose",rEv,0.1f,remote,rAnim,new Vector3(0,1f,0));
+            Time.frameCount=107;
+            MagicaCloth2.MagicaManager.OnPreSimulation();
+            Call(t,"PitchBowPose",rEv,0.1f,remote,rAnim,new Vector3(0,-1f,0));
+            Time.frameCount=108;
+            MagicaCloth2.MagicaManager.OnPreSimulation();
+            Check(Mathf.Approximately(rSpine.rotation.bank,80f),"remote HeadLookDir refreshes for next pre-simulation frame");
+
+            // OnDisable restores pose and untracks; destroyed character is pruned cleanly.
+            Call(t,"UntrackAnimEvent",new GameObject("UnknownAnim").AddComponent<CharacterAnimEvent>());
+            Call(t,"UntrackAnimEvent",rEv);
+            Call(t,"UntrackAnimEvent",rEv);
+            Check(Mathf.Approximately(rSpine.rotation.bank,0f),"OnDisable restores pitched pose and untracks");
+
+            var dEv=new GameObject("DeadAnim").AddComponent<CharacterAnimEvent>();
+            var dAnim=dEv.gameObject.AddComponent<Animator>();
+            dAnim.spine=new GameObject("DSpine").transform;dAnim.bowAim=true;
+            Time.frameCount=109;
+            Call(t,"PitchBowPose",dEv,0.1f,remote,dAnim,new Vector3(0,1f,0));
+            UnityEngine.Object.Destroy(dEv);
+            Time.frameCount=110;
+            MagicaCloth2.MagicaManager.OnPreSimulation();
+        }
+
+        static void TestBowClothResetAndDetach(Type t,CharacterAnimEvent ev,Animator anim,Transform spine,
+            Action other,ref int otherCalls)
+        {
+            // Self-heals if MagicaManager.Initialize()/Dispose() clears OnPreSimulation to null.
+            MagicaCloth2.MagicaManager.OnPreSimulation=null;
+            Time.frameCount=111;
+            Call(t,"PitchBowPose",ev,0.1f,player,anim,Vector3.zero);
+            Check(MagicaCloth2.MagicaManager.OnPreSimulation!=null,"re-attaches after MagicaManager reset");
+            Time.frameCount=112;
+            Call(t,"PitchBowPose",ev,0.1f,player,anim,Vector3.zero);
+            Check(MagicaCloth2.MagicaManager.OnPreSimulation.GetInvocationList().Length==1,"sole subscriber fast path avoids duplicate");
+
+            // Detach unsubscribes only our callback and restores active poses.
+            MagicaCloth2.MagicaManager.OnPreSimulation=(Action)Delegate.Combine(other,MagicaCloth2.MagicaManager.OnPreSimulation);
+            BowAim.Detach();
+            Check(ReferenceEquals(MagicaCloth2.MagicaManager.OnPreSimulation,other) &&
+                Mathf.Approximately(spine.rotation.bank,5f),"Detach removes only our hook and restores active pose");
+            int before=otherCalls;
+            MagicaCloth2.MagicaManager.OnPreSimulation();
+            Check(otherCalls==before+1,"other subscriber remains callable after Detach");
+        }
+
+        static void TestBowClothSync(Type t)
+        {
+            int prevFrame=Time.frameCount;
+            float prevDt=Time.deltaTime;
+            BowAim.Detach();
+            int otherCalls=0;
+            Action other=()=>otherCalls++;
+            MagicaCloth2.MagicaManager.OnPreSimulation=other;
+
+            CharacterAnimEvent ev;Animator anim;Transform spine,chest,upper;
+            TestBowClothPreSimFrames(t,out ev,out anim,out spine,out chest,out upper,other,ref otherCalls);
+            TestBowClothRemoteAndDisable(t,spine,chest,upper);
+            TestBowClothResetAndDetach(t,ev,anim,spine,other,ref otherCalls);
+
+            Time.frameCount=prevFrame;
+            Time.deltaTime=prevDt;
+            player.lookDir=new Vector3(0,0,1);
+            MagicaCloth2.MagicaManager.OnPreSimulation=null;
+        }
+
         static void BowAimTests()
         {
             var t=typeof(BowAim);
@@ -264,6 +402,7 @@ namespace ValheimQoL
             TestBowPoseResetAndRelease(t,ev,anim,spine,chest,upper);
             TestBowInterruptsAndCustomRigs(t,ev,anim,spine);
             TestBowRemoteRigsAndFaults(t);
+            TestBowClothSync(t);
         }
     }
 }

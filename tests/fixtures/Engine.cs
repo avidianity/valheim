@@ -260,7 +260,7 @@ namespace UnityEngine
     enum KeyCode { None,F,B,F6 }
     class WaitForFixedUpdate {}
     static class Application { public static bool isBatchMode; }
-    static class Time { public static float time,unscaledTime; public static double timeAsDouble { get { return time; } } public static double unscaledTimeAsDouble { get { return unscaledTime; } } public static double fixedTimeAsDouble,realtimeSinceStartupAsDouble; public static int frameCount; }
+    static class Time { public static float time,unscaledTime,deltaTime=0.016f; public static double timeAsDouble { get { return time; } } public static double unscaledTimeAsDouble { get { return unscaledTime; } } public static double fixedTimeAsDouble,realtimeSinceStartupAsDouble; public static int frameCount; }
     static class Mathf
     {
         public static bool Approximately(float a,float b){return Math.Abs(a-b)<0.00001;}

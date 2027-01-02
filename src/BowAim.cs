@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 using UnityEngine;
@@ -17,11 +19,29 @@ namespace ValheimQoL
         private static readonly int BowAimHash = Animator.StringToHash("bow_aim");
         private static readonly ConditionalWeakTable<CharacterAnimEvent, AimState> States =
             new ConditionalWeakTable<CharacterAnimEvent, AimState>();
+        private static readonly List<AimState> Active = new List<AimState>();
+        private static readonly Action PreSimCallback = BeforeClothSimulation;
+        private static FieldInfo clothPreSimField;
+        private static bool clothFieldResolved;
         private static WeakReference lastSteepAttack, localState;
 
         static BowAim()
         {
             FirstPerson.BeforeEyeRead = ResetLocalPose;
+        }
+
+        internal static void Detach()
+        {
+            UnbindClothHook();
+            for (int i = Active.Count - 1; i >= 0; i--)
+            {
+                var state = Active[i];
+                if (!state.Failed) ResetPose(state);
+                state.Tracked = false;
+                state.PreSimFrame = -1;
+            }
+            Active.Clear();
+            localState = null;
         }
 
         private static void ResetLocalPose()
@@ -32,10 +52,15 @@ namespace ValheimQoL
 
         private sealed class AimState
         {
+            internal CharacterAnimEvent AnimEvent;
+            internal Player Player;
+            internal Animator Animator;
+            internal Vector3 HeadLookDir;
             internal Transform Spine, Chest, UpperChest;
             internal Quaternion BaseSpine, BaseChest, BaseUpperChest;
             internal Quaternion AppliedSpine, AppliedChest, AppliedUpperChest;
-            internal bool Resolved, AnimUpdated, Applied, Failed;
+            internal bool Resolved, AnimUpdated, Applied, Failed, Tracked;
+            internal int PreSimFrame = -1;
             internal float Blend, Hold, Pitch;
         }
 
@@ -102,6 +127,18 @@ namespace ValheimQoL
             if (States.TryGetValue(__instance, out state)) state.AnimUpdated = true;
         }
 
+        [HarmonyPrefix, HarmonyPatch(typeof(CharacterAnimEvent), "OnDisable")]
+        private static void UntrackAnimEvent(CharacterAnimEvent __instance)
+        {
+            AimState state;
+            if (!States.TryGetValue(__instance, out state)) return;
+            if (!state.Failed) ResetPose(state);
+            state.PreSimFrame = -1;
+            if (!state.Tracked) return;
+            state.Tracked = false;
+            Active.Remove(state);
+        }
+
         [HarmonyPostfix, HarmonyPatch(typeof(CharacterAnimEvent), "CustomLateUpdate")]
         private static void PitchBowPose(CharacterAnimEvent __instance, float deltaTime,
             Character ___m_character, Animator ___m_animator, Vector3 ___m_headLookDir)
@@ -116,15 +153,105 @@ namespace ValheimQoL
             var player = ___m_character as Player;
             if (!player) return;
 
-            state = States.GetOrCreateValue(__instance);
-            if (state.Failed) return;
-            try { UpdatePose(state, player, ___m_animator, ___m_headLookDir, deltaTime); }
+            state = TrackState(__instance, player, ___m_animator, ___m_headLookDir);
+            if (state.Failed || state.PreSimFrame == Time.frameCount) return;
+            EnsureClothHook();
+            RunPose(state, player, ___m_animator, ___m_headLookDir, deltaTime);
+        }
+
+        // Apply bow pitch immediately before MagicaCloth2 reads skeleton and collider
+        // transforms so FixedUpdate and non-FixedUpdate frames feed one steady pose.
+        private static void BeforeClothSimulation()
+        {
+            int frame = Time.frameCount;
+            float deltaTime = Time.deltaTime;
+            for (int i = Active.Count - 1; i >= 0; i--)
+                StepTracked(i, frame, deltaTime);
+        }
+
+        private static void StepTracked(int index, int frame, float deltaTime)
+        {
+            var state = Active[index];
+            if (!state.AnimEvent || !state.Player || !state.Animator || state.Failed)
+            {
+                state.Tracked = false;
+                state.PreSimFrame = -1;
+                Active.RemoveAt(index);
+                return;
+            }
+            state.PreSimFrame = frame;
+            if (!Plugin.BowAim)
+            {
+                ResetPose(state);
+                return;
+            }
+            RunPose(state, state.Player, state.Animator, state.HeadLookDir, deltaTime);
+        }
+
+        private static AimState TrackState(CharacterAnimEvent animEvent, Player player, Animator animator,
+            Vector3 headLookDir)
+        {
+            var state = States.GetOrCreateValue(animEvent);
+            state.AnimEvent = animEvent;
+            state.Player = player;
+            state.Animator = animator;
+            state.HeadLookDir = headLookDir;
+            if (!state.Tracked && !state.Failed)
+            {
+                state.Tracked = true;
+                Active.Add(state);
+            }
+            return state;
+        }
+
+        private static void RunPose(AimState state, Player player, Animator animator, Vector3 headLookDir,
+            float deltaTime)
+        {
+            try { UpdatePose(state, player, animator, headLookDir, deltaTime); }
             catch (Exception error)
             {
                 state.Failed = true;
                 Diagnostics.Event(DiagEvent.BowAimFailure);
                 Plugin.Log.LogError(error);
             }
+        }
+
+        private static FieldInfo ResolveClothField()
+        {
+            if (clothFieldResolved) return clothPreSimField;
+            clothFieldResolved = true;
+            var manager = AccessTools.TypeByName("MagicaCloth2.MagicaManager");
+            var field = manager != null ? AccessTools.Field(manager, "OnPreSimulation") : null;
+            if (field != null && field.IsStatic && field.FieldType == typeof(Action))
+                clothPreSimField = field;
+            return clothPreSimField;
+        }
+
+        private static void EnsureClothHook()
+        {
+            var field = ResolveClothField();
+            if (field == null) return;
+            var current = field.GetValue(null) as Action;
+            if (HasCallback(current)) return;
+            field.SetValue(null, Delegate.Combine(current, PreSimCallback));
+        }
+
+        private static void UnbindClothHook()
+        {
+            var field = clothPreSimField;
+            if (field == null) return;
+            var current = field.GetValue(null) as Action;
+            if (current != null) field.SetValue(null, Delegate.Remove(current, PreSimCallback));
+        }
+
+        private static bool HasCallback(Action current)
+        {
+            if (ReferenceEquals(current, PreSimCallback)) return true;
+            if (current == null) return false;
+            var list = current.GetInvocationList();
+            for (int i = 0; i < list.Length; i++)
+                if (ReferenceEquals(list[i], PreSimCallback)) return true;
+            return false;
         }
 
         private static bool TrackLocalPose(AimState state, Player player)

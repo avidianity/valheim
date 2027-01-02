@@ -458,10 +458,22 @@ function Test-ArrowBindings($gameTypes) {
     Assert-EnumFields $wntMat 'WearNTear.MaterialType' @('Wood', 'HardWood', 'Timberwood')
 }
 
+function Test-MagicaClothBinding($managed) {
+    $path = Join-Path $managed 'MagicaClothV2.dll'
+    if (!(Test-Path -LiteralPath $path)) { return }
+    $clothTypes = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($path).MainModule
+    $manager = $clothTypes.GetType('MagicaCloth2.MagicaManager')
+    $field = @($manager.Fields | Where-Object {
+        $_.Name -eq 'OnPreSimulation' -and $_.IsStatic -and $_.FieldType.FullName -eq 'System.Action'
+    })
+    if ($field.Count -ne 1) { throw 'Review MagicaCloth2.MagicaManager.OnPreSimulation binding' }
+}
+
 $count = Test-HarmonyPatches $plugin $gameTypes
 Test-DepositMeleeAndRepair $gameTypes
 Test-ReflectedMembers $gameTypes
 Test-CraftPlaceAndCamera $gameTypes
 Test-ArrowBindings $gameTypes
+Test-MagicaClothBinding $managed
 if (!$count) { throw 'No patches discovered' }
 "Verified $count Harmony targets and injected parameters."

@@ -39,6 +39,7 @@ namespace UnityEngine {
         public Transform transform;
         public int layer;
         public bool activeSelf=true;
+        public bool activeInHierarchy {get{return activeSelf;}}
         public GameObject(string id=""){name=id;transform=AddComponent<Transform>();}
         public void SetActive(bool value){activeSelf=value;}
         public T AddComponent<T>() where T:Component,new(){
@@ -89,7 +90,7 @@ namespace UnityEngine {
             return new Sprite{texture=t};
         }
     }
-    enum KeyCode {None,F,G}
+    enum KeyCode {None,F,G,Mouse0=323,Mouse1=324,Mouse2=325}
     static class Time {public static float unscaledTime=10;public static int frameCount=1;}
     static class Mathf {
         public static float Max(float a,float b){return Math.Max(a,b);}
@@ -110,6 +111,8 @@ namespace UnityEngine.EventSystems {
     class EventSystem:Object {
         public static EventSystem current;
         public GameObject currentSelectedGameObject;
+        public bool pointerOver;
+        public bool IsPointerOverGameObject(){return pointerOver;}
     }
 }
 namespace TMPro {
@@ -303,8 +306,9 @@ class Player:Humanoid {
 }
 class Chat:Component {
     public static Chat instance;
-    public bool visible;
+    public bool visible,focused;
     public bool IsChatDialogWindowVisible(){return visible;}
+    public bool HasFocus(){return focused;}
 }
 static class Console {
     public static bool visible;
@@ -312,6 +316,9 @@ static class Console {
 }
 static class TextInput {public static bool visible;public static bool IsVisible(){return visible;}}
 static class Menu {public static bool visible;public static bool IsVisible(){return visible;}}
+class TextViewer:Component {public static TextViewer instance;public bool visible;public bool IsVisible(){return visible;}}
+static class UnifiedPopup {public static bool visible;public static bool IsVisible(){return visible;}}
+class VariantDialog:Component {}
 class SplitDialog:Component {public bool IsActive {get;set;}}
 class InventoryGui:Component {
     public static InventoryGui instance;
@@ -320,6 +327,7 @@ class InventoryGui:Component {
     public Transform m_inventoryRoot;
     public TMP_Text m_weight;
     public SplitDialog m_splitDialog=new SplitDialog();
+    public VariantDialog m_variantDialog;
     public bool IsSkillsPanelOpen {get;set;}
     public bool IsTrophisPanelOpen {get;set;}
     public bool IsAchievementsPanelOpen {get;set;}
@@ -384,10 +392,18 @@ namespace ValheimQoL {
         static TMP_Text Label(){return (TMP_Text)AccessTools.Field(typeof(DepositHint),"label").GetValue(null);}
         static string Text(){return Shown()?Label().text:"hidden";}
         static bool Shown(){return Root() && Root().activeSelf;}
-        static void Frame(float seconds=0.02f,bool press=false,int shownFrames=5,bool splitting=false){
+        static void Frame(float seconds=0.02f,bool press=false,int shownFrames=5,bool splitting=false,
+            float craftTimer=-1f,Container openChest=null,bool? wasBlocked=null){
             Time.unscaledTime+=seconds;
             ZInput.pressed=press;
-            Call(Feature,"Tick",gui,shownFrames,splitting);
+            bool blocked;
+            if(wasBlocked.HasValue) blocked=wasBlocked.Value;
+            else{
+                var before=new object[]{gui,splitting,craftTimer,false};
+                AccessTools.Method(Feature,"BeforeUpdate").Invoke(null,before);
+                blocked=(bool)before[3];
+            }
+            Call(Feature,"Tick",gui,shownFrames,splitting,craftTimer,openChest,blocked);
             ZInput.pressed=false;
         }
         static void Press(){Frame(0.02f,true);}
@@ -442,7 +458,7 @@ namespace ValheimQoL {
             var area=(RectTransform)Root().transform;
             Check(area.parent==gui.m_inventoryRoot && area.anchorMin.x==0.5f && area.anchorMin.y==0 && area.anchorMax.x==0.5f &&
                 area.anchorMax.y==0 && area.pivot.x==0.5f && area.pivot.y==0 && area.anchoredPosition.x==0 &&
-                area.anchoredPosition.y==24 && area.sizeDelta.x>32 && Root().layer==5,"bottom center anchoring");
+                area.anchoredPosition.y==88 && area.sizeDelta.x>32 && Root().layer==5,"bottom center anchoring above key hints");
             var image=Root().GetComponent<Image>();
             var pixels=image.sprite.texture.pixels;
             Check(!image.raycastTarget && image.color.a>0 && image.color.a<1 && image.type==Image.Type.Sliced &&
@@ -474,18 +490,37 @@ namespace ValheimQoL {
             Suppressed("achievements",on=>gui.IsAchievementsPanelOpen=on);
             Suppressed("texts",on=>gui.IsTextPanelOpen=on);
             Suppressed("split dialog",on=>gui.m_splitDialog.IsActive=on);
-            Chat.instance=new Chat();
-            Suppressed("chat",on=>Chat.instance.visible=on);
+            gui.m_variantDialog=new GameObject("variant").AddComponent<VariantDialog>();
+            gui.m_variantDialog.gameObject.SetActive(false);
+            Suppressed("variant dialog",on=>gui.m_variantDialog.gameObject.SetActive(on));
+            Chat.instance=new Chat{visible=true};
+            Frame();Check(Shown(),"visible chat log without focus does not block");
+            Suppressed("chat focus",on=>Chat.instance.focused=on);
+            Chat.instance=null;
             Suppressed("console",on=>global::Console.visible=on);
             Suppressed("text input",on=>TextInput.visible=on);
             Suppressed("menu",on=>Menu.visible=on);
+            TextViewer.instance=new TextViewer();
+            Suppressed("text viewer",on=>TextViewer.instance.visible=on);
+            TextViewer.instance=null;
+            Suppressed("unified popup",on=>UnifiedPopup.visible=on);
+            OverlayEdgeSuppression();
+        }
+        static void OverlayEdgeSuppression(){
             EventSystem.current=new EventSystem();
             Frame();Check(Shown(),"nothing selected");
             var box=EventSystem.current.currentSelectedGameObject=new GameObject();
             Frame();Check(Shown(),"button selected");
             var field=box.AddComponent<TMP_InputField>();
             Suppressed("focused field",on=>field.isFocused=on);
+            Plugin.DepositKey=KeyCode.Mouse0;
+            EventSystem.current.pointerOver=true;
+            Press();Check(player.messages.Count==0,"mouse key over UI blocked");
+            EventSystem.current.pointerOver=false;
+            Press();Said("Deposited 5 items into 1 chest");Logged("InventoryDeposit:5,1,0,0");player.bag.Put("Wood",5);
             EventSystem.current=null;
+            Press();Said("Deposited 5 items into 1 chest");Logged("InventoryDeposit:5,1,0,0");player.bag.Put("Wood",5);
+            Plugin.DepositKey=KeyCode.F;
             Suppressed("config",on=>Plugin.InventoryDeposit=!on);
             Suppressed("no key",on=>Plugin.DepositKey=on?KeyCode.None:KeyCode.F);
             Suppressed("handshake",on=>FeatureHandshake.CompatibleWorld=!on);
@@ -495,8 +530,12 @@ namespace ValheimQoL {
             Suppressed("teleport",on=>player.teleporting=on);
             Frame(0.02f,true,5,true);
             Check(!Shown() && player.messages.Count==0,"split drop");
-            Frame(0.02f,true,0);
-            Check(!Shown() && player.messages.Count==0,"frame after closing");
+            Frame(0.02f,true,5,false,0.2f);
+            Check(!Shown() && player.messages.Count==0,"active crafting timer");
+            Frame(0.02f,true,5,false,-1f,null,true);
+            Check(player.messages.Count==0,"escape-dismissed overlay blocks same-frame trigger");
+            Frame(0.02f,true,1);
+            Check(!Shown() && player.messages.Count==0,"first shown frame gated");
             Player.m_localPlayer=null;Frame();
             Check(!Shown(),"no local player");
             Player.m_localPlayer=player;
@@ -604,7 +643,8 @@ namespace ValheimQoL {
             Check(Text()=="[<color=yellow><b>F</b></color>] Depositing... (1/3) \u00B7 Press F to cancel","pending prompt");
             Check(near.m_nview.requests.SequenceEqual(new[]{Rpc}) && far.m_nview.requests.Count==1 &&
                 mine.m_nview.requests.Count==0,"dedicated request");
-            Check(BuildIntent.Current.Keep(near.bag,1,2,Time.unscaledTime),"intent holds pending chests");
+            Check(BuildIntent.Deposit.Keep(near.bag,1,2,Time.unscaledTime+1.9f) &&
+                !BuildIntent.Current.Keep(near.bag,1,2,Time.unscaledTime),"deposit intent independent with 2s duration");
             Frame(0.1f);Check(near.m_nview.requests.Count==1,"request throttled");
             Frame(0.2f);Check(near.m_nview.requests.Count==2,"request repeated");
             near.m_nview.data.owner=1;near.m_nview.data.DataRevision=7;near.Loading(true);
@@ -616,7 +656,25 @@ namespace ValheimQoL {
             far.m_nview.data.owner=1;Frame();
             Said("Deposited 54 items into 3 chests");
             Logged("InventoryDeposit:54,3,0,2");
-            Check(!BuildIntent.Current.Keep(far.bag,1,2,Time.unscaledTime) && Text().Contains("3 chests"),"wave released");
+            Check(!BuildIntent.Deposit.Keep(far.bag,1,2,Time.unscaledTime) && Text().Contains("3 chests"),"wave released");
+            // Locally owned chest with bumped revision syncs synchronously without entering Pending.
+            mine.m_nview.data.DataRevision=4;
+            player.bag.Put("Coin",2);
+            Press();
+            Said("Deposited 2 items into 1 chest");
+            Logged("InventoryDeposit:2,1,0,0");
+            Check(mine.loads==1 && mine.bag.CountItems("Coin")==7,"owned stale chest synced immediately");
+        }
+        static void OpenContainerExcluded(){
+            Fresh();
+            var mine=Chest(2,"Wood",1,1);
+            var other=Chest(4,"Wood",1,2);
+            player.bag.Put("Wood",3);
+            Frame(0.02f,true,5,false,-1f,mine);
+            Check(Wood(mine)==1,"open chest excluded from scan");
+            Frame(0.02f,false,5,false,-1f,other);
+            Said("Nearby chests busy");
+            Logged("InventoryDeposit:0,0,1,1");
         }
         static void Losses(){
             Fresh();
@@ -664,9 +722,13 @@ namespace ValheimQoL {
             Press();Frame(1.9f);
             Check(player.messages.Count==0,"still waiting");
             Frame(0.1f);
-            Said("No matching items for nearby chests (1 busy)");
+            Said("Nearby chests busy");
             Check(Diagnostics.events.Any(e=>e.StartsWith("AccessTimeout:3,"+slow.m_nview.data.GetPrefab()+",20") && e.EndsWith(",1")),
                 "remote timeout");
+            Logged("InventoryDeposit:0,0,1,1");
+            Chest(1,"Coin");
+            Press();Frame(2.1f);
+            Said("No matching items for nearby chests (1 busy)");
             Logged("InventoryDeposit:0,0,1,1");
             slow.m_nview.data.owner=1;slow.m_nview.data.DataRevision=9;slow.Loading(true);
             Press();Frame(2.1f);
@@ -679,18 +741,20 @@ namespace ValheimQoL {
             player.bag.Put("Wood",5);
             Press();Press();
             Said("Deposit cancelled");
-            Logged("InventoryDeposit:0,0,0,1");
+            Check(Diagnostics.events.Contains("DepositCancelled:5,0,0,0"),"cancel reason logged");
+            Logged("InventoryDeposit:0,0,1,1");
             slow.m_nview.data.owner=1;Frame();
-            Check(Wood(slow)==1 && Text().Contains("Nearby") && !BuildIntent.Current.Keep(slow.bag,1,2,Time.unscaledTime),
+            Check(Wood(slow)==1 && Text().Contains("Nearby") && !BuildIntent.Deposit.Keep(slow.bag,1,2,Time.unscaledTime),
                 "late arrival ignored");
             slow.m_nview.data.owner=2;
             Chest(1,"Coin");player.bag.Put("Coin",3);
-            Press();Press();Said("Deposited 3 items into 1 chest");
+            Press();Press();Said("Deposited 3 items into 1 chest (1 busy)");
             foreach(var ending in new Action[]{()=>Call(Feature,"Close"),()=>Call(Feature,"OnGuiDestroy",gui),
                 ()=>Call(Feature,"EndSession"),()=>{player.dead=true;Frame();player.dead=false;}}){
                 Press();Diagnostics.events.Clear();ending();
-                Check(!Shown() && player.messages.Count==0 && !BuildIntent.Current.Keep(slow.bag,1,2,Time.unscaledTime),"clean ending");
-                Logged("InventoryDeposit:0,0,0,1");
+                Check(!Shown() && player.messages.Count==0 && !BuildIntent.Deposit.Keep(slow.bag,1,2,Time.unscaledTime),"clean ending");
+                Check(Diagnostics.events.Contains("DepositCancelled:5,0,0,0"),"ending cancel reason");
+                Logged("InventoryDeposit:0,0,1,1");
             }
             player.bag.Put("Coin",2);Press();
             Player.m_localPlayer=null;Call(Feature,"Close");
@@ -699,15 +763,19 @@ namespace ValheimQoL {
         }
         static void Faults(){
             Fresh();
+            Chest(1,"Coin");
             var slow=Chest(2,"Wood",1,2);
-            player.bag.Put("Wood",5);
+            player.bag.Put("Coin",2);player.bag.Put("Wood",5);
             Press();
+            int updates=gui.bagUpdates;
             slow.m_nview.data.owner=1;
             slow.bag.changed=()=>{throw new InvalidOperationException();};
             int errors=Plugin.Log.errors;
             Frame();Frame();Frame();
-            Check(Plugin.Log.errors==errors+1 && !Shown(),"fault logged once");
-            Logged("DepositFailure:1,0,0,0");
+            Check(Plugin.Log.errors==errors+1 && !Shown() && gui.bagUpdates==updates+1 &&
+                !BuildIntent.Deposit.Keep(slow.bag,1,2,Time.unscaledTime),"fault logged once, refreshed partial move, released intent");
+            Check(!Diagnostics.events.Any(e=>e.StartsWith("InventoryDeposit:")),"no success summary after fault");
+            Logged("DepositFailure:1,4,0,0");
             Frame(5f);Check(Shown(),"recovered after pause");
         }
 
@@ -740,8 +808,11 @@ namespace ValheimQoL {
             PrivateArea.open=true;
             chest.Loading(true);Denied(chest,2,3,"loading");chest.Loading(false);
             BuildIntent.Current.Begin(Time.unscaledTime);BuildIntent.Current.Include(chest.bag);
-            Denied(chest,2,3,"reserved");
+            Denied(chest,2,3,"reserved by build intent");
             BuildChests.EndIntent();
+            BuildIntent.Deposit.Begin(Time.unscaledTime);BuildIntent.Deposit.Include(chest.bag);
+            Denied(chest,2,3,"reserved by deposit intent");
+            BuildIntent.Deposit.Clear();
             view.handlers[Rpc](2);
             Check(view.data.owner==2 && ZDOMan.instance.sentTo==2,"handoff at 40 m");
             PrivateArea.All.Clear();
@@ -755,6 +826,7 @@ namespace ValheimQoL {
             Protection();
             Eligible();
             Handoff();
+            OpenContainerExcluded();
             Losses();
             AccessLostMidway();
             Timeouts();
@@ -780,6 +852,9 @@ function Test-VanillaInventoryGui([object]$Module) {
         'System.Void InventoryGui::SetupDragItem(ItemDrop/ItemData,Inventory,System.Int32)',
         'System.Int32 InventoryGui::m_shownFrames',
         'System.Boolean InventoryGui::m_isSplitDropping',
+        'System.Single InventoryGui::m_craftTimer',
+        'Container InventoryGui::m_currentContainer',
+        'VariantDialog InventoryGui::m_variantDialog',
         'UnityEngine.Transform InventoryGui::m_inventoryRoot',
         'TMPro.TMP_Text InventoryGui::m_weight') { Assert-GuiMember $gui $signature }
     $hide=($gui.Methods | Where-Object Name -eq 'Hide').Body.Instructions

@@ -230,6 +230,7 @@ namespace ValheimQoL {
     }
     class BuildIntent {
         public static BuildIntent Current=new BuildIntent();
+        public static BuildIntent Deposit=new BuildIntent();
         public bool reserved;
         public void Begin(float now){reserved=true;}
         public void Include(Inventory bag){}

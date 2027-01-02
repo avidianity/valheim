@@ -120,8 +120,12 @@ namespace ValheimQoL
         private static bool ChestBusy(Component target, ZDO zdo, long sender)
         {
             var chest = target as Container;
-            return chest && (ChestState.IsLoading(chest) || BuildIntent.Current.Keep(chest.GetInventory(),
-                zdo.GetOwner(), sender, Time.unscaledTime));
+            if (!chest) return false;
+            Inventory source = chest.GetInventory();
+            long owner = zdo.GetOwner();
+            float now = Time.unscaledTime;
+            return ChestState.IsLoading(chest) || BuildIntent.Current.Keep(source, owner, sender, now) ||
+                BuildIntent.Deposit.Keep(source, owner, sender, now);
         }
 
         // Only transfer ownership. The requesting client must still be at

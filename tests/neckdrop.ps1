@@ -17,18 +17,39 @@ namespace UnityEngine {
     }
     class GameObject : Object {
         public string name;
+        public object item;
         public GameObject(string value) { name = value; }
+        public T GetComponent<T>() where T : class { return item as T; }
     }
 }
 namespace ValheimQoL {
     using Pair = KeyValuePair<GameObject, int>;
+    class ItemDrop : UnityEngine.Object {
+        public class ItemData {
+            public enum ItemType { Material = 1, Trophy = 13 }
+            public class SharedData { public ItemType m_itemType = ItemType.Material; }
+            public SharedData m_shared = new SharedData();
+        }
+        public ItemData m_itemData = new ItemData();
+    }
+    class Game : UnityEngine.Object {
+        public static float m_resourceRate = 1f;
+        public static Game instance = new Game();
+        public List<ItemDrop.ItemData.ItemType> m_nonScaledDropTypes =
+            new List<ItemDrop.ItemData.ItemType> { ItemDrop.ItemData.ItemType.Trophy };
+    }
     class CharacterDrop : UnityEngine.Object {
         public GameObject gameObject;
         public class Drop {
             public GameObject m_prefab;
             public float m_chance = .7f;
             public int m_amountMin = 0, m_amountMax = 2;
-            public Drop(string name) { if (name != null) m_prefab = new GameObject(name); }
+            public bool m_dontScale;
+            public Drop(string name, bool withItem = true) {
+                if (name == null) return;
+                m_prefab = new GameObject(name);
+                if (withItem) m_prefab.item = new ItemDrop();
+            }
         }
     }
     class Character : UnityEngine.Object {
@@ -58,22 +79,25 @@ namespace ValheimQoL {
         static void Check(bool ok, string message) {
             if (!ok) throw new System.Exception(message);
         }
-        static void Original(CharacterDrop.Drop drop) {
-            Check(drop.m_chance == .7f && drop.m_amountMin == 0 && drop.m_amountMax == 2, drop.m_prefab.name);
+        static void Original(CharacterDrop.Drop drop, int expectedMax = 2) {
+            Check(drop.m_chance == .7f && drop.m_amountMin == 0 && drop.m_amountMax == expectedMax, drop.m_prefab.name);
         }
-        void Roll(string name, Character character, List<Pair> result, string expected) {
+        void Roll(string name, Character character, List<Pair> result, string expected,
+            int boostedMax = 3, bool runOriginal = true) {
             Diagnostics.Events.Clear();
             neck.gameObject = new GameObject(name);
+            int origMax = tail.m_amountMax;
             NeckDropState state;
             NeckDrop.Boost(neck, drops, character, out state);
             try {
                 Original(trophy);
-                Check(tail.m_chance == 1 && tail.m_amountMin == 1 && tail.m_amountMax == 3, "boost");
+                Check(tail.m_chance == 1 && tail.m_amountMin == 1 && tail.m_amountMax == boostedMax, "boost " + name);
                 if (expected == null) throw new System.InvalidOperationException("failed roll");
-                NeckDrop.Record(result, state);
-                Check(Diagnostics.Events.Count == 1 && Diagnostics.Events[0] == "NeckDropBoost " + expected, name);
+                NeckDrop.Record(result, state, runOriginal);
+                if (!runOriginal) Check(Diagnostics.Events.Count == 0, "skipped original must not emit");
+                else Check(Diagnostics.Events.Count == 1 && Diagnostics.Events[0] == "NeckDropBoost " + expected, name);
             } finally { NeckDrop.Restore(state); }
-            Original(tail);
+            Original(tail, origMax);
             Original(trophy);
         }
         void FailedRoll() {
@@ -86,6 +110,35 @@ namespace ValheimQoL {
             }
             throw new System.Exception("lost exception");
         }
+        void ScalingModes(List<Pair> result) {
+            var one = new Character { Level = 1 };
+            Game.m_resourceRate = 2f;
+            Roll("Neck", one, result, "1 2 100 2", 2);
+            Game.m_resourceRate = 0.5f;
+            Roll("Neck", one, result, "1 2 100 2", 2);
+            tail.m_dontScale = true;
+            Roll("Neck", one, result, "1 2 100 2", 3);
+            tail.m_dontScale = false;
+            var savedItem = tail.m_prefab.item;
+            tail.m_prefab.item = null;
+            Roll("Neck", one, result, "1 2 100 2", 3);
+            tail.m_prefab.item = savedItem;
+            ((ItemDrop)savedItem).m_itemData.m_shared.m_itemType = ItemDrop.ItemData.ItemType.Trophy;
+            Roll("Neck", one, result, "1 2 100 2", 3);
+            ((ItemDrop)savedItem).m_itemData.m_shared.m_itemType = ItemDrop.ItemData.ItemType.Material;
+            var savedGame = Game.instance;
+            Game.instance = null;
+            Roll("Neck", one, result, "1 2 100 2", 2);
+            Game.instance = savedGame;
+            // Higher modded max preserved and reported accurately on both paths.
+            tail.m_amountMax = 6;
+            Roll("Neck", one, result, "1 2 100 6", 6);
+            Game.m_resourceRate = 1f;
+            Roll("Neck", one, result, "1 2 100 5", 6);
+            tail.m_amountMax = 2;
+            // Skipped original by another mod prefix emits nothing and restores safely.
+            Roll("Neck", one, result, "ignored", 3, false);
+        }
         void Ignore(string name, List<CharacterDrop.Drop> entries) {
             neck.gameObject = new GameObject(name);
             NeckDropState state;
@@ -93,13 +146,14 @@ namespace ValheimQoL {
             Check(!state.Active, "unexpected boost " + name);
             Original(tail);
             Original(trophy);
-            NeckDrop.Record(null, state);
+            NeckDrop.Record(null, state, true);
             NeckDrop.Restore(state);
             Check(Diagnostics.Events.Count == 0, "unexpected telemetry");
         }
         public void Run() {
             var result = new List<Pair> { new Pair(trophy.m_prefab, 1), new Pair(tail.m_prefab, 2) };
             Roll("Neck", new Character { Level = 1 }, result, "1 2 100 2");
+            ScalingModes(result);
             result.Add(new Pair(tail.m_prefab, 2));
             Roll("Neck(Clone)", new Character { Level = 2 }, result, "2 4 100 2");
             Roll("Neck", null, null, "1 0 100 2");

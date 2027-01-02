@@ -197,6 +197,10 @@ function Assert-PatchParameter($method,$type,$name,$target,$p,$states,$gameTypes
             $p.ParameterType.FullName -ne 'System.Exception') { throw "Invalid exception parameter $method" }
         return
     }
+    if ($key -eq '__runOriginal') {
+        if ($p.ParameterType.FullName -ne 'System.Boolean') { throw "Invalid runOriginal parameter $method" }
+        return
+    }
     if ($key -eq '__state') { Register-HarmonyState $method $target $p $states; return }
     $expected = Resolve-ExpectedInjectionType $type $target $key $gameTypes
     if (!$expected -or $expected.FullName.TrimEnd('&') -ne $p.ParameterType.FullName.TrimEnd('&')) {

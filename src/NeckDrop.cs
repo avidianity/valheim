@@ -9,7 +9,7 @@ namespace ValheimQoL
         internal bool Active;
         internal CharacterDrop.Drop Drop;
         internal float Chance;
-        internal int Min, Max, Level;
+        internal int Min, Max, Level, ChancePct, MaxRoll;
     }
 
     [HarmonyPatch]
@@ -23,8 +23,10 @@ namespace ValheimQoL
             if (!FeatureHandshake.NeckDropAllowed || !__instance || ___m_drops == null ||
                 Utils.GetPrefabName(__instance.gameObject) != "Neck") return;
 
+            // Boost the primary NeckTail drop entry while Record sums all NeckTail outputs.
             var drop = ___m_drops.Find(IsTail);
             if (drop == null) return;
+            bool floatScaled = ScalesFloat(drop);
             __state = new NeckDropState {
                 Active = true, Drop = drop, Chance = drop.m_chance,
                 Min = drop.m_amountMin, Max = drop.m_amountMax,
@@ -32,8 +34,20 @@ namespace ValheimQoL
             };
             drop.m_chance = System.Math.Max(drop.m_chance, 1f);
             drop.m_amountMin = System.Math.Max(drop.m_amountMin, 1);
-            // The game's integer roll excludes the upper bound.
-            drop.m_amountMax = System.Math.Max(drop.m_amountMax, 3);
+            // Game.ScaleDrops uses exclusive int Random.Range at 1x, but inclusive float Random.Range otherwise.
+            drop.m_amountMax = System.Math.Max(drop.m_amountMax, floatScaled ? 2 : 3);
+            __state.ChancePct = (int)System.Math.Round(drop.m_chance * 100f);
+            __state.MaxRoll = floatScaled ? drop.m_amountMax : System.Math.Max(drop.m_amountMin, drop.m_amountMax - 1);
+        }
+
+        private static bool ScalesFloat(CharacterDrop.Drop drop)
+        {
+            if (drop.m_dontScale || Game.m_resourceRate == 1f) return false;
+            var item = drop.m_prefab.GetComponent<ItemDrop>();
+            if (!item) return false;
+            var game = Game.instance;
+            return !game || game.m_nonScaledDropTypes == null ||
+                !game.m_nonScaledDropTypes.Contains(item.m_itemData.m_shared.m_itemType);
         }
 
         private static bool IsTail(CharacterDrop.Drop drop)
@@ -42,14 +56,15 @@ namespace ValheimQoL
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(CharacterDrop), "GenerateDropList")]
-        internal static void Record(List<KeyValuePair<GameObject, int>> __result, NeckDropState __state)
+        internal static void Record(List<KeyValuePair<GameObject, int>> __result, NeckDropState __state,
+            bool __runOriginal)
         {
-            if (!__state.Active) return;
+            if (!__state.Active || !__runOriginal) return;
             int tails = 0;
             if (__result != null)
                 foreach (var item in __result)
                     if (item.Key && item.Key.name == "NeckTail") tails += item.Value;
-            Diagnostics.Event(DiagEvent.NeckDropBoost, __state.Level, tails, 100, 2);
+            Diagnostics.Event(DiagEvent.NeckDropBoost, __state.Level, tails, __state.ChancePct, __state.MaxRoll);
         }
 
         [HarmonyFinalizer, HarmonyPatch(typeof(CharacterDrop), "GenerateDropList")]

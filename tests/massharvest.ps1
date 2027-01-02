@@ -62,7 +62,9 @@ public class ZDO {
 }
 public class ZNetView:Component {
     public ZDO data=new ZDO();
+    public bool hasOwner=true;
     public bool IsValid(){return (bool)this && data!=null;}
+    public bool HasOwner(){return hasOwner;}
     public ZDO GetZDO(){return data;}
 }
 public class ZNetScene:Component {
@@ -104,10 +106,15 @@ public static class Utils {
         return paren>=0?n.Substring(0,paren):n;
     }
 }
+public static class Skills {
+    public enum SkillType { None=0, Farming=106 }
+}
 public class Pickable:Component {
     public GameObject m_itemPrefab;
     public bool m_tarPreventsPicking;
     public float m_aggravateRange;
+    public Skills.SkillType m_pickRaiseSkill=Skills.SkillType.Farming;
+    public bool m_harvestable;
     private ZNetView m_nview;
     private Floating m_floating;
     private bool m_picked;
@@ -115,6 +122,7 @@ public class Pickable:Component {
     private int m_enabled=1;
     public bool throwOnInteract;
     public bool destroyOnInteract;
+    public bool keepPickedOnInteract;
     public Action<Pickable,Humanoid> onInteract;
     public int interactCount;
 
@@ -126,14 +134,16 @@ public class Pickable:Component {
         m_floating=floating;
     }
     public ZNetView View {get{return m_nview;}}
+    public bool Picked {get{return m_picked;} set{m_picked=value;}}
     public bool PickedLocal {get{return m_pickedLocal;} set{m_pickedLocal=value;}}
     public bool GetPicked(){return m_picked;}
     public int GetEnabled {get{return m_enabled;}}
+    public void SetPicked(bool picked){m_picked=picked;}
     public bool Interact(Humanoid user,bool repeat,bool alt){
         if(throwOnInteract) throw new InvalidOperationException("broken pickable");
         interactCount++;
         m_pickedLocal=true;
-        m_picked=true;
+        if(!keepPickedOnInteract) m_picked=true;
         if(onInteract!=null) onInteract(this,user);
         if(destroyOnInteract){
             if(m_nview!=null) m_nview.data=null;
@@ -177,6 +187,7 @@ namespace ValheimQoL {
     public static class MassHarvestTests {
         static readonly BindingFlags StaticFlags=BindingFlags.Static|BindingFlags.NonPublic;
         static readonly MethodInfo TrackMethod=typeof(MassHarvest).GetMethod("Track",StaticFlags);
+        static readonly MethodInfo ClearPendingMethod=typeof(MassHarvest).GetMethod("ClearPending",StaticFlags);
         static readonly MethodInfo ShutdownMethod=typeof(MassHarvest).GetMethod("ShutdownWorld",StaticFlags);
         static readonly MethodInfo ClearMethod=typeof(MassHarvest).GetMethod("ClearWorld",StaticFlags);
         static readonly MethodInfo HintMethod=typeof(MassHarvest).GetMethod("HoverHint",StaticFlags);
@@ -194,14 +205,18 @@ namespace ValheimQoL {
         static HashSet<Pickable> TrackedSet(){return (HashSet<Pickable>)TrackedField.GetValue(null);}
 
         static void CallTrack(Pickable p,ZNetView view){TrackMethod.Invoke(null,new object[]{p,view});}
+        static void CallSetPicked(Pickable p,bool picked){
+            p.SetPicked(picked);
+            ClearPendingMethod.Invoke(null,new object[]{p});
+        }
         static void CallShutdown(ZNetScene scene){ShutdownMethod.Invoke(null,new object[]{scene});}
         static void CallClear(ZNetScene scene){ClearMethod.Invoke(null,new object[]{scene});}
         static void CallHover(Player p){HoverMethod.Invoke(null,new object[]{p});}
         static bool CallPower(Player p){return (bool)PowerMethod.Invoke(null,new object[]{p});}
-        static string CallHint(Pickable p,ZNetView view,bool picked,bool pickedLocal,int enabled,string result){
-            var args=new object[]{p,view,picked,pickedLocal,enabled,result};
+        static string CallHint(Pickable p,ZNetView view,bool picked,int enabled,string result){
+            var args=new object[]{p,view,picked,enabled,result};
             HintMethod.Invoke(null,args);
-            return (string)args[5];
+            return (string)args[4];
         }
 
         static Player ResetEnv(){
@@ -228,11 +243,13 @@ namespace ValheimQoL {
 
         static Pickable MakePickable(string prefab,string itemName,Vector3 pos,int prefabHash=101,
             bool track=true,bool picked=false,bool pickedLocal=false,int enabled=1,
-            float aggravate=0f,bool tarPrevents=false,bool inTar=false,bool cacheFloating=false){
+            float aggravate=0f,bool tarPrevents=false,bool inTar=false,bool cacheFloating=false,
+            Skills.SkillType skill=Skills.SkillType.Farming,bool harvestable=false,bool hasOwner=true){
             var go=new GameObject(prefab);
             go.transform.position=pos;
             var view=go.AddComponent<ZNetView>();
             view.data.prefab=prefabHash;
+            view.hasOwner=hasOwner;
             Floating floating=null;
             if(inTar || cacheFloating){
                 floating=go.AddComponent<Floating>();
@@ -242,6 +259,8 @@ namespace ValheimQoL {
             pickable.m_itemPrefab=itemName!=null?new GameObject(itemName):null;
             pickable.m_aggravateRange=aggravate;
             pickable.m_tarPreventsPicking=tarPrevents;
+            pickable.m_pickRaiseSkill=skill;
+            pickable.m_harvestable=harvestable;
             pickable.Configure(view,picked,pickedLocal,enabled,cacheFloating?floating:null);
             if(track) CallTrack(pickable,view);
             return pickable;
@@ -301,35 +320,48 @@ namespace ValheimQoL {
             ResetEnv();
             var carrot=MakePickable("Pickable_Carrot","Carrot",new Vector3(0,0,0),10);
             string expected="Carrot\n[E] Pick\n[<color=yellow><b>F</b></color>] Harvest nearby";
-            string first=CallHint(carrot,carrot.View,false,false,1,"Carrot\n[E] Pick");
+            string first=CallHint(carrot,carrot.View,false,1,"Carrot\n[E] Pick");
             Check(first==expected,"appends formatted F prompt");
             object cachedF=CachedHintField.GetValue(null);
-            string second=CallHint(carrot,carrot.View,false,false,1,"Carrot\n[E] Pick");
+            string second=CallHint(carrot,carrot.View,false,1,"Carrot\n[E] Pick");
             Check(second==expected && ReferenceEquals(cachedF,CachedHintField.GetValue(null)),"caches hint by KeyCode");
 
             Plugin.DepositKey=KeyCode.G;
-            string changed=CallHint(carrot,carrot.View,false,false,1,"Carrot\n[E] Pick");
+            string changed=CallHint(carrot,carrot.View,false,1,"Carrot\n[E] Pick");
             Check(changed.EndsWith("\n[<color=yellow><b>G</b></color>] Harvest nearby"),"updates cache when key changes");
 
             Plugin.DepositKey=KeyCode.F;
             Plugin.MassHarvest=false;
-            Check(CallHint(carrot,carrot.View,false,false,1,"Base")=="Base","suppressed when MassHarvest disabled");
+            Check(CallHint(carrot,carrot.View,false,1,"Base")=="Base","suppressed when MassHarvest disabled");
             Plugin.MassHarvest=true;
             Plugin.DepositKey=KeyCode.None;
-            Check(CallHint(carrot,carrot.View,false,false,1,"Base")=="Base","suppressed when DepositKey is None");
+            Check(CallHint(carrot,carrot.View,false,1,"Base")=="Base","suppressed when DepositKey is None");
             Plugin.DepositKey=KeyCode.F;
-            Check(CallHint(carrot,carrot.View,false,false,1,"")=="","suppressed when result is empty");
-            Check(CallHint(carrot,carrot.View,false,false,1,null)==null,"suppressed when result is null");
-            Check(CallHint(null,carrot.View,false,false,1,"Base")=="Base","suppressed when pickable is null");
-            Check(CallHint(carrot,carrot.View,true,false,1,"Base")=="Base","suppressed when picked");
-            Check(CallHint(carrot,carrot.View,false,true,1,"Base")=="Base","suppressed when pickedLocal");
-            Check(CallHint(carrot,carrot.View,false,false,0,"Base")=="Base","suppressed when disabled");
-            Check(CallHint(carrot,null,false,false,1,"Base")=="Base","suppressed when view is null");
+            Check(CallHint(carrot,carrot.View,false,1,"")=="","suppressed when result is empty");
+            Check(CallHint(carrot,carrot.View,false,1,null)==null,"suppressed when result is null");
+            Check(CallHint(null,carrot.View,false,1,"Base")=="Base","suppressed when pickable is null");
+            Check(CallHint(carrot,carrot.View,true,1,"Base")=="Base","suppressed when picked");
+            Check(CallHint(carrot,carrot.View,false,0,"Base")=="Base","suppressed when disabled");
+            Check(CallHint(carrot,null,false,1,"Base")=="Base","suppressed when view is null");
             carrot.View.data=null;
-            Check(CallHint(carrot,carrot.View,false,false,1,"Base")=="Base","suppressed when view is invalid");
+            Check(CallHint(carrot,carrot.View,false,1,"Base")=="Base","suppressed when view is invalid");
             carrot.View.data=new ZDO();
+            carrot.View.hasOwner=false;
+            Check(CallHint(carrot,carrot.View,false,1,"Base")=="Base","suppressed when unowned");
+            carrot.View.hasOwner=true;
             carrot.m_aggravateRange=12f;
-            Check(CallHint(carrot,carrot.View,false,false,1,"Base")=="Base","suppressed when m_aggravateRange > 0");
+            Check(CallHint(carrot,carrot.View,false,1,"Base")=="Base","suppressed when m_aggravateRange > 0");
+            carrot.m_aggravateRange=0f;
+            // Non-harvestable progression items and null m_itemPrefab never show prompt.
+            var egg=MakePickable("Pickable_DragonEgg","DragonEgg",new Vector3(1,0,0),11,true,false,false,1,0f,false,false,false,Skills.SkillType.None);
+            var nullItem=MakePickable("Pickable_Empty",null,new Vector3(2,0,0),12);
+            Check(CallHint(egg,egg.View,false,1,"Base")=="Base","suppressed for DragonEgg");
+            Check(CallHint(nullItem,nullItem.View,false,1,"Base")=="Base","suppressed for null itemPrefab");
+            // Vineberry (skill None, in HarvestableItems) and m_harvestable=true show prompt.
+            var vine=MakePickable("VineGreen_berries","Vineberry",new Vector3(3,0,0),13,true,false,false,1,0f,false,false,false,Skills.SkillType.None);
+            var custom=MakePickable("Pickable_Herb","CustomHerb",new Vector3(4,0,0),14,true,false,false,1,0f,false,false,false,Skills.SkillType.None,true);
+            Check(CallHint(vine,vine.View,false,1,"Vine").Contains("Harvest nearby"),"vineberry shows prompt");
+            Check(CallHint(custom,custom.View,false,1,"Herb").Contains("Harvest nearby"),"m_harvestable shows prompt");
         }
 
         static void TestInputGuardsAndNonPickables(){
@@ -367,13 +399,27 @@ namespace ValheimQoL {
             PressHover(player,new GameObject("piece_chest_wood"));
             Check(target.interactCount==0 && CallPower(player),"non-pickable hover ignored and does not suppress GPower");
 
-            // Target ineligible itself (tar / ward / pickedLocal / aggravate / disabled).
+            // Ineligible targets (aggravate / unowned / disabled / non-harvestable) do not trigger or consume GPower.
             target.m_aggravateRange=5f; PressHover(player,target.gameObject); target.m_aggravateRange=0f;
-            target.PickedLocal=true; PressHover(player,target.gameObject); target.PickedLocal=false;
-            BuildChests.wardRule=(p,pos)=>false; PressHover(player,target.gameObject); BuildChests.wardRule=null;
-            var tarTarget=MakePickable("Pickable_Tar","Tar",new Vector3(50,0,0),201,true,false,false,1,0f,true,true,false);
+            target.View.hasOwner=false; PressHover(player,target.gameObject); target.View.hasOwner=true;
+            var egg=MakePickable("Pickable_DragonEgg","DragonEgg",new Vector3(45,0,0),202,true,false,false,1,0f,false,false,false,Skills.SkillType.None);
+            PressHover(player,egg.gameObject);
+            Check(target.interactCount==0 && egg.interactCount==0 && CallPower(player),"ineligible targets do not trigger");
+
+            // Advertised harvestable blocked by ward or tar DOES consume F (suppresses GPower) and gives feedback.
+            Time.frameCount=30;
+            BuildChests.wardRule=(p,pos)=>false;
+            PressHover(player,target.gameObject);
+            BuildChests.wardRule=null;
+            Check(target.interactCount==0 && !CallPower(player) && player.messages.Last()=="No access",
+                "ward-blocked target consumes F and reports No access");
+
+            Time.frameCount=31;
+            var tarTarget=MakePickable("Pickable_Carrot","Carrot",new Vector3(50,0,0),201,true,false,false,1,0f,true,true,false);
             PressHover(player,tarTarget.gameObject);
-            Check(target.interactCount==0 && tarTarget.interactCount==0 && CallPower(player),"ineligible targets do not trigger");
+            Check(tarTarget.interactCount==0 && !CallPower(player) && player.messages.Last()=="Too deep in tar",
+                "tar-stuck target consumes F and reports Too deep in tar");
+            player.messages.Clear();
 
             // Child collider resolves parent Pickable and suppresses local GPower on same frame only.
             Time.frameCount=42;
@@ -385,33 +431,54 @@ namespace ValheimQoL {
             Check(CallPower(player),"allows local StartGuardianPower on next frame");
         }
 
+        static void TestRegrowthAndPendingGuard(){
+            var player=ResetEnv();
+            // Regrown pickable retains m_pickedLocal=true after SetPicked(false); must remain promptable and harvestable.
+            var bush=MakePickable("RaspberryBush","Raspberry",new Vector3(0,0,0),250,true,false,true);
+            Check(CallHint(bush,bush.View,false,1,"Bush").Contains("Harvest nearby"),"regrown pickable shows prompt");
+            bush.keepPickedOnInteract=true;
+            PressHover(player,bush.gameObject);
+            Check(bush.interactCount==1,"regrown pickable harvests on F");
+            // Pending guard blocks immediate double-pick and hides prompt until SetPicked or 1.5s TTL expires.
+            Time.unscaledTime+=0.5f;
+            Check(CallHint(bush,bush.View,false,1,"Bush")=="Bush","pending pick suppresses prompt");
+            PressHover(player,bush.gameObject);
+            Check(bush.interactCount==1,"pending pick blocks re-harvest before RPC");
+            // SetPicked clears pending immediately.
+            CallSetPicked(bush,false);
+            Check(CallHint(bush,bush.View,false,1,"Bush").Contains("Harvest nearby"),"SetPicked clears pending guard");
+            PressHover(player,bush.gameObject);
+            Check(bush.interactCount==2,"harvests again once SetPicked cleared pending");
+            // Without SetPicked, pending expires after 1.5s TTL.
+            Time.unscaledTime+=1.6f;
+            Check(CallHint(bush,bush.View,false,1,"Bush").Contains("Harvest nearby"),"pending expires after 1.5s");
+            PressHover(player,bush.gameObject);
+            Check(bush.interactCount==3,"harvests after pending TTL expiry");
+        }
+
         static void TestSameTypeAndAllTypes(){
             var player=ResetEnv();
             // Same itemPrefab name across different prefab names (e.g. planted vs wild barley).
             var target=MakePickable("Pickable_Barley","Barley",new Vector3(0,0,0),301);
             var wild=MakePickable("Pickable_Barley_Wild","Barley",new Vector3(2,0,0),302);
             var carrot=MakePickable("Pickable_Carrot","Carrot",new Vector3(1,0,0),303);
-            var nullItemDiff=MakePickable("Pickable_Custom(Clone)",null,new Vector3(1,0,1),304);
+            var nullItem=MakePickable("Pickable_Custom(Clone)",null,new Vector3(1,0,1),304);
             PressHover(player,target.gameObject);
             Check(target.interactCount==1 && wild.interactCount==1,"same m_itemPrefab.name matched across prefabs");
-            Check(carrot.interactCount==0 && nullItemDiff.interactCount==0,"different item or missing itemPrefab skipped");
+            Check(carrot.interactCount==0 && nullItem.interactCount==0,"different item or missing itemPrefab skipped");
 
-            // Prefab-name fallback when both lack m_itemPrefab.
-            Time.unscaledTime+=1f;
-            var fb1=MakePickable("Pickable_Relic(Clone)",null,new Vector3(20,0,0),305);
-            var fb2=MakePickable("Pickable_Relic",null,new Vector3(21,0,0),305);
-            var fb3=MakePickable("Pickable_Other(Clone)",null,new Vector3(22,0,0),306);
-            PressHover(player,fb1.gameObject);
-            Check(fb1.interactCount==1 && fb2.interactCount==1 && fb3.interactCount==0,"Utils.GetPrefabName fallback works");
-
-            // MassHarvestSameTypeOnly = false harvests all types in range.
+            // MassHarvestSameTypeOnly = false harvests all harvestables while excluding progression/placed items.
             Time.unscaledTime+=1f;
             Plugin.MassHarvestSameTypeOnly=false;
             var mixA=MakePickable("Pickable_Turnip","Turnip",new Vector3(40,0,0),307);
             var mixB=MakePickable("Pickable_Onion","Onion",new Vector3(42,0,0),308);
-            var mixC=MakePickable("Pickable_Berry","Raspberry",new Vector3(40,0,3),309);
+            var mixVine=MakePickable("VineGreen_berries","Vineberry",new Vector3(40,0,3),309,true,false,false,1,0f,false,false,false,Skills.SkillType.None);
+            var coreStand=MakePickable("Pickable_SurtlingCoreStand","SurtlingCore",new Vector3(41,0,0),310,true,false,false,1,0f,false,false,false,Skills.SkillType.None);
+            var stein=MakePickable("Pickable_DvergrStein","Tankard_dvergr",new Vector3(41,0,1),311,true,false,false,1,0f,false,false,false,Skills.SkillType.None);
+            var stone=MakePickable("Placeable_Stone","Stone",new Vector3(41,0,2),312,true,false,false,1,0f,false,false,false,Skills.SkillType.None);
             PressHover(player,mixA.gameObject);
-            Check(mixA.interactCount==1 && mixB.interactCount==1 && mixC.interactCount==1,"all-types mode harvests mixed pickables");
+            Check(mixA.interactCount==1 && mixB.interactCount==1 && mixVine.interactCount==1,"all-types mode harvests crops and vineberries");
+            Check(coreStand.interactCount==0 && stein.interactCount==0 && stone.interactCount==0,"non-harvestable progression/placed items excluded");
         }
 
         static void TestSpatialBounds(){
@@ -460,7 +527,7 @@ namespace ValheimQoL {
             for(int i=2;i<order.Count;i++){
                 Check(order[i].transform.position.x>=order[i-1].transform.position.x,"candidates sorted closest-first");
             }
-            Check(player.messages.Count==1 && player.messages[0]=="Harvested 64 items","TopLeft message shows capped count");
+            Check(player.messages.Count==1 && player.messages[0]=="Harvested 64 plants","TopLeft message shows capped count");
             Check(Diagnostics.events.Count==1 && Diagnostics.events[0].B==64 && Diagnostics.events[0].C==100,
                 "telemetry records 64 harvested and range*10=100");
         }
@@ -511,10 +578,10 @@ namespace ValheimQoL {
             // Ward-blocked candidate.
             var warded=MakePickable("Pickable_Cloudberry","Cloudberry",new Vector3(5,0,0),701);
             BuildChests.wardRule=(p,pos)=>pos.x<4.5f;
-            // Excluded but NOT counted in skipped: aggravateRange > 0, picked, pickedLocal, disabled, invalid view.
+            // Excluded but NOT counted in skipped: aggravateRange > 0, picked, disabled, unowned, invalid view.
             var dvergr=MakePickable("Pickable_Cloudberry","Cloudberry",new Vector3(1.5f,0,0),701,true,false,false,1,15f);
             var alreadyPicked=MakePickable("Pickable_Cloudberry","Cloudberry",new Vector3(1.6f,0,0),701,true,true,false,1);
-            var localPicked=MakePickable("Pickable_Cloudberry","Cloudberry",new Vector3(1.7f,0,0),701,true,false,true,1);
+            var unowned=MakePickable("Pickable_Cloudberry","Cloudberry",new Vector3(1.7f,0,0),701,true,false,false,1,0f,false,false,false,Skills.SkillType.Farming,false,false);
             var disabled=MakePickable("Pickable_Cloudberry","Cloudberry",new Vector3(1.8f,0,0),701,true,false,false,0);
             var badView=MakePickable("Pickable_Cloudberry","Cloudberry",new Vector3(1.9f,0,0),701);
             badView.View.data=null;
@@ -524,8 +591,8 @@ namespace ValheimQoL {
                 noFloating.interactCount==1 && tarAllowed.interactCount==1,"5 eligible pickables harvested");
             Check(tarCached.interactCount==0 && tarLazy.interactCount==0 && warded.interactCount==0,
                 "tar-stuck and ward-blocked pickables excluded");
-            Check(dvergr.interactCount==0 && alreadyPicked.interactCount==0 && localPicked.interactCount==0 &&
-                disabled.interactCount==0 && badView.interactCount==0,"aggravate/picked/disabled/invalid excluded");
+            Check(dvergr.interactCount==0 && alreadyPicked.interactCount==0 && unowned.interactCount==0 &&
+                disabled.interactCount==0 && badView.interactCount==0,"aggravate/picked/unowned/disabled/invalid excluded");
             Check(Diagnostics.events.Count==1,"emits one MassHarvest diagnostic event");
             var ev=Diagnostics.events[0];
             Check(ev.Code==DiagEvent.MassHarvest && ev.A==701 && ev.B==5 && ev.C==75 && ev.D==3,
@@ -550,13 +617,14 @@ namespace ValheimQoL {
             pBad.throwOnInteract=true;
             var pSideEffect=MakePickable("Pickable_Carrot","Carrot",new Vector3(22,0,0),802);
             var p3=MakePickable("Pickable_Carrot","Carrot",new Vector3(23,0,0),802);
-            p1.onInteract=(p,u)=>{ pSideEffect.PickedLocal=true; };
+            p1.onInteract=(p,u)=>{ pSideEffect.Picked=true; };
 
             PressHover(player,p1.gameObject);
             Check(p1.interactCount==1 && p3.interactCount==1,"exception on pBad does not abort p3");
-            Check(pSideEffect.interactCount==0,"re-check skips candidate already marked pickedLocal during loop");
+            Check(pSideEffect.interactCount==0,"re-check skips candidate already marked picked during loop");
             Check(Plugin.Log.errors.Count==1,"exception logged once");
-            Check(player.messages.Count==1 && player.messages[0]=="Harvested 2 items","TopLeft message shown when harvested > 1");
+            Check(CallHint(pBad,pBad.View,false,1,"Carrot").Contains("Harvest nearby"),"failed pickable cleared from pending");
+            Check(player.messages.Count==1 && player.messages[0]=="Harvested 2 plants","TopLeft message shown when harvested > 1");
             Check(Diagnostics.events.Count==1 && Diagnostics.events[0].A==802 && Diagnostics.events[0].B==2 && Diagnostics.events[0].D==0,
                 "telemetry records actual harvested=2");
         }
@@ -565,6 +633,7 @@ namespace ValheimQoL {
             TestTrackingAndSceneCleanup();
             TestHoverPrompt();
             TestInputGuardsAndNonPickables();
+            TestRegrowthAndPendingGuard();
             TestSameTypeAndAllTypes();
             TestSpatialBounds();
             TestOrderingAndCap();
@@ -585,6 +654,7 @@ function Assert-VanillaPickableContract([object]$Module) {
     }
     foreach ($sig in @(
         'System.Void Pickable::Awake()',
+        'System.Void Pickable::SetPicked(System.Boolean)',
         'System.String Pickable::GetHoverText()',
         'System.Boolean Pickable::Interact(Humanoid,System.Boolean,System.Boolean)',
         'System.Boolean Pickable::GetPicked()',
@@ -596,6 +666,7 @@ function Assert-VanillaPickableContract([object]$Module) {
         m_nview='ZNetView'; m_picked='System.Boolean'; m_pickedLocal='System.Boolean'
         m_enabled='System.Int32'; m_floating='Floating'; m_tarPreventsPicking='System.Boolean'
         m_aggravateRange='System.Single'; m_itemPrefab='UnityEngine.GameObject'
+        m_pickRaiseSkill='Skills/SkillType'; m_harvestable='System.Boolean'
     }
     foreach ($entry in $fields.GetEnumerator()) {
         $match=@($pickable.Fields | Where-Object { $_.Name -eq $entry.Key -and $_.FieldType.FullName -eq $entry.Value })

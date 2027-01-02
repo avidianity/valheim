@@ -225,7 +225,7 @@ namespace ValheimQoL
         }
 
         // Accessible public chests around the player, closest first. The list is reused by the next scan.
-        internal static List<NearbyChest> NearbyInRange(Player player, float radius)
+        internal static List<NearbyChest> NearbyInRange(Player player, float radius, Container exclude = null)
         {
             InRange.Clear();
             if (!CanAccess(player)) return InRange;
@@ -233,7 +233,7 @@ namespace ValheimQoL
             foreach (var entry in Storage)
             {
                 Container chest = entry.Value.Chest;
-                if (DepositReason(entry.Value, entry.Key, player, radius) != 0) continue;
+                if (ReferenceEquals(chest, exclude) || DepositReason(entry.Value, entry.Key, player, radius) != 0) continue;
                 InRange.Add(new NearbyChest {
                     Chest = chest, View = entry.Key, Distance = Utils.DistanceXZ(origin, chest.transform.position)
                 });
@@ -330,6 +330,7 @@ namespace ValheimQoL
         {
             if (__instance && ZNetScene.instance && !ReferenceEquals(ZNetScene.instance, __instance)) return;
             EndIntent();
+            BuildIntent.Deposit.Clear();
             Storage.Clear();
             Open.Clear();
             Cached.Clear();
@@ -430,7 +431,11 @@ namespace ValheimQoL
             }
             // Follow vanilla RPC_RequestOpen without opening the inventory UI.
             ZDO zdo = view.GetZDO();
-            if (ChestState.IsLoading(chest) || Intent.Keep(chest.GetInventory(), zdo.GetOwner(), sender, Time.unscaledTime))
+            Inventory source = chest.GetInventory();
+            long owner = zdo.GetOwner();
+            float now = Time.unscaledTime;
+            if (ChestState.IsLoading(chest) || Intent.Keep(source, owner, sender, now) ||
+                BuildIntent.Deposit.Keep(source, owner, sender, now))
             {
                 Diagnostics.Count(DiagEvent.ChestBusy);
                 Denied(scope, view, 3);
@@ -475,13 +480,18 @@ namespace ValheimQoL
     internal sealed class BuildIntent
     {
         internal static readonly BuildIntent Current = new BuildIntent();
+        internal static readonly BuildIntent Deposit = new BuildIntent(2f);
         private readonly HashSet<Inventory> sources = new HashSet<Inventory>();
+        private readonly float duration;
         private float until;
+
+        internal BuildIntent() : this(1.5f) { }
+        private BuildIntent(float seconds) { duration = seconds; }
 
         internal void Begin(float now)
         {
             sources.Clear();
-            until = now + 1.5f;
+            until = now + duration;
         }
 
         internal void Include(Inventory source) { sources.Add(source); }

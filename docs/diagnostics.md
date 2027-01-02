@@ -23,7 +23,7 @@ These options are independent of the gameplay compatibility settings.
 
 Level Off disables structured logging. Normal BepInEx and game messages have
 separate controls. A successful matching feature handshake and server offer
-are required for uploads. With all nine shared features disabled the server
+are required for uploads. With all ten shared features disabled the server
 still exchanges compatibility info with matching plugin peers while allowing
 vanilla and mismatched clients to join; set `Centralized = false` to disable
 uploads. The client never backfills local history. No chat, player names,
@@ -97,7 +97,7 @@ turnaround includes batching and server saves.
 | ChestRefuel, RefuelRejected | Chest fuel accepted by fires and lights, and rejected units returned to storage |
 | DepositBlocked, DepositWaiting, DepositCancelled | Access unavailable, ownership or inventory refresh pending, pending cancelled (reason 1 hover lost, 2 timeout, 3 target changed, 4 target destroyed) |
 | DepositTiming, DepositTimeout | Transfer execution timing excluding waits, count of access timeouts |
-| DepositFailure | Unified failure stage (1 deposit exception, 2 machine refund failure, 3 refuel exception), targetKind (stages 1/3) or requested count (stage 2), accepted count (stage 2) |
+| DepositFailure | Unified failure stage (1 deposit exception, 2 machine refund failure, 3 refuel exception), targetKind (stages 1/3; 4 = Tab nearby deposit batch) or requested count (stage 2), accepted count (stage 2) |
 | MeleeTiming | Eligible melee direction calculations, including pitch selection |
 | MeleeRaised, MeleeLowered, MeleeFallback | Upward and downward corrections, fallback to look direction when camera is missing or raycast buffer fills. These counts do not establish hits. |
 | ArrowRecovered, ArrowBroken, ArrowRecoveryFailure | Fired arrows and bolts recovered as world drops, lost on impact, and exceptions during recovery |
@@ -131,9 +131,9 @@ turnaround includes batching and server saves.
 | ConfigSnapshot | Effective numeric settings: `ParryWindow * 100`, `BuildRadius * 10`, `UploadSeconds`, packed flags (level bits 0–3, Centralized 16, PerformanceSamples 32, CameraSamples 64) |
 | WriterEviction, WriterDrainTimeout | Non-expired log files evicted under storage budget pressure; shutdown drain timeout recorded via marker file and emitted at next startup |
 | PlantResult | Cultivator placement outcome: prefab hash, `PlacementStatus`, flags (succeeded 1, mod recipe 2, exception 4), biome |
-| MassHarvest | Target prefab hash, number harvested, radius in tenths of a meter, number skipped |
-| InventoryDeposit | Items moved, chests updated, number skipped, waits for remote ownership |
-| NeckDropBoost | Neck level (1 for zero stars), total tails dropped after scaling, boost chance (100%), maximum base roll (2) |
+| MassHarvest | Target prefab hash, harvestable plants requested (capped at 64 per press), radius in tenths of a meter, nearby plants skipped for tar or wards |
+| InventoryDeposit | Items moved, chests updated, chests skipped (including timed-out or cancelled), chests that waited for ownership or sync |
+| NeckDropBoost | Neck level (1 for zero stars), total tails dropped after scaling, effective boost chance %, effective maximum base roll before scaling |
 | CropHarvest, CropRegrown | Pickable harvest (prefab hash, bonus, minutes since picked, crop tag 0 wild / 1 mushroom / 2 berry / 3 other) and regrowth (prefab hash, elapsed minutes, configured respawn minutes, crop tag) |
 | CropStunted | Plant health transition to non-healthy status: prefab hash, `Plant.Status`, age seconds, grow time seconds |
 | UprootResult, CropTagFailed | Planted crop uproot outcome (prefab hash, reason 0 ok / 1 not owner / 2 not allowed / 3 remote not cultivator / 4 tag mismatch / 5 missing item or scene, remote flag, refund amount) and failed crop tagging (prefab hash, reason 1 not owner / 2 missing Pickable) |

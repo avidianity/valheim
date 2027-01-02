@@ -164,6 +164,9 @@ function Test-FieldLayouts {
     $row.a=4
     $row.event='DepositCancelled'
     Assert-Equal (Format-Payload $row) 'reason=destroyed' 'destroyed target'
+    $row.a=5
+    Assert-Equal (Format-Payload $row) 'reason=inventoryCancel' 'inventory cancel'
+    $row.a=4
     $cases=@{
         RepairAll='repaired=4 total=2 skipped=3 status=4'
         FirstPerson='enter=4 reason=2 reserved=3 hiddenCount=4'

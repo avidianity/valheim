@@ -11,14 +11,22 @@ namespace ValheimQoL
     {
         private const float MaxVertical = 3f;
         private const float DebounceSeconds = 0.25f;
+        private const float PendingSeconds = 1.5f;
         private const int MaxHarvest = 64;
         private const int PruneBase = 512;
 
         private static readonly FieldInfo ViewField = AccessTools.Field(typeof(Pickable), "m_nview");
-        private static readonly FieldInfo PickedLocalField = AccessTools.Field(typeof(Pickable), "m_pickedLocal");
         private static readonly FieldInfo FloatingField = AccessTools.Field(typeof(Pickable), "m_floating");
 
+        private static readonly HashSet<string> HarvestableItems = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Vineberry", "Raspberry", "Blueberry", "Cloudberry", "Lingonberry",
+            "Mushroom", "MushroomYellow", "MushroomBlue", "Thistle", "Dandelion",
+            "SmokePuff", "Fiddlehead", "Carrot", "CarrotSeeds", "Turnip", "TurnipSeeds",
+            "Onion", "OnionSeeds", "Barley", "Flax", "MushroomJotunPuffs", "MushroomMagecap"
+        };
         private static readonly HashSet<Pickable> Tracked = new HashSet<Pickable>();
+        private static readonly Dictionary<Pickable, float> PendingPicks = new Dictionary<Pickable, float>();
         private static readonly Predicate<Pickable> IsDead = DeadPickable;
         private static readonly List<Candidate> Candidates = new List<Candidate>(MaxHarvest);
         private static readonly IComparer<Candidate> ByDistance = new DistanceComparer();
@@ -42,7 +50,6 @@ namespace ValheimQoL
             internal float RangeSq;
             internal bool SameType;
             internal string TargetItem;
-            internal string TargetPrefab;
         }
 
         private sealed class DistanceComparer : IComparer<Candidate>
@@ -61,6 +68,7 @@ namespace ValheimQoL
         private static void ResetState()
         {
             Tracked.Clear();
+            PendingPicks.Clear();
             Candidates.Clear();
             pruneAt = PruneBase;
             nextHarvestAt = 0f;
@@ -73,6 +81,13 @@ namespace ValheimQoL
             if (!__instance || !___m_nview || !___m_nview.IsValid()) return;
             if (Tracked.Count >= pruneAt) PruneDead();
             Tracked.Add(__instance);
+        }
+
+        // Clear the short in-flight pick guard as soon as the pick/regrow RPC lands.
+        [HarmonyPostfix, HarmonyPatch(typeof(Pickable), "SetPicked")]
+        private static void ClearPending(Pickable __instance)
+        {
+            PendingPicks.Remove(__instance);
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "Shutdown")]
@@ -95,18 +110,34 @@ namespace ValheimQoL
             return cachedHint;
         }
 
-        private static bool CanPrompt(Pickable pickable, ZNetView view, bool picked, bool pickedLocal, int enabled)
+        private static bool Harvestable(Pickable pickable)
         {
-            return pickable && !picked && !pickedLocal && enabled != 0 &&
-                view && view.IsValid() && pickable.m_aggravateRange <= 0f;
+            if (!pickable || !pickable.m_itemPrefab || pickable.m_aggravateRange > 0f) return false;
+            return pickable.m_pickRaiseSkill == Skills.SkillType.Farming || pickable.m_harvestable ||
+                HarvestableItems.Contains(pickable.m_itemPrefab.name);
+        }
+
+        private static bool IsPending(Pickable pickable)
+        {
+            float until;
+            if (!PendingPicks.TryGetValue(pickable, out until)) return false;
+            if (Time.unscaledTime < until) return true;
+            PendingPicks.Remove(pickable);
+            return false;
+        }
+
+        private static bool CanPrompt(Pickable pickable, ZNetView view, bool picked, int enabled)
+        {
+            return Harvestable(pickable) && !picked && enabled != 0 && !IsPending(pickable) &&
+                view && view.IsValid() && view.HasOwner();
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Pickable), "GetHoverText")]
         private static void HoverHint(Pickable __instance, ZNetView ___m_nview, bool ___m_picked,
-            bool ___m_pickedLocal, int ___m_enabled, ref string __result)
+            int ___m_enabled, ref string __result)
         {
             if (!Plugin.MassHarvest || Plugin.DepositKey == KeyCode.None || string.IsNullOrEmpty(__result)) return;
-            if (!CanPrompt(__instance, ___m_nview, ___m_picked, ___m_pickedLocal, ___m_enabled)) return;
+            if (!CanPrompt(__instance, ___m_nview, ___m_picked, ___m_enabled)) return;
             __result += CachedHint();
         }
 
@@ -124,11 +155,10 @@ namespace ValheimQoL
 
         private static ZNetView ReadyView(Pickable pickable)
         {
-            if (!pickable || pickable.GetPicked() || pickable.GetEnabled == 0 || pickable.m_aggravateRange > 0f)
+            if (!Harvestable(pickable) || pickable.GetPicked() || pickable.GetEnabled == 0 || IsPending(pickable))
                 return null;
-            if ((bool)PickedLocalField.GetValue(pickable)) return null;
             var view = (ZNetView)ViewField.GetValue(pickable);
-            return view && view.IsValid() ? view : null;
+            return view && view.IsValid() && view.HasOwner() ? view : null;
         }
 
         private static bool InTar(Pickable pickable)
@@ -139,46 +169,38 @@ namespace ValheimQoL
             return floating && floating.IsInTar();
         }
 
-        private static string ItemIdentity(Pickable pickable)
-        {
-            return pickable.m_itemPrefab ? pickable.m_itemPrefab.name : null;
-        }
-
-        private static bool SameType(Pickable candidate, string targetItem, string targetPrefab)
-        {
-            string item = ItemIdentity(candidate);
-            if (targetItem != null && item != null)
-                return string.Equals(item, targetItem, StringComparison.Ordinal);
-            return string.Equals(Utils.GetPrefabName(candidate.gameObject), targetPrefab, StringComparison.Ordinal);
-        }
-
         private static bool TriggerPressed(Player player)
         {
             return Plugin.MassHarvest && Plugin.DepositKey != KeyCode.None &&
                 player == Player.m_localPlayer && ZInput.GetKeyDown(Plugin.DepositKey, false);
         }
 
-        private static Pickable EligibleTarget(Player player, out ZNetView view)
+        private static bool AllowedTarget(Player player, Pickable target)
         {
-            view = null;
-            var hover = player.GetHoverObject();
-            var target = hover ? hover.GetComponentInParent<Pickable>() : null;
-            if (!target) return null;
-            var ready = ReadyView(target);
-            if (!ready || InTar(target) || !BuildChests.WardAccess(player, target.transform.position)) return null;
-            view = ready;
-            return target;
+            if (InTar(target))
+            {
+                player.Message(MessageHud.MessageType.TopLeft, "Too deep in tar");
+                return false;
+            }
+            if (!BuildChests.WardAccess(player, target.transform.position))
+            {
+                player.Message(MessageHud.MessageType.TopLeft, "No access");
+                return false;
+            }
+            return true;
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Player), "UpdateHover")]
         private static void Hover(Player __instance)
         {
             if (!TriggerPressed(__instance) || !CanAct(__instance)) return;
-            ZNetView targetView;
-            var target = EligibleTarget(__instance, out targetView);
-            if (!target) return;
+            var hover = __instance.GetHoverObject();
+            var target = hover ? hover.GetComponentInParent<Pickable>() : null;
+            var targetView = ReadyView(target);
+            if (!targetView) return;
+            // Consume F on any advertised harvestable target so Forsaken Power never fires instead.
             consumedFrame = Time.frameCount;
-            if (Time.unscaledTime < nextHarvestAt) return;
+            if (!AllowedTarget(__instance, target) || Time.unscaledTime < nextHarvestAt) return;
             Harvest(__instance, target, targetView);
         }
 
@@ -193,8 +215,7 @@ namespace ValheimQoL
                 Origin = target.transform.position,
                 RangeSq = range * range,
                 SameType = sameType,
-                TargetItem = sameType ? ItemIdentity(target) : null,
-                TargetPrefab = sameType ? Utils.GetPrefabName(target.gameObject) : null
+                TargetItem = sameType ? target.m_itemPrefab.name : null
             };
             bool hasDead = false;
             int skipped = 0;
@@ -218,7 +239,8 @@ namespace ValheimQoL
             float horizSq = dx * dx + dz * dz;
             if (horizSq > query.RangeSq || Math.Abs(dy) > MaxVertical) return;
             if (!ReadyView(candidate)) return;
-            if (query.SameType && !SameType(candidate, query.TargetItem, query.TargetPrefab)) return;
+            if (query.SameType && !string.Equals(candidate.m_itemPrefab.name, query.TargetItem, StringComparison.Ordinal))
+                return;
             if (InTar(candidate) || !BuildChests.WardAccess(query.Player, pos))
             {
                 skipped++;
@@ -230,6 +252,7 @@ namespace ValheimQoL
         private static bool TryPick(Pickable candidate, Player player)
         {
             if (!ReadyView(candidate)) return false;
+            PendingPicks[candidate] = Time.unscaledTime + PendingSeconds;
             try
             {
                 candidate.Interact(player, false, false);
@@ -237,6 +260,7 @@ namespace ValheimQoL
             }
             catch (Exception error)
             {
+                PendingPicks.Remove(candidate);
                 Plugin.Log.LogError(error);
                 return false;
             }
@@ -254,7 +278,7 @@ namespace ValheimQoL
             Candidates.Clear();
             nextHarvestAt = Time.unscaledTime + DebounceSeconds;
             if (harvested > 1)
-                player.Message(MessageHud.MessageType.TopLeft, "Harvested " + harvested + " items");
+                player.Message(MessageHud.MessageType.TopLeft, "Harvested " + harvested + " plants");
             Diagnostics.Event(DiagEvent.MassHarvest, prefabHash, harvested,
                 (int)Math.Round(range * 10f), skipped);
         }

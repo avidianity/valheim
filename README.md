@@ -34,7 +34,7 @@ At a kiln, smelter, blast furnace, windmill or other processor, aim at the input
 you want to fill and tap **F**. Fuel and inputs are separate. Machines take
 accepted unequipped inputs from your regular backpack in recipe order until full.
 Kilns can consume valuable wood types too. Unhitch a battering ram before filling it.
-Away from these targets F still activates your Forsaken power. Change
+Away from storage, machines and ready harvestable plants F still activates your Forsaken power. Change
 `[Interaction] DepositKey` to another Unity key or `None` to disable it.
 
 ## Inventory deposit and mass harvest
@@ -43,18 +43,20 @@ Both actions use `DepositKey` (**F** by default) and are enabled by default
 under `[Interaction]`.
 
 - `InventoryDeposit`: Open your inventory with **Tab** and press **F** to move
-  matching backpack items into nearby public chests. `InventoryDepositRange`
-  sets the horizontal search radius (default 20 m, range 4–40 m).
-- `MassHarvest`: Aim at a ready crop, berry bush or mushroom and press **F**.
+  matching backpack items (sparing your hotbar, equipped gear and dedicated
+  slots) into nearby public chests. `InventoryDepositRange` sets the horizontal
+  search radius (default 20 m, range 4–40 m).
+- `MassHarvest`: Aim at a ready crop, berry bush, mushroom, herb or vineberry
+  and press **F** to harvest up to 64 nearby plants per press.
   `MassHarvestRange` sets the horizontal radius around the target (default 6 m,
   range 2–15 m). `MassHarvestSameTypeOnly` defaults to `true`. Set it to
-  `false` to include plants that yield different items.
+  `false` to include harvestable plants that yield different items.
 
 ## Neck tails
 
 `[Gameplay] NeckDropBoost` defaults to `true`. Match it on the server and
-all clients. A zero-star Neck drops 1–2 tails at the standard resource rate.
-Stars and world resource settings scale the yield as usual. Trophy odds stay
+all clients. A zero-star Neck drops 1–2 base tails (100% chance) before
+star multipliers and world resource rate scaling apply. Trophy odds stay
 unchanged.
 
 ## Cart handling
@@ -458,7 +460,7 @@ Back up the world and characters. Use a disposable world and fresh characters
 on a test server. Copy the DLL into BepInEx/plugins on each stopped instance.
 Servers running shared features require the same plugin version and matching
 dedicated slot, planting, chest planting, workbench chest, station chest, cart handling, boat handling,
-recoverable arrows and shared map settings on clients.
+recoverable arrows, neck drop boost and shared map settings on clients.
 AutoModSync 2.6.1 updated an older DLL and installed a missing DLL on a
 previously trusted Windows client during local dedicated-server tests.
 Verify the first connection's trust code against the server log. After a
@@ -512,7 +514,7 @@ backup is loaded automatically. Rollback discards progress since the checkpoint.
    in `BepInEx/config/avidianity.ValheimQoL.cfg` on the server and clients.
    Restart with the plugin still installed, empty the extra cells, save,
    reconnect and check counts before removing the DLL. If planting, all three chest features,
-   cart handling, boat handling, recoverable arrows and map sharing are also off, use a closed solo world for this step. With all nine
+   cart handling, boat handling, recoverable arrows, neck drop boost and map sharing are also off, use a closed solo world for this step. With all ten
    shared features disabled the server does not reject vanilla or mismatched clients,
    though matching plugin peers still negotiate compatibility and centralized
    diagnostics unless `Centralized = false`.

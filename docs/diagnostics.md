@@ -63,7 +63,7 @@ turnaround includes batching and server saves.
 
 | Event | Values in order |
 | --- | --- |
-| Startup | Configured feature bits added together for slots 1, planting 2, map 4, chest building 8, first person 16, build camera 32, chest crafting 64, vertical melee 128, quick deposit 256, cart handling 512, boat handling 1024, action speed 2048, chest planting 4096, recoverable arrows 8192, expanded bow aim 16384 and responsive block 32768 |
+| Startup | Configured feature bits added together for slots 1, planting 2, map 4, chest building 8, first person 16, build camera 32, chest crafting 64, vertical melee 128, quick deposit 256, cart handling 512, boat handling 1024, action speed 2048, chest planting 4096, recoverable arrows 8192, expanded bow aim 16384, responsive block 32768, inventory deposit 65536, mass harvest 131072 and neck drop boost 262144 |
 | SessionStart, SessionEnd | Role (solo 0, host 1, client 2), feature bits |
 | SessionHealth | Managed heap MiB, cumulative generation-zero collections |
 | PeerJoined, PeerLeft | Connection number |
@@ -131,6 +131,9 @@ turnaround includes batching and server saves.
 | ConfigSnapshot | Effective numeric settings: `ParryWindow * 100`, `BuildRadius * 10`, `UploadSeconds`, packed flags (level bits 0–3, Centralized 16, PerformanceSamples 32, CameraSamples 64) |
 | WriterEviction, WriterDrainTimeout | Non-expired log files evicted under storage budget pressure; shutdown drain timeout recorded via marker file and emitted at next startup |
 | PlantResult | Cultivator placement outcome: prefab hash, `PlacementStatus`, flags (succeeded 1, mod recipe 2, exception 4), biome |
+| MassHarvest | Target prefab hash, number harvested, radius in tenths of a meter, number skipped |
+| InventoryDeposit | Items moved, chests updated, number skipped, waits for remote ownership |
+| NeckDropBoost | Neck level (1 for zero stars), total tails dropped after scaling, boost chance (100%), maximum base roll (2) |
 | CropHarvest, CropRegrown | Pickable harvest (prefab hash, bonus, minutes since picked, crop tag 0 wild / 1 mushroom / 2 berry / 3 other) and regrowth (prefab hash, elapsed minutes, configured respawn minutes, crop tag) |
 | CropStunted | Plant health transition to non-healthy status: prefab hash, `Plant.Status`, age seconds, grow time seconds |
 | UprootResult, CropTagFailed | Planted crop uproot outcome (prefab hash, reason 0 ok / 1 not owner / 2 not allowed / 3 remote not cultivator / 4 tag mismatch / 5 missing item or scene, remote flag, refund amount) and failed crop tagging (prefab hash, reason 1 not owner / 2 missing Pickable) |

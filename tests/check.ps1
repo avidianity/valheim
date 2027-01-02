@@ -389,7 +389,10 @@ function Test-ReflectedMembers($gameTypes) {
         @('Fermenter', 'm_exposed', 'System.Boolean', $false),
         @('Fermenter', 'm_hasRoof', 'System.Boolean', $false),
         @('Pickable', 'm_pickedTime', 'System.Int64', $false),
-        @('Vine', 'm_plantTime', 'System.Int64', $false)
+        @('Vine', 'm_plantTime', 'System.Int64', $false),
+        @('EnvMan', 'm_skipToTime', 'System.Double', $false),
+        @('SapCollector', 'm_root', 'ResourceRoot', $false),
+        @('ResourceRoot', 'm_nview', 'ZNetView', $false)
     )) {
         $found = @($gameTypes.GetType($refField[0]).Fields | Where-Object {
             $_.Name -eq $refField[1] -and $_.IsStatic -eq $refField[3] -and $_.FieldType.FullName -eq $refField[2]
@@ -410,16 +413,18 @@ function Test-ReflectedMembers($gameTypes) {
         'System.Int32 Inventory::CountItems(System.String,System.Int32,System.Boolean)',
         'System.Void Player::ConsumeResources(Piece/Requirement[],System.Int32,System.Int32,System.Int32)',
         'System.Void ZNet::SendNetTime()',
-        'System.Int64 ZRoutedRpc::GetServerPeerID()',
         'System.Void Plant::SUpdate(System.Single,Vector2s)',
         'System.Boolean Beehive::CheckBiome()',
         'System.Boolean Beehive::HaveFreeSpace()',
+        'System.Int32 Beehive::GetHoneyLevel()',
         'System.Void Beehive::UpdateBees()',
         'Fermenter/Status Fermenter::GetStatus()',
+        'System.Void Fermenter::UpdateCover(System.Single,System.Boolean)',
         'System.Void Fermenter::SlowUpdate()',
         'System.Void Pickable::UpdateRespawn()',
         'System.Void Smelter::UpdateSmelter()',
         'System.Void ResourceRoot::UpdateTick()',
+        'System.Int32 SapCollector::GetLevel()',
         'System.Void SapCollector::UpdateTick()',
         'System.Void Growup::GrowUpdate()',
         'System.Boolean EggGrow::CanGrow()',

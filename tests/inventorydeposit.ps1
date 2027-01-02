@@ -245,7 +245,9 @@ class Inventory {
     readonly List<Item> items=new List<Item>();
     public Action m_onChanged;
     public Inventory(int w,int h){width=w;height=h;}
+    public int GetWidth(){return width;}
     public int GetHeight(){return height;}
+    public Item GetItemAt(int x,int y){return items.FirstOrDefault(i=>i.m_gridPos.x==x && i.m_gridPos.y==y);}
     public List<Item> GetAllItems(){return items;}
     public int GetEmptySlots(){return width*height-items.Count;}
     public bool ContainsItem(Item item){return items.Contains(item);}
@@ -258,7 +260,11 @@ class Inventory {
         items.Add(item);
         return item;
     }
-    void Debit(Item item,int count){item.m_stack-=count;if(item.m_stack<=0)items.Remove(item);}
+    void Debit(Item item,int count){
+        item.m_stack-=count;
+        if(item.m_stack<=0)items.Remove(item);
+        if(m_onChanged!=null)m_onChanged();
+    }
     // Match vanilla MoveItemToThis: AddItem invokes m_onChanged BEFORE removing from source.
     public void MoveItemToThis(Inventory from,Item item){
         int moved=0;
@@ -269,14 +275,22 @@ class Inventory {
         }
         int rest=item.m_stack-moved;
         if(rest>0){
-            items.Add(item.Part(rest,new Cell()));
+            items.Add(item.Part(rest,NextFree()));
             moved+=rest;
         }
         if(moved>0 && m_onChanged!=null) m_onChanged();
         if(moved>0) from.Debit(item,moved);
     }
+    Cell NextFree(){
+        for(int y=0;y<height;y++)
+            for(int x=0;x<width;x++)
+                if(GetItemAt(x,y)==null)return new Cell{x=x,y=y};
+        return new Cell{x=-1,y=-1};
+    }
     public bool MoveItemToThis(Inventory from,Item item,int count,int x,int y){
-        items.First(i=>i.m_gridPos.x==x && i.m_gridPos.y==y).m_stack+=count;
+        var existing=GetItemAt(x,y);
+        if(existing!=null) existing.m_stack+=count;
+        else items.Add(item.Part(count,new Cell{x=x,y=y}));
         if(m_onChanged!=null) m_onChanged();
         from.Debit(item,count);
         return true;
@@ -789,17 +803,35 @@ namespace ValheimQoL {
             slow.m_nview.data.owner=1;
             Frame();
             Check(Wood(slow)==1,"cancelled wave ignores later arrival after craft");
-            // Snapshot excludes newly acquired stacks arriving during an active wait.
+            // Snapshot excludes newly acquired stacks AND newly merged quantity on existing stacks (B2).
             slow.m_nview.data.owner=2;
             player.bag.GetAllItems().Clear();
-            player.bag.Put("Wood",2);
+            var stack=player.bag.Put("Wood",2);
             Press();
             player.bag.Put("Wood",4);
+            stack.m_stack+=4;
             slow.m_nview.data.owner=1;
             Frame();
             Said("Deposited 2 items into 1 chest");
             Logged("InventoryDeposit:2,1,0,1");
-            Check(Wood(slow)==3 && player.bag.CountItems("Wood")==4,"newly acquired stack untouched by earlier keypress");
+            Check(Wood(slow)==3 && stack.m_stack==4 && player.bag.CountItems("Wood")==8,"newly acquired stack and merged quantity untouched");
+            // Capped move into an empty slot when chest stack is already full, and capped move when chest grid is full.
+            Fresh();
+            var fullStackChest=Chest(2,"Wood",50,2);
+            var grown=player.bag.Put("Wood",2);
+            Press();
+            grown.m_stack=6;
+            fullStackChest.m_nview.data.owner=1;
+            Frame();
+            Said("Deposited 2 items into 1 chest");
+            Check(Wood(fullStackChest)==52 && fullStackChest.bag.GetAllItems().Count==2 && grown.m_stack==4,"capped move places exact snapshot amount in empty slot");
+            Fresh();
+            var fullGrid=Chest(2,"Wood",50,2);fullGrid.bag=Full(50);
+            var grown2=player.bag.Put("Wood",2);
+            Press();grown2.m_stack=6;fullGrid.m_nview.data.owner=1;
+            Frame();
+            Said("No matching items for nearby chests");
+            Check(Wood(fullGrid)==50 && grown2.m_stack==6,"capped move stops cleanly on full grid");
         }
         static void Timeouts(){
             Fresh();
@@ -820,6 +852,17 @@ namespace ValheimQoL {
             Press();Frame(2.1f);
             Check(Diagnostics.events.Any(e=>e.StartsWith("AccessTimeout:3,") && e.EndsWith(",2")),"stale timeout");
             player.messages.Clear();slow.Loading(false);
+            // Invalidated ZDO (ResetZDO) on pending chest at expiry logs normal AccessTimeout instead of DepositFailure (B3).
+            Fresh();
+            var gone=Chest(2,"Wood",1,2);
+            player.bag.Put("Wood",3);
+            Press();
+            gone.m_nview.data=null;
+            Frame(2.1f);
+            Said("Nearby chests busy");
+            Check(Diagnostics.events.Any(e=>e.StartsWith("AccessTimeout:3,0,21") && e.EndsWith(",1")) &&
+                !Diagnostics.events.Any(e=>e.StartsWith("DepositFailure:")),"invalidated pending view expires cleanly");
+            Logged("InventoryDeposit:0,0,1,1");
         }
         static void Cancelled(){
             Fresh();
@@ -862,6 +905,17 @@ namespace ValheimQoL {
             Logged("DepositFailure:1,4,0,0");
             // Prefix respects pause and recovers afterward.
             Frame(5f);Check(Shown(),"recovered after pause");
+            // Source callback throwing still persists mutated destination chest in finally (B1).
+            Fresh();
+            var dst=Chest(1,"Wood",1);
+            player.bag.Put("Wood",3);
+            int dstSaves=0;
+            dst.bag.m_onChanged=()=>dstSaves++;
+            player.bag.m_onChanged=()=>{ throw new InvalidOperationException("source hook"); };
+            Press();
+            Check(dstSaves==1 && Wood(dst)==4 && player.bag.CountItems("Wood")==0,"source callback exception still persists chest save (B1)");
+            Logged("DepositFailure:1,4,0,0");
+            player.bag.m_onChanged=null;
             FaultRecoveryEdges();
         }
         static void FaultRecoveryEdges(){
@@ -884,7 +938,7 @@ namespace ValheimQoL {
             AccessTools.Method(Feature,"BeforeUpdate").Invoke(null,before);
             Check((bool)before[4],"prefix fails closed on overlay exception");
             Chat.instance=null;
-            // Reentrant Close() inside m_onChanged during SettlePending and Begin stops cleanly without duplicate summary.
+            // Reentrant Close() inside m_onChanged during SettlePending reports accurate moved/updated and keeps hint hidden (B4).
             Fresh();
             var a=Chest(2,"Wood",1,2);var b=Chest(3,"Coin",1,2);
             player.bag.Put("Wood",5);player.bag.Put("Wood",4);player.bag.Put("Coin",2);
@@ -892,16 +946,29 @@ namespace ValheimQoL {
             a.m_nview.data.owner=1;b.m_nview.data.owner=1;
             a.bag.m_onChanged=()=>Call(Feature,"Close");
             Frame();
-            Check(Diagnostics.events.Count(e=>e.StartsWith("InventoryDeposit:"))==1 &&
-                Diagnostics.events.Contains("DepositCancelled:5,0,0,0") && player.bag.CountItems("Wood")==4 &&
-                b.bag.CountItems("Coin")==1,"reentrant Close during Settle halts further transfers and duplicate summaries");
+            Check(Diagnostics.events.Contains("InventoryDeposit:5,1,1,2") &&
+                Diagnostics.events.Contains("DepositCancelled:5,0,0,0") && !Shown() &&
+                player.bag.CountItems("Wood")==4 && b.bag.CountItems("Coin")==1,
+                "reentrant Close during Settle reports exact totals and stays hidden (B4)");
             a.bag.m_onChanged=null;player.messages.Clear();Diagnostics.events.Clear();
-            // Reentrant Close() during Begin.
+            // Reentrant Close() when the ONLY pending chest completes emits exact Finish (0 skipped) and stays hidden.
+            Fresh();
+            var solo=Chest(2,"Wood",1,2);
+            player.bag.Put("Wood",2);
+            Press();
+            solo.m_nview.data.owner=1;
+            solo.bag.m_onChanged=()=>Call(Feature,"Close");
+            Frame();
+            Check(Diagnostics.events.Contains("InventoryDeposit:2,1,0,1") && !Shown() && Wood(solo)==3,
+                "reentrant Close on final pending chest records accurate completion (B4)");
+            solo.bag.m_onChanged=null;player.messages.Clear();Diagnostics.events.Clear();
+            // Reentrant Close() during Begin reports moved items accurately, halts further chests, and stays hidden.
             var c=Chest(1,"Stone",1,1);var d=Chest(4,"Stone",1,1);
             player.bag.Put("Stone",3);
             c.bag.m_onChanged=()=>Call(Feature,"Close");
             Frame();Press();
-            Check(Diagnostics.events.Count==0 && d.bag.CountItems("Stone")==1,"reentrant Close during Begin halts cleanly");
+            Check(Diagnostics.events.Contains("InventoryDeposit:3,1,0,0") && !Shown() && d.bag.CountItems("Stone")==1,
+                "reentrant Close during Begin halts cleanly with accurate summary (B4)");
         }
 
         static void Denied(Container chest,long sender,int reason,string label){

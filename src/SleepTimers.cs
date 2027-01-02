@@ -95,6 +95,8 @@ namespace ValheimQoL
     // Moves saved start times back. Shared by loaded and unloaded objects.
     internal static class SleepTimers
     {
+        internal static readonly int LastSleepKey = "avidianity.valheim.lastSleep".GetStableHashCode();
+        internal static readonly int ShelteredKey = "avidianity.valheim.fermenterSheltered".GetStableHashCode();
         internal delegate bool Timer(ZDO data, SleepPrefab info, SleepSpan span);
 
         private static readonly Dictionary<SleepKind, Timer> Timers = new Dictionary<SleepKind, Timer> {
@@ -114,29 +116,40 @@ namespace ValheimQoL
         }
 
         // Vanilla reads 0 as "not started". The floor keeps a running timer running.
-        private static bool Rewind(ZDO data, int key, SleepSpan span, long floor = 1L)
+        private static bool Rewind(ZDO data, int key, long delta, long floor = 1L)
         {
             long time = data.GetLong(key, 0L);
-            if (span.ExtraTicks <= 0L || time < floor) return false;
-            data.Set(key, Math.Max(floor, time - span.ExtraTicks));
+            if (delta <= 0L || time < floor) return false;
+            long next = Math.Max(floor, time - delta);
+            if (next == time) return false;
+            data.Set(key, next);
             return true;
+        }
+
+        private static bool RewindAge(ZDO data, int key, SleepSpan span, long floor = 1L)
+        {
+            long time = data.GetLong(key, 0L);
+            if (time < floor) return false;
+            long delta = (long)(span.BonusFor(TimeSpan.FromTicks(time).TotalSeconds) * TimeSpan.TicksPerSecond);
+            return Rewind(data, key, delta, floor);
         }
 
         internal static bool Plant(ZDO data, SleepPrefab info, SleepSpan span)
         {
-            return Rewind(data, ZDOVars.s_plantTime, span);
+            return RewindAge(data, ZDOVars.s_plantTime, span);
         }
 
         // Beehives and sap collectors wait while they are full.
         internal static bool Collector(ZDO data, SleepPrefab info, SleepSpan span)
         {
-            return data.GetInt(ZDOVars.s_level, 0) < info.MaxLevel && Rewind(data, ZDOVars.s_lastTime, span);
+            return data.GetInt(ZDOVars.s_level, 0) < info.MaxLevel && Rewind(data, ZDOVars.s_lastTime, span.ExtraTicks);
         }
 
         // Tapping resets s_startTime as an int and leaves the old long behind.
         internal static bool Fermenter(ZDO data, SleepPrefab info, SleepSpan span)
         {
-            return data.GetInt(ZDOVars.s_content, 0) != 0 && Rewind(data, ZDOVars.s_startTime, span);
+            return data.GetBool(ShelteredKey, true) && data.GetInt(ZDOVars.s_content, 0) != 0 &&
+                RewindAge(data, ZDOVars.s_startTime, span);
         }
 
         internal static bool Pickable(ZDO data, SleepPrefab info, SleepSpan span)
@@ -144,49 +157,53 @@ namespace ValheimQoL
             int crop = MushroomPatch.CropKind(data);
             // Planted mushrooms and berries regrow on the mod's timer, not the prefab's.
             bool regrows = info.RespawnMinutes > 0f || crop == 1 || crop == 2;
-            if (!regrows || (crop == 0 && !span.Wild) || !data.GetBool(ZDOVars.s_picked, info.StartsPicked)) return false;
+            bool planted = crop != 0 || (info.Kinds & SleepKind.Vine) != 0;
+            if (!regrows || (!planted && !span.Wild) || !data.GetBool(ZDOVars.s_picked, info.StartsPicked)) return false;
             // Vanilla reads 1 as "ready now", so a running timer stops at 2.
-            return Rewind(data, ZDOVars.s_pickedTime, span, 2L);
+            return RewindAge(data, ZDOVars.s_pickedTime, span, 2L);
         }
 
         internal static bool Smelter(ZDO data, SleepPrefab info, SleepSpan span)
         {
             bool fueled = info.MaxFuel <= 0 || data.GetFloat(ZDOVars.s_fuel, 0f) > 0f;
-            return fueled && data.GetInt(ZDOVars.s_queued, 0) > 0 && Rewind(data, ZDOVars.s_startTime, span);
+            return fueled && data.GetInt(ZDOVars.s_queued, 0) > 0 && Rewind(data, ZDOVars.s_startTime, span.ExtraTicks);
         }
 
         internal static bool ResourceRoot(ZDO data, SleepPrefab info, SleepSpan span)
         {
-            return Rewind(data, ZDOVars.s_lastTime, span);
+            return Rewind(data, ZDOVars.s_lastTime, span.ExtraTicks);
         }
 
         // Vanilla measures from the later of the two times.
         internal static bool Vine(ZDO data, SleepPrefab info, SleepSpan span)
         {
-            return Rewind(data, ZDOVars.s_plantTime, span) | Rewind(data, ZDOVars.s_growStart, span);
+            return RewindAge(data, ZDOVars.s_plantTime, span) | RewindAge(data, ZDOVars.s_growStart, span);
         }
 
         internal static bool Growup(ZDO data, SleepPrefab info, SleepSpan span)
         {
-            return Rewind(data, ZDOVars.s_spawnTime, span);
+            return RewindAge(data, ZDOVars.s_spawnTime, span);
         }
 
         // Eggs save seconds as a float. 0 means cold.
         internal static bool EggGrow(ZDO data, SleepPrefab info, SleepSpan span)
         {
             float time = data.GetFloat(ZDOVars.s_growStart, 0f);
-            if (span.ExtraSec <= 0.0 || time <= 0f) return false;
-            data.Set(ZDOVars.s_growStart, Math.Max(1f, time - (float)span.ExtraSec));
+            double bonus = span.BonusFor(time);
+            if (bonus <= 0.0 || time <= 0f) return false;
+            float next = Math.Max(1f, time - (float)bonus);
+            if (next >= time) return false;
+            data.Set(ZDOVars.s_growStart, next);
             return true;
         }
 
         internal static bool Procreation(ZDO data, SleepPrefab info, SleepSpan span)
         {
-            return Rewind(data, ZDOVars.s_pregnant, span);
+            return RewindAge(data, ZDOVars.s_pregnant, span);
         }
     }
 
-    // Advances saved objects that no peer is simulating. Runs only on the server.
+    // Advances saved objects that no peer is actively simulating. Runs only on the server.
     internal static class SleepUnloaded
     {
         private static readonly System.Reflection.FieldInfo Objects = AccessTools.Field(typeof(ZDOMan), "m_objectsByID");
@@ -195,20 +212,36 @@ namespace ValheimQoL
         {
             int count = 0;
             if (span.ExtraTicks <= 0L) return count;
+            bool logged = false;
             foreach (var data in ((Dictionary<ZDOID, ZDO>)Objects.GetValue(ZDOMan.instance)).Values)
-            {
-                var info = SleepIndex.Find(data);
-                if (info != null && !IsLoaded(data) && SleepTimers.Advance(data, info, span)) ++count;
-            }
+                if (TryAdvance(data, span, ref logged)) ++count;
             return count;
         }
 
-        // An owner that teleported or disconnected keeps its name on the saved data.
-        // Only a connected owner that is still nearby will advance the object itself.
+        private static bool TryAdvance(ZDO data, SleepSpan span, ref bool logged)
+        {
+            try
+            {
+                var info = SleepIndex.Find(data);
+                if (info == null || IsLoaded(data) || !SleepTimers.Advance(data, info, span)) return false;
+                data.Set(SleepTimers.LastSleepKey, span.Token);
+                SleepLoaded.SyncUnowned(data, info);
+                return true;
+            }
+            catch (Exception error)
+            {
+                if (!logged) { logged = true; Plugin.Log.LogError(error); }
+                return false;
+            }
+        }
+
+        // Outer loaded sectors (beyond 96 m) have no owner, and stale owners may have
+        // left the area or disconnected. Only an active local or connected owner runs SleepLoaded.
         private static bool IsLoaded(ZDO data)
         {
-            if (ZNetScene.instance.HaveInstance(data)) return true;
-            var peer = data.HasOwner() ? ZNet.instance.GetPeer(data.GetOwner()) : null;
+            if (!data.HasOwner()) return false;
+            if (data.IsOwner() && ZNetScene.instance.HaveInstance(data)) return true;
+            var peer = ZNet.instance.GetPeer(data.GetOwner());
             return peer != null && ZNetScene.InActiveArea(data.GetPosition(), peer.GetRefPos());
         }
     }

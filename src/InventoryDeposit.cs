@@ -39,9 +39,10 @@ namespace ValheimQoL
             Bind<Action<InventoryGui, Item, Inventory, int>>("SetupDragItem");
 
         private static readonly List<NearbyChest> Pending = new List<NearbyChest>();
-        private static readonly HashSet<Item> Snapshot = new HashSet<Item>();
+        private static readonly Dictionary<Item, int> Snapshot = new Dictionary<Item, int>();
         private static int total, moved, updated, skipped, waits, nearby, openFrames, generation;
         private static float deadline, nextRequest, nextScan, pausedUntil;
+        private static bool inTransfer, deferredCancel;
 
         private static T Bind<T>(string method) where T : class
         {
@@ -81,6 +82,7 @@ namespace ValheimQoL
 
         private static void AbortFault(InventoryGui gui, Player player, Exception error)
         {
+            inTransfer = deferredCancel = false;
             generation++;
             if (waits > 0) BuildIntent.Deposit.Clear();
             Pending.Clear();
@@ -103,9 +105,10 @@ namespace ValheimQoL
         [HarmonyPrefix, HarmonyPatch(typeof(InventoryGui), "Hide")]
         private static void Close()
         {
-            Cancel();
+            if (inTransfer) deferredCancel = true;
+            else Cancel();
             generation++;
-            Snapshot.Clear();
+            if (!inTransfer) Snapshot.Clear();
             DepositHint.Hide();
             nextScan = 0f;
             openFrames = 0;
@@ -121,6 +124,7 @@ namespace ValheimQoL
         [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "StopAll")]
         private static void EndSession()
         {
+            inTransfer = deferredCancel = false;
             Close();
             DepositHint.Destroy();
             pausedUntil = 0f;
@@ -143,7 +147,7 @@ namespace ValheimQoL
             if (OverlayBlocked(gui, splitting, craftTimer, dragItem)) { DepositHint.Hide(); return; }
             if (openFrames > 1 && !wasBlocked && TriggerPressed()) Press(gui, player, openChest);
             else if (Pending.Count > 0) Continue(gui, player, openChest);
-            ShowHint(gui, player, openChest);
+            if (openFrames > 0) ShowHint(gui, player, openChest);
         }
 
         private static bool SupportedKey()
@@ -234,12 +238,12 @@ namespace ValheimQoL
             total = chests.Count;
             foreach (var target in chests)
             {
-                if (active != generation) return;
+                if (active != generation) break;
                 if (target.View.IsOwner() && QuickDeposit.Synced(target.Chest, target.View))
                     Transfer(gui, player, target, active);
                 else Pending.Add(target);
             }
-            if (active != generation) return;
+            if (CompleteDeferred(player) || active != generation) return;
             Refresh(gui, player, 0);
             if (Pending.Count == 0 || !QuickDeposit.HasDepositableItems(player, Snapshot)) Finish(player);
             else Await();
@@ -267,10 +271,19 @@ namespace ValheimQoL
         {
             int active = generation, before = moved;
             SettlePending(gui, player, openChest, active);
-            if (active != generation) return;
+            if (CompleteDeferred(player) || active != generation) return;
             Refresh(gui, player, before);
             if (Pending.Count == 0 || !QuickDeposit.HasDepositableItems(player, Snapshot)) Finish(player);
             else RequestPending();
+        }
+
+        private static bool CompleteDeferred(Player player)
+        {
+            if (!deferredCancel) return false;
+            deferredCancel = false;
+            if (Pending.Count > 0) Cancel();
+            else Finish(player);
+            return true;
         }
 
         private static void SettlePending(InventoryGui gui, Player player, Container openChest, int active)
@@ -279,10 +292,7 @@ namespace ValheimQoL
             {
                 if (active != generation) return;
                 if (Settle(gui, player, Pending[i], openChest, active))
-                {
-                    if (active != generation) return;
                     Pending.RemoveAt(i);
-                }
                 else i++;
             }
         }
@@ -312,9 +322,15 @@ namespace ValheimQoL
         {
             // Like vanilla Place Stacks, let go of a dragged stack before it can leave the backpack.
             SetDrag(gui, null, null, 1);
-            int count = QuickDeposit.DepositNearby(player, target.Chest, target.View,
-                () => active == generation && BuildChests.CanDeposit(target, player, Plugin.InventoryDepositRange),
-                Snapshot);
+            inTransfer = true;
+            int count = 0;
+            try
+            {
+                count = QuickDeposit.DepositNearby(player, target.Chest, target.View,
+                    () => active == generation && BuildChests.CanDeposit(target, player, Plugin.InventoryDepositRange),
+                    Snapshot);
+            }
+            finally { inTransfer = false; }
             if (count <= 0) return;
             moved += count;
             updated++;
@@ -337,9 +353,11 @@ namespace ValheimQoL
         private static void Expire()
         {
             var view = Pending[0].View;
+            bool valid = view && view.IsValid();
             skipped += Pending.Count;
-            Diagnostics.Event(DiagEvent.AccessTimeout, 3, view.GetZDO().GetPrefab(),
-                (int)Math.Min(60000f, (Time.unscaledTime - deadline + Patience) * 1000f), view.IsOwner() ? 2 : 1);
+            Diagnostics.Event(DiagEvent.AccessTimeout, 3, valid ? view.GetZDO().GetPrefab() : 0,
+                (int)Math.Min(60000f, (Time.unscaledTime - deadline + Patience) * 1000f),
+                valid && view.IsOwner() ? 2 : 1);
         }
 
         private static void Finish(Player player)

@@ -70,24 +70,28 @@ time, because the world clock never changes.
 | --- | --- | --- |
 | `SleepProgressScale` | 3 | Multiplies the skipped time, 1 to 10. The server's value applies to everyone. |
 | `SleepProgressMaxSeconds` | 1800 | Most progress one sleep can give, 540 to 7200 seconds. The server's value applies to everyone. |
-| `SleepProgressWildPickables` | `false` | Also regrows wild bushes, mushrooms and vine grapes. The server's value applies to everyone. |
-| `SleepProgressGuardianPower` | `true` | Shortens your own Forsaken Power cooldown. |
+| `SleepProgressWildPickables` | `false` | Also regrows wild bushes and mushrooms. The server's value applies to everyone. |
+| `SleepProgressGuardianPower` | `true` | Shortens Forsaken Power cooldown for players who slept in bed. The server setting enables it; clients can opt out locally. |
 
-- Progress covers crops, saplings, vines, planted pickables, beehives,
-  fermenters, smelters, kilns and similar machines, sap collectors, ancient
-  roots, eggs, young animals and pregnancies, both near players and far away.
+- Progress covers crops, saplings, vines and vineberries, planted pickables,
+  beehives, fermenters, smelters, kilns and similar machines, sap collectors,
+  ancient roots, eggs, young animals and pregnancies, both near players
+  (including outer loaded sectors beyond 96 m) and far away.
 - Taming and breeding move forward only near players, and only for as long as
-  the animal's last meal lasts. Alerted animals make no progress.
-- Machines use their normal fuel and ore. Cold eggs, uncovered fermenters and
-  blocked beehives wait, as they do in the normal game.
-- Beehives and sap collectors keep the time left over after each unit. The
-  normal game drops it. This applies all day while the feature is on.
+  the animal's (and partner's) meal lasts, consuming that meal time so one meal
+  cannot be counted twice. Alerted animals make no progress.
+- Machines use their normal fuel and ore, and sap collectors cap accelerated
+  production to remaining capacity and drainable root sap. Cold eggs, uncovered
+  fermenters (including unloaded barrels last recorded uncovered) and blocked
+  beehives wait, as they do in the normal game.
+- Beehives and sap collectors keep the time left over after each unit while
+  below capacity, and discard excess time once full. This applies all day while
+  the feature is on.
+- Timers started mid-sleep earn bonus proportional to the remaining portion of
+  the night.
 - Food, rested time, fires, cooking stations, dropped items, raids, creature
   spawns, building decay and ward shields keep their normal time.
 - The `sleep` console command does not count as sleeping.
-- In solo and hosted worlds, objects about 96 to 160 m from the host can miss
-  the extra progress. They still get the normal night. Dedicated servers are
-  not affected.
 
 ## Cart handling
 

@@ -60,6 +60,7 @@ namespace ValheimQoL
             DiagnosticWire.Register(__instance, __0);
             ZRpc rpc = __0.m_rpc;
             if (Plugin.SharedMap) MapSync.Register(__instance, __0);
+            if (Plugin.SleepProgress) SleepProgress.Register(__instance, __0);
             if (__instance.IsServer())
             {
                 rpc.Register<string>(Reply, ReceiveVersion);

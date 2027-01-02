@@ -215,6 +215,7 @@ namespace ValheimQoL {
         }
     }
     static class DiagnosticWire {public static void Register(ZNet net,ZNetPeer peer){}}
+    static class SleepProgress {public static void Register(ZNet net,ZNetPeer peer){}}
     static class BuildChests {
         public static readonly List<Container> nearby=new List<Container>();
         public static List<Container> Nearby(Player player,bool paying){return nearby;}

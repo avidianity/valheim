@@ -32,7 +32,7 @@ class ZRpc {
     public void Invoke(string key,object value){last=key;payload=value;}
 }
 class ZNetPeer {public ZRpc m_rpc=new ZRpc();}
-class ZNet : Component {
+class ZNet : MonoBehaviour {
     public enum ConnectionStatus {ErrorVersion}
     public static ZNet instance=new ZNet();
     public bool host=true,dedicated;

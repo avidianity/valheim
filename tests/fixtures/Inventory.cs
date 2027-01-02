@@ -32,7 +32,7 @@ class ItemDrop : Component {
         public class SharedData {
             public string m_name;
             public ItemType m_itemType=ItemType.Material;
-            public float m_food,m_foodStamina,m_foodEitr;
+            public float m_food,m_foodStamina,m_foodEitr,m_timedBlockBonus=2f;
             public int m_maxStackSize=50,m_maxQuality=4;
             public PieceTable m_buildPieces;
         }
@@ -117,8 +117,10 @@ class Humanoid:Character {
     public Attack m_currentAttack,m_previousAttack;
     public float m_attackDrawTime;
     public Item m_hiddenLeftItem,m_hiddenRightItem;
-    public Item rightItem;
+    public Item rightItem,blocker;
+    public bool noBlocker;
     public Item GetRightItem(){return rightItem;}
+    public Item GetCurrentBlocker(){return noBlocker?null:(blocker??rightItem??new Item());}
     public Vector3 GetAimDir(Vector3 fromPoint){return lookDir;}
 }
 class Player:Humanoid {

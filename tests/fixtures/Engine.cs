@@ -82,7 +82,8 @@ namespace UnityEngine
         public static Vector2 operator +(Vector2 a,Vector2 b){return new Vector2(a.x+b.x,a.y+b.y);}
         public static Vector2 operator *(float k,Vector2 v){return new Vector2(v.x*k,v.y*k);}
     }
-    class MonoBehaviour : Component {}
+    class MonoBehaviour : Component { public bool enabled=true; }
+    class SerializeField : Attribute {}
     class DefaultExecutionOrder : Attribute { public DefaultExecutionOrder(int order){} }
     enum HumanBodyBones { Spine, Chest, UpperChest }
     struct AnimatorStateInfo

@@ -588,52 +588,52 @@ namespace ValheimQoL
         {
             int limit = RemainingLimit(item, limits);
             if (limit <= 0) return;
-            int stackBefore = item.m_stack;
-            if (limit >= stackBefore) MoveStack(bag, chest, item, writable);
-            else MoveCapped(bag, chest, item, limit, writable);
-            if (limits == null) return;
-            int taken = bag.ContainsItem(item) ? Math.Max(0, stackBefore - item.m_stack) : stackBefore;
-            limits[item] = Math.Max(0, limits[item] - taken);
+            int transferred = limit >= item.m_stack ? MoveStack(bag, chest, item, writable) :
+                MoveCapped(bag, chest, item, limit, writable);
+            if (limits != null && transferred > 0)
+                limits[item] = Math.Max(0, limits[item] - transferred);
         }
 
         // Defer chest.m_onChanged until MoveItemToThis finishes removing from bag,
         // so a destination callback exception cannot leave a duplicated stack, and
         // run it in finally so a source callback exception still persists the chest.
-        private static void RunMove(Inventory chest, Action move)
+        private static int RunMove(Inventory chest, Action move)
         {
             var onChanged = chest.m_onChanged;
             int before = chest.CountItems(null, -1, true);
+            int added = 0;
             chest.m_onChanged = null;
-            try { move(); }
+            try
+            {
+                move();
+                added = Math.Max(0, chest.CountItems(null, -1, true) - before);
+            }
             finally
             {
                 chest.m_onChanged = onChanged;
-                if (onChanged != null && chest.CountItems(null, -1, true) != before) onChanged();
+                if (onChanged != null && (added > 0 || chest.CountItems(null, -1, true) != before)) onChanged();
             }
+            return added;
         }
 
         // Inventory callbacks can move another stack or close access between
         // transfers. Vanilla adds to the destination before debiting the bag.
-        private static void MoveStack(Inventory bag, Inventory chest, Item item, Func<bool> writable)
+        private static int MoveStack(Inventory bag, Inventory chest, Item item, Func<bool> writable)
         {
             if (chest.GetEmptySlots() > 0)
-            {
-                if (writable() && bag.ContainsItem(item))
-                    RunMove(chest, () => chest.MoveItemToThis(bag, item));
-                return;
-            }
-            FillPartialStacks(bag, chest, item, writable, item.m_stack);
+                return writable() && bag.ContainsItem(item) ? RunMove(chest, () => chest.MoveItemToThis(bag, item)) : 0;
+            return FillPartialStacks(bag, chest, item, writable, item.m_stack);
         }
 
-        private static void MoveCapped(Inventory bag, Inventory chest, Item item, int limit, Func<bool> writable)
+        private static int MoveCapped(Inventory bag, Inventory chest, Item item, int limit, Func<bool> writable)
         {
-            limit = FillPartialStacks(bag, chest, item, writable, limit);
-            if (limit <= 0 || item.m_stack <= 0) return;
-            if (!writable() || !bag.ContainsItem(item)) return;
+            int moved = FillPartialStacks(bag, chest, item, writable, limit);
+            int rest = limit - moved;
+            if (rest <= 0 || item.m_stack <= 0 || !writable() || !bag.ContainsItem(item)) return moved;
             int x, y;
-            if (!FindEmptySlot(chest, out x, out y)) return;
-            int count = Math.Min(limit, item.m_stack);
-            RunMove(chest, () => chest.MoveItemToThis(bag, item, count, x, y));
+            if (!FindEmptySlot(chest, out x, out y)) return moved;
+            int count = Math.Min(rest, item.m_stack);
+            return moved + RunMove(chest, () => chest.MoveItemToThis(bag, item, count, x, y));
         }
 
         private static bool FindEmptySlot(Inventory chest, out int x, out int y)
@@ -650,17 +650,17 @@ namespace ValheimQoL
         {
             // A full grid can still absorb partial stacks. The generic move
             // attempts to place the remainder in slot (-1,-1) and logs a warning.
+            int moved = 0;
             foreach (var stack in chest.GetAllItems().ToArray())
             {
                 int room = stack.m_shared.m_maxStackSize - stack.m_stack;
                 if (room <= 0 || !CanMerge(stack, item)) continue;
-                if (!writable() || !bag.ContainsItem(item) || !chest.ContainsItem(stack)) return 0;
-                int count = Math.Min(room, Math.Min(limit, item.m_stack));
-                RunMove(chest, () => chest.MoveItemToThis(bag, item, count, stack.m_gridPos.x, stack.m_gridPos.y));
-                limit -= count;
-                if (limit <= 0 || item.m_stack <= 0) return limit;
+                if (!writable() || !bag.ContainsItem(item) || !chest.ContainsItem(stack)) return moved;
+                int count = Math.Min(room, Math.Min(limit - moved, item.m_stack));
+                moved += RunMove(chest, () => chest.MoveItemToThis(bag, item, count, stack.m_gridPos.x, stack.m_gridPos.y));
+                if (moved >= limit || item.m_stack <= 0) return moved;
             }
-            return limit;
+            return moved;
         }
 
         private static bool CanMerge(Item stack, Item item)

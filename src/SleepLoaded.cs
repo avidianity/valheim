@@ -55,11 +55,28 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(Fermenter), "UpdateCover")]
         private static void RecordCover(ZNetView ___m_nview, bool ___m_exposed, bool ___m_hasRoof)
         {
-            if (!___m_nview || !___m_nview.IsValid() || !___m_nview.IsOwner()) return;
+            if (!FeatureHandshake.SleepProgressAllowed || !Owned(___m_nview)) return;
             var data = ___m_nview.GetZDO();
             bool sheltered = !___m_exposed && ___m_hasRoof;
             if (data.GetBool(SleepTimers.ShelteredKey, true) != sheltered)
                 data.Set(SleepTimers.ShelteredKey, sheltered);
+        }
+
+        // Refresh cached timestamps when an outer-sector instance gains ownership after a server rewind.
+        [HarmonyPrefix, HarmonyPatch(typeof(Pickable), "UpdateRespawn")]
+        private static void SyncPickableCache(ZNetView ___m_nview, ref long ___m_pickedTime)
+        {
+            if (!FeatureHandshake.SleepProgressAllowed || !Owned(___m_nview)) return;
+            long saved = ___m_nview.GetZDO().GetLong(ZDOVars.s_pickedTime, 0L);
+            if (saved > 0L && (___m_pickedTime == 0L || saved < ___m_pickedTime)) ___m_pickedTime = saved;
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Vine), "UpdateGrow")]
+        private static void SyncVineCache(ZNetView ___m_nview, ref long ___m_plantTime)
+        {
+            if (!FeatureHandshake.SleepProgressAllowed || !Owned(___m_nview)) return;
+            long saved = ___m_nview.GetZDO().GetLong(ZDOVars.s_plantTime, 0L);
+            if (saved > 0L && (___m_plantTime == 0L || saved < ___m_plantTime)) ___m_plantTime = saved;
         }
 
         internal static int Run(SleepSpan span)
@@ -67,12 +84,17 @@ namespace ValheimQoL
             int count = 0;
             bool logged = false;
             RemoteDrained.Clear();
+            SleepAnimals.BeginPass();
             try
             {
-                foreach (var view in Snapshot())
+                foreach (var view in Snapshot(ref logged))
                     if (TryAdvance(view, span, ref logged)) ++count;
             }
-            finally { RemoteDrained.Clear(); }
+            finally
+            {
+                SleepAnimals.EndPass();
+                RemoteDrained.Clear();
+            }
             return count;
         }
 
@@ -95,18 +117,28 @@ namespace ValheimQoL
         }
 
         // Growing and hatching replace objects, so never walk the live table.
-        private static List<ZNetView> Snapshot()
+        private static List<ZNetView> Snapshot(ref bool logged)
         {
             var views = new List<ZNetView>();
             foreach (var entry in (Dictionary<ZDO, ZNetView>)Instances.GetValue(ZNetScene.instance))
+                TryCollect(entry.Key, entry.Value, views, ref logged);
+            return views;
+        }
+
+        private static void TryCollect(ZDO data, ZNetView view, List<ZNetView> views, ref bool logged)
+        {
+            try
             {
-                var info = SleepIndex.Find(entry.Key);
-                if (info == null) continue;
+                var info = SleepIndex.Find(data);
+                if (info == null) return;
                 // Roots refill before the collectors that drain them.
                 bool first = (info.Kinds & SleepKind.ResourceRoot) != 0;
-                views.Insert(first ? 0 : views.Count, entry.Value);
+                views.Insert(first ? 0 : views.Count, view);
             }
-            return views;
+            catch (Exception error)
+            {
+                if (!logged) { logged = true; Plugin.Log.LogError(error); }
+            }
         }
 
         private static bool TryAdvance(ZNetView view, SleepSpan span, ref bool logged)
@@ -123,16 +155,22 @@ namespace ValheimQoL
 
         private static bool Advance(ZNetView view, SleepSpan span)
         {
-            if (!Owned(view) || view.GetZDO().GetLong(SleepTimers.LastSleepKey, 0L) == span.Token) return false;
+            if (!Owned(view) || view.GetZDO().GetLong(SleepTimers.LastSleepKey, 0L) >= span.Token) return false;
             bool changed = false;
-            foreach (var step in Steps)
+            try
             {
-                // Check again each time because a step can replace the object.
-                if (!Owned(view)) break;
-                var info = SleepIndex.Find(view.GetZDO());
-                if ((info.Kinds & step.Key) != 0) changed |= step.Value(view, info, span);
+                foreach (var step in Steps)
+                {
+                    // Check again each time because a step can replace the object.
+                    if (!Owned(view)) break;
+                    var info = SleepIndex.Find(view.GetZDO());
+                    if ((info.Kinds & step.Key) != 0) changed |= step.Value(view, info, span);
+                }
             }
-            if (changed && view && view.IsValid()) view.GetZDO().Set(SleepTimers.LastSleepKey, span.Token);
+            finally
+            {
+                if (changed && view && view.IsValid()) view.GetZDO().Set(SleepTimers.LastSleepKey, span.Token);
+            }
             return changed;
         }
 
@@ -200,18 +238,18 @@ namespace ValheimQoL
             return changed;
         }
 
-        // Cap accelerated elapsed time to remaining collector capacity and strictly
-        // drainable root units (ResourceRoot.CanDrain requires level > amount).
+        // SapCollector.UpdateTick is patched by SleepRemainder.CapSap to enforce strict
+        // collector capacity and drainable root units on every tick, loaded or delayed.
         private static bool AdvanceSap(ZNetView view, SleepPrefab info, SleepSpan span)
         {
+            if (span.ExtraSec <= 0.0) return false;
             var collector = view.GetComponent<SapCollector>();
-            if (span.ExtraSec <= 0.0 || collector.m_secPerUnit <= 0f) return false;
+            int before = SapLevel(collector);
             var root = ResolveRoot(collector);
             if (!root) return false;
-            int room = collector.m_maxLevel - SapLevel(collector);
-            int maxUnits = Math.Min(room, DrainableUnits(root));
-            if (maxUnits <= 0 || !PrepareSapWindow(view.GetZDO(), collector, info, span, maxUnits, room)) return false;
-            int before = SapLevel(collector);
+            TrackRemoteDrain(root, SapLevel(collector) - before);
+            if (DrainableUnits(root) <= 0 || !SleepTimers.Collector(view.GetZDO(), info, span)) return false;
+            before = SapLevel(collector);
             UpdateSap(collector);
             TrackRemoteDrain(root, SapLevel(collector) - before);
             return true;
@@ -224,28 +262,13 @@ namespace ValheimQoL
             return root;
         }
 
-        private static int DrainableUnits(ResourceRoot root)
+        // ResourceRoot.CanDrain requires strict level > amount.
+        internal static int DrainableUnits(ResourceRoot root)
         {
             int pending;
             RemoteDrained.TryGetValue(root, out pending);
             float available = root.GetLevel() - pending;
             return available > 1f ? (int)Math.Ceiling(available) - 1 : 0;
-        }
-
-        private static bool PrepareSapWindow(ZDO data, SapCollector collector, SleepPrefab info,
-            SleepSpan span, int maxUnits, int room)
-        {
-            long nowTicks = ZNet.instance.GetTime().Ticks;
-            long lastTicks = data.GetLong(ZDOVars.s_lastTime, 0L);
-            if (lastTicks < 1L) return false;
-            double already = Math.Max(0.0, TimeSpan.FromTicks(nowTicks - lastTicks).TotalSeconds);
-            double product = data.GetFloat(ZDOVars.s_product, 0f);
-            double capTotal = (maxUnits + (maxUnits == room ? 0.5 : 0.001)) * collector.m_secPerUnit;
-            if (product + already + span.ExtraSec <= capTotal)
-                return SleepTimers.Collector(data, info, span);
-            double elapsed = Math.Max(0.0, capTotal - product);
-            data.Set(ZDOVars.s_lastTime, Math.Max(1L, nowTicks - (long)(elapsed * TimeSpan.TicksPerSecond)));
-            return true;
         }
 
         private static void TrackRemoteDrain(ResourceRoot root, int gained)

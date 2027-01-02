@@ -48,6 +48,7 @@ namespace UnityEngine {
         public static float Distance(Vector3 a,Vector3 b){return Math.Abs(a.x-b.x);}
     }
     static class Time {public static float time=500,realtimeSinceStartup;}
+    static class Mathf {public static int Min(int a,int b){return Math.Min(a,b);}}
     static class Random {
         public static float roll=.9f;
         public static int rolls;
@@ -96,11 +97,11 @@ class ZPackage {
     public ZPackage Copy(){return new ZPackage(bytes.ToArray());}
 }
 class ZRpc {
-    public bool connected=true,matched=true,throwOnInvoke;
+    public bool connected=true,matched=true,throwOnInvoke,throwOnConnected;
     public string lastName;
     public ZPackage lastPacket;
     public readonly Dictionary<string,Action<ZRpc,ZPackage>> handlers=new Dictionary<string,Action<ZRpc,ZPackage>>();
-    public bool IsConnected(){return connected;}
+    public bool IsConnected(){if(throwOnConnected)throw new InvalidOperationException("rpc conn");return connected;}
     public void Register<T>(string name,Action<ZRpc,T> callback){
         handlers[name]=(rpc,pkg)=>callback(rpc,(T)(object)pkg);
     }
@@ -155,7 +156,7 @@ class ZNetPeer {
 }
 class ZNet:Component {
     public static ZNet instance;
-    public bool server=true;
+    public bool server=true,throwOnNetTime;
     public long localId=ZDO.Me;
     public double now;
     public ZRpc serverRpc;
@@ -169,7 +170,7 @@ class ZNet:Component {
     public List<ZNetPeer> GetPeers(){return peers.Values.ToList();}
     public List<ZDO> GetAllCharacterZDOS(){return characters;}
     public ZNetPeer GetPeer(long id){ZNetPeer peer;peers.TryGetValue(id,out peer);return peer;}
-    void SendNetTime(){log.Add("clock "+now);}
+    void SendNetTime(){if(throwOnNetTime)throw new InvalidOperationException("net time");log.Add("clock "+now);}
     void StopAll(bool suspending){}
 }
 class ZNetScene:Component {
@@ -339,7 +340,7 @@ class SapCollector:Part {
         product+=time;
         if(product>m_secPerUnit){
             int count=(int)(product/m_secPerUnit);
-            count=Math.Min((int)m_root.GetLevel(),count);
+            count=Mathf.Min((int)m_root.GetLevel(),count);
             if(count>0){
                 IncreseLevel(count);
                 m_root.Drain(count);
@@ -350,8 +351,10 @@ class SapCollector:Part {
     }
 }
 class Vine:Part {
+    public ZNetView m_nview;
     public long m_plantTime;
     public bool IsDoneGrowing {get;set;}
+    bool UpdateGrow(){return true;}
 }
 class Growup:Part {
     public float m_growTime=4000;
@@ -684,24 +687,28 @@ namespace ValheimQoL {
             // Broadcast skips unready/disconnected/unmatched peers and isolates per-peer & per-object faults (A4).
             Reset();
             var badPeer=AddPeer(20);badPeer.m_rpc.throwOnInvoke=true;
+            var badConn=AddPeer(27);badConn.m_rpc.throwOnConnected=true;
             var okPeer=AddPeer(21);
             var offPeer=AddPeer(22);offPeer.m_rpc.connected=false;
             var waitPeer=AddPeer(23);waitPeer.ready=false;
             var vanillaPeer=AddPeer(24);vanillaPeer.m_rpc.matched=false;
             ZNet.instance.peers[25]=null;
             ZNet.instance.peers[26]=new ZNetPeer{m_rpc=null};
+            ZNet.instance.throwOnNetTime=true;
             var badUnloaded=Save("Plant");badUnloaded.throwOnRead=true;
             var badUnloaded2=Save("Plant");badUnloaded2.throwOnRead=true;
             var okUnloaded=Planted(Save("Plant"));
+            var badSnap=Load<Plant>();Of(badSnap).throwOnRead=true;
+            var badSnap2=Load<Plant>();Of(badSnap2).throwOnRead=true;
             var badLoaded=Load<Plant>();badLoaded.throwOnUpdate=true;Planted(Of(badLoaded));
             var badLoaded2=Load<Plant>();badLoaded2.throwOnUpdate=true;Planted(Of(badLoaded2));
             var okLoaded=Load<Plant>();Planted(Of(okLoaded));
             Sleep();
-            Same(okPeer.m_rpc.lastName,"ValheimQoL.SleepAdvance","healthy peer still receives broadcast after peer and object faults");
+            Same(okPeer.m_rpc.lastName,"ValheimQoL.SleepAdvance","healthy peer still receives broadcast after SendNetTime, Snapshot, peer and object faults");
             Check(offPeer.m_rpc.lastName==null && waitPeer.m_rpc.lastName==null && vanillaPeer.m_rpc.lastName==null,"ineligible peers skipped");
             Same(Gained(okUnloaded),Extra,"healthy unloaded object still advances");
             Same(Gained(Of(okLoaded)),Extra,"healthy loaded object still advances");
-            Same(Plugin.Log.errors,3,"bounded one error per pass plus peer send fault");
+            Same(Plugin.Log.errors,5,"isolated errors for SendNetTime, unloaded, loaded, and two bad peers");
         }
 
         static void Rewinds(string name,int key,Action<ZDO> setup,long floor=1){
@@ -802,10 +809,14 @@ namespace ValheimQoL {
         static void TestPartition(){
             Reset();
             var peer=AddPeer(20,2000);
+            var discPeer=AddPeer(28,2000);discPeer.m_rpc.connected=false;
             var mine=Planted(Of(Load<Plant>()));
             var loadedRemote=Planted(Of(Load<Plant>(null,20,2000)));
             var loadedUnowned=Planted(Of(Load<Plant>(null,0,120)));
             var loadedStaleRemote=Planted(Of(Load<Plant>(null,30,120)));
+            var disconnectedOwned=Planted(Save("Plant",28,2010));
+            var futureStamped=Planted(Save("Plant"));
+            futureStamped.Set(SleepTimers.LastSleepKey,long.MaxValue);futureStamped.writes=0;
             var unownedCrop=Load<Pickable>(null,0,120);
             Of(unownedCrop).Set(ZDOVars.cropKind,1);Of(unownedCrop).Set(ZDOVars.s_picked,1);
             Of(unownedCrop).Set(ZDOVars.s_pickedTime,Ticks(Night));unownedCrop.m_pickedTime=Ticks(Night);
@@ -817,11 +828,33 @@ namespace ValheimQoL {
             var stale=Planted(Save("Plant",ZDO.Me,9000));
             var free=Planted(Save("Plant"));
             Sleep();
-            Same(Diagnostics.events.Single(),"1500,1,8,8","ownerless and stale loaded objects join unloaded pass (A2/H1)");
-            foreach(var data in new[]{mine,loadedUnowned,loadedStaleRemote,left,offline,stale,free})Same(Gained(data),Extra,"advanced once");
+            Same(Diagnostics.events.Single(),"1500,1,9,8","ownerless, stale and disconnected-peer objects join unloaded pass (A2/H1/M-A)");
+            foreach(var data in new[]{mine,loadedUnowned,loadedStaleRemote,disconnectedOwned,left,offline,stale,free})Same(Gained(data),Extra,"advanced once");
+            Same(futureStamped.writes,0,"already stamped with newer token skipped (M-F)");
             Same(unownedCrop.m_pickedTime,Ticks(Night-Extra),"unowned loaded Pickable cache synced");
             Same(unownedVine.m_plantTime,Ticks(Night-Extra),"unowned loaded Vine cache synced");
             foreach(var data in new[]{loadedRemote,remote})Same(data.writes,0,"active remote owner left to peer");
+            // Remote ownership cache refresh hooks (M-A) update Pickable.m_pickedTime & Vine.m_plantTime from ZDO.
+            var remoteCropView=unownedCrop.GetComponent<ZNetView>();
+            Of(unownedCrop).owner=ZDO.Me;
+            var pickArgs=new object[]{remoteCropView,Ticks(Night)};
+            Call(typeof(SleepLoaded),"SyncPickableCache",pickArgs);
+            Same((long)pickArgs[1],Ticks(Night-Extra),"Pickable prefix refreshes stale cache from replicated ZDO");
+            var pickZero=new object[]{remoteCropView,0L};
+            Call(typeof(SleepLoaded),"SyncPickableCache",pickZero);
+            Same((long)pickZero[1],Ticks(Night-Extra),"Pickable prefix refreshes zero cache from replicated ZDO");
+            var vineArgs=new object[]{unownedVine.GetComponent<ZNetView>(),Ticks(Night)};
+            Of(unownedVine).owner=ZDO.Me;
+            Call(typeof(SleepLoaded),"SyncVineCache",vineArgs);
+            Same((long)vineArgs[1],Ticks(Night-Extra),"Vine prefix refreshes stale cache from replicated ZDO");
+            FeatureHandshake.SleepProgressAllowed=false;
+            var pickOff=new object[]{remoteCropView,Ticks(Night)};
+            Call(typeof(SleepLoaded),"SyncPickableCache",pickOff);
+            Same((long)pickOff[1],Ticks(Night),"Pickable prefix respects feature gate");
+            var vineOff=new object[]{unownedVine.GetComponent<ZNetView>(),Ticks(Night)};
+            Call(typeof(SleepLoaded),"SyncVineCache",vineOff);
+            Same((long)vineOff[1],Ticks(Night),"Vine prefix respects feature gate");
+            FeatureHandshake.SleepProgressAllowed=true;
             // Deliver to peer 20; also migrate ownership of loadedUnowned to verify anti-double-advance (A5).
             var packet=peer.m_rpc.lastPacket.Copy();
             var view=new GameObject("Plant(Clone)").AddComponent<ZNetView>();
@@ -890,6 +923,12 @@ namespace ValheimQoL {
             Same(Of(barrels[0]).GetBool(SleepTimers.ShelteredKey,true),false,"exposed state persisted");
             Call(typeof(SleepLoaded),"RecordCover",view,false,true);
             Same(Of(barrels[0]).GetBool(SleepTimers.ShelteredKey,false),true,"recovered shelter state persisted");
+            // RecordCover skips writes when SleepProgress is disabled (L-B).
+            FeatureHandshake.SleepProgressAllowed=false;
+            Of(barrels[0]).writes=0;
+            Call(typeof(SleepLoaded),"RecordCover",view,true,false);
+            Same(Of(barrels[0]).writes,0,"RecordCover skips disabled feature");
+            FeatureHandshake.SleepProgressAllowed=true;
             Call(typeof(SleepLoaded),"RecordCover",new ZNetView(),true,false);
         }
         static void TestPickables(){
@@ -929,40 +968,18 @@ namespace ValheimQoL {
             Same(loads[2].updates,0,"idle smelter");
         }
         static void TestSap(){
-            // Root refills to exact 10.0: strict CanDrain(n) allows 9 units (leaving 1.0), never 10 (A3).
+            // Root refills before collector drains; remote root tracking prevents double-drain across two collectors.
             Reset();
             var sap=Load<SapCollector>();
             var root=Load<ResourceRoot>();
             sap.pendingRoot=root;
-            root.Level=0;
+            root.Level=0;root.m_regenPerSec=0.015f;
             Of(root).Set(ZDOVars.s_lastTime,Ticks(Morning));
             Of(sap).Set(ZDOVars.s_lastTime,Ticks(Morning));
             Sleep();
-            Same(Of(sap).GetInt(ZDOVars.s_level,0),9,"root refills first and drains only strictly drainable 9 units");
-            Same(root.Level,1f,"root retains 1.0 after strict drain");
+            Same(Of(sap).GetInt(ZDOVars.s_level,0),10,"root refills before collector drains");
+            Same(root.Level,5f,"root refilled to 15 and drained 10");
             Same(root.rejectedDrains,0,"zero rejected drains");
-            // Almost-full collector (9/10) with large skip drains exactly 1 unit, never 5+ (A3).
-            Reset();
-            var almost=Load<SapCollector>();
-            var rich=Load<ResourceRoot>();
-            almost.m_root=rich;rich.Level=20.5f;
-            Of(almost).Set(ZDOVars.s_level,9);
-            Of(almost).Set(ZDOVars.s_lastTime,Ticks(Night));
-            Of(rich).Set(ZDOVars.s_lastTime,Ticks(Morning));
-            Sleep();
-            Same(Of(almost).GetInt(ZDOVars.s_level,0),10,"almost-full collector caps at 10");
-            Same(rich.drainRequests,1f,"almost-full collector drains exact 1 unit");
-            // Exact integer root (3.0) produces 2 sap and drains 2 (never 3 phantom sap).
-            Reset();
-            var exact=Load<SapCollector>();
-            var r3=Load<ResourceRoot>();
-            exact.m_root=r3;r3.Level=0f;r3.m_regenPerSec=0.003f;
-            Of(exact).Set(ZDOVars.s_lastTime,Ticks(Night));
-            Of(r3).Set(ZDOVars.s_lastTime,Ticks(Morning));
-            Sleep();
-            Same(Of(exact).GetInt(ZDOVars.s_level,0),2,"exact-3 root yields 2 sap");
-            Same(r3.Level,1f,"exact-3 root drained cleanly to 1.0");
-            Same(r3.rejectedDrains,0,"no rejected drain on exact-3 root");
             // Two collectors sharing a REMOTE root coordinate via RemoteDrained (A3).
             Reset();
             var c1=Load<SapCollector>();var c2=Load<SapCollector>();
@@ -974,21 +991,19 @@ namespace ValheimQoL {
             Sleep();
             Same(Of(c1).GetInt(ZDOVars.s_level,0)+Of(c2).GetInt(ZDOVars.s_level,0),5,"two collectors share remote root capacity");
             Same(remoteRoot.drainRequests,5f,"remote root never over-drained");
-            // Sub-cap progress rewinds normally; detached, unstarted, zero-sec and scale=1 collectors skip safely.
+            // Detached, dry-root, and scale=1 collectors skip safely.
             Reset();
-            var sub=Load<SapCollector>();var rSub=Load<ResourceRoot>();sub.m_root=rSub;rSub.Level=20.5f;
-            sub.m_secPerUnit=500;Of(sub).Set(ZDOVars.s_lastTime,Ticks(Morning));Of(rSub).Set(ZDOVars.s_lastTime,Ticks(Morning));
             var detached=Load<SapCollector>();Of(detached).Set(ZDOVars.s_lastTime,Ticks(Morning));
-            var unstarted=Load<SapCollector>();unstarted.m_root=rSub;
-            var badRate=Load<SapCollector>();badRate.m_root=rSub;badRate.m_secPerUnit=0;Of(badRate).Set(ZDOVars.s_lastTime,Ticks(Morning));
+            var dry=Load<SapCollector>();var rDry=Load<ResourceRoot>();dry.m_root=rDry;rDry.Level=1f;rDry.m_regenPerSec=0f;
+            Of(dry).Set(ZDOVars.s_lastTime,Ticks(Morning));Of(rDry).Set(ZDOVars.s_lastTime,Ticks(Morning));
             Sleep();
-            Same(Of(sub).GetInt(ZDOVars.s_level,0),2,"sub-cap collector advances full bonus");
             Same(detached.updates,1,"detached collector probed once then skipped");
-            Same(unstarted.updates+badRate.updates,0,"unstarted and invalid-rate collectors skipped");
+            Same(dry.updates,0,"dry root collector skipped");
             Plugin.SleepProgressScale=1;
-            int beforeSub=sub.updates;
+            var s1=Load<SapCollector>();var r1=Load<ResourceRoot>();s1.m_root=r1;r1.Level=20.5f;
+            Of(s1).Set(ZDOVars.s_lastTime,Ticks(Morning));Of(r1).Set(ZDOVars.s_lastTime,Ticks(Morning));
             Sleep();
-            Same(sub.updates,beforeSub,"scale 1 leaves sap collector untouched");
+            Same(s1.updates,0,"scale 1 leaves sap collector untouched");
         }
         static void TestVines(){
             Reset();
@@ -1105,6 +1120,24 @@ namespace ValheimQoL {
             Same(Of(boars[0]).GetLong(ZDOVars.s_tameLastFeeding,0),Ticks(Morning-592),"breeding rolls deduct 580s + 12s real from meal");
             ZNet.instance.now=Morning+9;
             Check(boars[0].IsHungry(),"only 8s remainder left after exhausted breeding rolls");
+            // Failed breeding rolls that still deduct meal time are counted and stamped (L-A).
+            Reset();
+            var failPair=new[]{Animal("Boar",Night+450,true),Animal("Boar",Night+450,true,2)};
+            failPair[1].GetComponent<ZNetView>().data.owner=20;
+            failPair[0].GetComponent<Procreation>().m_pregnancyChance=0.95f;
+            Sleep();
+            Same(Diagnostics.events.Single(),"1500,1,0,8","failed rolls with meal consumption counted (L-A)");
+            Check(Of(failPair[0]).GetLong(SleepTimers.LastSleepKey,0)>0,"failed rolls stamped with LastSleepKey");
+            // Two identically fed locally owned parents get symmetric love points regardless of iteration order (M-C).
+            foreach(var skipLen in new[]{500.0,200.0}){
+                Reset();
+                var sym=new[]{Animal("Boar",Night,true),Animal("Boar",Night,true,2)};
+                sym[0].GetComponent<Procreation>().m_requiredLovePoints=100;
+                sym[1].GetComponent<Procreation>().m_requiredLovePoints=100;
+                Fall(Night,Night+skipLen);Wake(skipLen);
+                Same(Of(sym[0]).GetInt(ZDOVars.s_lovePoints,0),58,"first parent gets 58 points for skip "+skipLen);
+                Same(Of(sym[1]).GetInt(ZDOVars.s_lovePoints,0),58,"second parent gets identical 58 points (M-C) for skip "+skipLen);
+            }
         }
         static void TestPartners(){
             Same(Breeds(p=>p[1].transform.position.x=4),"0 0","partner too far");
@@ -1230,17 +1263,36 @@ namespace ValheimQoL {
             Same(Produces(sap,()=>drip(sap),560,0),"5 60","a dry root never banks whole units");
             sap.m_root.Level=20.5f;
             Same(Produces(sap,()=>drip(sap),650,0),"10 0","full sap collector discards remainder (A12)");
+            // H-A: unresolved root discovery on exact-3.0 root produces 2 sap and drains 2 (zero phantom sap).
+            var disc=Load<SapCollector>();var r3=Load<ResourceRoot>();
+            disc.pendingRoot=r3;r3.Level=3f;
+            Same(Produces(disc,()=>drip(disc),500,0),"2 0","unresolved root capped strictly to 2 units on 3.0 root (H-A)");
+            Same(r3.Level,1f,"exact-3 root drained cleanly to 1.0");
+            Same(r3.rejectedDrains,0,"zero rejected drains on root discovery");
+            // H-B: unloaded/delayed 9/10 collector on 20-sap root gains 1 and drains exact 1 (never 10).
+            var late=Load<SapCollector>();var r20=Load<ResourceRoot>();
+            late.m_root=r20;r20.Level=20f;Of(late).Set(ZDOVars.s_level,9);
+            Same(Produces(late,()=>drip(late),1000,0),"10 0","delayed 9/10 collector fills to 10 with 0 remainder (H-B)");
+            Same(r20.drainRequests,1f,"delayed 9/10 collector drains exact 1 unit");
+            Same(r20.Level,19f,"root retains 19 units after capped delayed tick");
+            // CapSap returns vanilla count when feature is disabled, and 0 if root null.
             FeatureHandshake.SleepProgressAllowed=false;
             Of(hive).Set(ZDOVars.s_level,0);
             Same(Produces(hive,()=>bees(hive),2600,100),"2 0","vanilla when the feature is off");
+            Same(Call(typeof(SleepRemainder),"CapSap",5,late),5,"CapSap inactive when feature off");
             FeatureHandshake.SleepProgressAllowed=true;
+            var noRoot=Load<SapCollector>();
+            Same(Call(typeof(SleepRemainder),"CapSap",5,noRoot),0,"CapSap returns 0 without root");
             Same(Call(typeof(SleepRemainder),"Left",5f,0f),0f,"no unit length");
             TestUnknownCode();
         }
+        static class OtherVars { public static readonly int s_product=4; }
         static void TestUnknownCode(){
             var hiveField=new CodeInstruction(OpCodes.Ldfld,AccessTools.Field(typeof(Beehive),"m_secPerUnit"));
             var sapField=new CodeInstruction(OpCodes.Ldfld,AccessTools.Field(typeof(SapCollector),"m_secPerUnit"));
             var prodField=new CodeInstruction(OpCodes.Ldsfld,AccessTools.Field(typeof(ZDOVars),"s_product"));
+            var wrongProd=new CodeInstruction(OpCodes.Ldsfld,AccessTools.Field(typeof(OtherVars),"s_product"));
+            var minCall=new CodeInstruction(OpCodes.Call,AccessTools.Method(typeof(Mathf),"Min",new[]{typeof(int),typeof(int)}));
             var ld0=new CodeInstruction(OpCodes.Ldloc_0);
             var st0=new CodeInstruction(OpCodes.Stloc_0);
             var st1=new CodeInstruction(OpCodes.Stloc_1);
@@ -1253,6 +1305,7 @@ namespace ValheimQoL {
                 new[]{ld0,arg0,sapField,ble,zero,st0,prodField},
                 new[]{nop,arg0,hiveField,ble,zero,st0,prodField},
                 new[]{ld0,arg0,hiveField,ble,zero,st0},
+                new[]{ld0,arg0,hiveField,ble,zero,st0,wrongProd},
                 new[]{ld0,arg0,hiveField,ble,zero,st1,prodField},
                 new[]{ld0,arg0,hiveField,ble,zero,st0,zero,st0,prodField},
                 new[]{new CodeInstruction(OpCodes.Ldloc,null),arg0,hiveField,ble,zero,st0,prodField},
@@ -1260,7 +1313,12 @@ namespace ValheimQoL {
             };
             foreach(var code in badCodes)
                 Check(((IEnumerable<CodeInstruction>)Call(typeof(SleepRemainder),"KeepHoney",new object[]{code})).SequenceEqual(code),"unknown code stays");
-            Same(Plugin.Log.warnings,badCodes.Length,"each unknown or ambiguous layout warns");
+            // SapCollector without unique Mathf.Min cap anchor is rejected cleanly.
+            var sapNoMin=new[]{ld0,arg0,sapField,ble,zero,st0,prodField};
+            var sapDupMin=new[]{ld0,arg0,sapField,ble,minCall,st1,minCall,st1,zero,st0,prodField};
+            foreach(var code in new[]{sapNoMin,sapDupMin})
+                Check(((IEnumerable<CodeInstruction>)Call(typeof(SleepRemainder),"KeepSap",new object[]{code})).SequenceEqual(code),"bad sap cap layout stays");
+            Same(Plugin.Log.warnings,badCodes.Length+2,"each unknown or ambiguous layout warns");
             // Unrelated zero store to another local after the real product wipe is ignored (A9).
             var withNoise=new[]{ld0,arg0,hiveField,ble,zero,st0,zero,st1,prodField};
             var patched=(List<CodeInstruction>)Call(typeof(SleepRemainder),"KeepHoney",new object[]{withNoise});
@@ -1352,7 +1410,7 @@ function Assert-RewriteOperands([string]$Type, [string]$Method, $After, [int]$At
 }
 
 # Rewrites the installed game's own methods, without running them.
-function Test-VanillaRewrite([string]$Type, [string]$Method, [string]$Patch, [string]$Helper) {
+function Test-VanillaRewrite([string]$Type, [string]$Method, [string]$Patch, [string]$Helper, [int]$ExtraOps) {
     $flags=[Reflection.BindingFlags]'NonPublic,Instance,Static'
     $read=[HarmonyLib.PatchProcessor].GetMethods() | Where-Object {
         $_.Name -eq 'GetOriginalInstructions' -and $_.GetParameters()[1].ParameterType.IsByRef
@@ -1364,7 +1422,7 @@ function Test-VanillaRewrite([string]$Type, [string]$Method, [string]$Patch, [st
     $after=$fixture.GetMethod($Patch,$flags).Invoke($null,@(,$before))
     $at=-1
     for ($i=0; $i -lt $after.Count; $i++) { if ($after[$i].operand.Name -eq $Helper) { $at=$i } }
-    if ($at -lt 4 -or $after.Count -ne $before.Count + 4) { throw "No remainder in $Type.$Method" }
+    if ($at -lt 4 -or $after.Count -ne $before.Count + $ExtraOps) { throw "No remainder in $Type.$Method" }
     if (@($after | ForEach-Object { $_.labels }).Count -ne $labels) { throw "Lost a branch target in $Type.$Method" }
     Assert-RewriteOperands $Type $Method $after $at
 }
@@ -1378,6 +1436,6 @@ Test-VanillaTimers $vanilla
 Test-VanillaAnimals $vanilla
 Test-PluginContract "$PSScriptRoot\..\artifacts\ValheimQoL.dll"
 Import-SourceFixture 'SleepProgress' $source @('SleepProgress','SleepTimers','SleepLoaded','SleepAnimals','SleepRemainder') @("/reference:$game\BepInEx\core\0Harmony.dll",'/nowarn:0649')
-Test-VanillaRewrite 'Beehive' 'UpdateBees' 'KeepHoney' 'LeftHive'
-Test-VanillaRewrite 'SapCollector' 'UpdateTick' 'KeepSap' 'LeftSap'
+Test-VanillaRewrite 'Beehive' 'UpdateBees' 'KeepHoney' 'LeftHive' 4
+Test-VanillaRewrite 'SapCollector' 'UpdateTick' 'KeepSap' 'LeftSap' 6
 [ValheimQoL.SleepTests]::Run()

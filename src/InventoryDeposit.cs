@@ -292,7 +292,9 @@ namespace ValheimQoL
             {
                 if (active != generation) return;
                 if (Settle(gui, player, Pending[i], openChest, active))
-                    Pending.RemoveAt(i);
+                {
+                    if (active == generation || deferredCancel) Pending.RemoveAt(i);
+                }
                 else i++;
             }
         }
@@ -308,6 +310,7 @@ namespace ValheimQoL
                 return true;
             }
             if (!target.View.IsOwner() || !QuickDeposit.Synced(target.Chest, target.View)) return false;
+            if (active != generation) return false;
             Transfer(gui, player, target, active);
             ReleaseTarget(target);
             return true;

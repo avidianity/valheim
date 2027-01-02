@@ -152,6 +152,15 @@ function Assert-UiTranspilerAnchor($name,$type,$il) {
     Assert-UpdateGamepadSequence $start[0] $end[0]
 }
 
+function Assert-SapCapAnchor($name,$il,$unit,$wipe) {
+    $caps = @($il | Where-Object {
+        $_.Offset -gt $unit.Offset -and $_.Offset -lt $wipe.Offset -and
+        $_.OpCode.Name -eq 'call' -and $_.Operand.FullName -eq 'System.Int32 UnityEngine.Mathf::Min(System.Int32,System.Int32)' -and
+        $_.Next.OpCode.Name -like 'stloc*'
+    })
+    if ($caps.Count -ne 1) { throw "Review sap production cap in $name" }
+}
+
 # The last "= 0" must clear the same local that is compared with m_secPerUnit.
 function Assert-RemainderAnchor($name,$il) {
     $unit = @($il | Where-Object { $_.OpCode.Name -eq 'ldfld' -and $_.Operand.Name -eq 'm_secPerUnit' })[0]
@@ -162,6 +171,7 @@ function Assert-RemainderAnchor($name,$il) {
     $product = $unit.Previous.Previous
     $around = "$($product.OpCode.Name.Replace('ldloc','stloc')) $($product.Operand) $($unit.Previous.OpCode.Name) $($unit.Next.OpCode.Name)"
     if ($around -ne "$($wipe[0].Next.OpCode.Name) $($wipe[0].Next.Operand) ldarg.0 ble.un.s") { throw "Review leftover production in $name" }
+    if ($name -eq 'UpdateTick') { Assert-SapCapAnchor $name $il $unit $wipe[0] }
 }
 
 function Assert-TranspilerAnchor($type,$name,$target,$gameTypes) {

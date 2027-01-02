@@ -151,33 +151,39 @@ namespace ValheimQoL
                     (Plugin.SleepProgressGuardianPower ? SleepSpan.GuardianAllowedFlag : 0)
             };
             // Clients need the exact morning clock before they update timers.
-            SendNetTime(net);
+            TrySendNetTime(net);
             int unloaded = SleepUnloaded.Run(span);
             Broadcast(net, span);
             if (hostSlept) span.Flags |= SleepSpan.ParticipatedFlag;
             Apply(span, unloaded);
         }
 
+        private static void TrySendNetTime(ZNet net)
+        {
+            try { SendNetTime(net); }
+            catch (Exception error) { Plugin.Log.LogError(error); }
+        }
+
         private static void Broadcast(ZNet net, SleepSpan span)
         {
             foreach (var peer in net.GetPeers())
-            {
-                if (!CanReceive(peer)) continue;
-                var peerSpan = span;
-                if (Sleepers.Contains(peer.m_characterID)) peerSpan.Flags |= SleepSpan.ParticipatedFlag;
-                SendToPeer(peer.m_rpc, peerSpan);
-            }
+                TrySendPeer(peer, span);
         }
 
-        private static bool CanReceive(ZNetPeer peer)
+        internal static bool CanReceive(ZNetPeer peer)
         {
             return peer != null && peer.m_rpc != null && peer.m_rpc.IsConnected() &&
                 peer.IsReady() && FeatureHandshake.Matches(peer.m_rpc);
         }
 
-        private static void SendToPeer(ZRpc rpc, SleepSpan span)
+        private static void TrySendPeer(ZNetPeer peer, SleepSpan span)
         {
-            try { rpc.Invoke(Advance, Pack(span)); }
+            try
+            {
+                if (!CanReceive(peer)) return;
+                if (Sleepers.Contains(peer.m_characterID)) span.Flags |= SleepSpan.ParticipatedFlag;
+                peer.m_rpc.Invoke(Advance, Pack(span));
+            }
             catch (Exception error) { Plugin.Log.LogError(error); }
         }
 

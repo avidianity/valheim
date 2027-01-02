@@ -80,17 +80,22 @@ time, because the world clock never changes.
 - Taming and breeding move forward only near players, and only for as long as
   the animal's (and partner's) meal lasts, consuming that meal time so one meal
   cannot be counted twice. Alerted animals make no progress.
-- Machines use their normal fuel and ore, and sap collectors cap accelerated
-  production to remaining capacity and drainable root sap. Cold eggs, uncovered
+- Machines use their normal fuel and ore, and sap collectors cap each bulk
+  production tick to remaining capacity and strictly drainable root sap (with
+  same-peer coordination for shared remote roots). Cold eggs, uncovered
   fermenters (including unloaded barrels last recorded uncovered) and blocked
   beehives wait, as they do in the normal game.
 - Beehives and sap collectors keep the time left over after each unit while
   below capacity, and discard excess time once full. This applies all day while
   the feature is on.
-- Timers started mid-sleep earn bonus proportional to the remaining portion of
-  the night.
+- Age-based timers (crops, fermenters, pickables, vines, young animals, eggs
+  and pregnancies) started mid-sleep earn bonus proportional to the remaining
+  portion of the night; periodic machines and collectors receive full extra
+  credit.
 - Food, rested time, fires, cooking stations, dropped items, raids, creature
   spawns, building decay and ward shields keep their normal time.
+- Ownership migration occurring right during wake-up is guarded on a
+  best-effort basis by a per-sleep ZDO stamp.
 - The `sleep` console command does not count as sleeping.
 
 ## Cart handling

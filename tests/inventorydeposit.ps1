@@ -215,13 +215,14 @@ class Container:Component,Interactable {
     public Inventory bag=new Inventory(4,2);
     public bool open;
     public int loads;
+    public Action onSync;
     bool m_loading=false;
     uint m_lastRevision=1;
     public void Loading(bool value){m_loading=value;}
     public bool IsInUse(){return open;}
     public Inventory GetInventory(){return bag;}
     bool CheckAccess(long id){return true;}
-    void CheckForChanges(){loads++;if(!m_loading)m_lastRevision=m_nview.data.DataRevision;}
+    void CheckForChanges(){loads++;if(!m_loading)m_lastRevision=m_nview.data.DataRevision;if(onSync!=null)onSync();}
 }
 struct Cell {public int x,y;}
 class ItemDrop:Component {
@@ -832,6 +833,15 @@ namespace ValheimQoL {
             Frame();
             Said("No matching items for nearby chests");
             Check(Wood(fullGrid)==50 && grown2.m_stack==6,"capped move stops cleanly on full grid");
+            // Callback adding back to source stack cannot defeat snapshot budget across chests (M-D).
+            Fresh();
+            var cA=Chest(2,"Wood",49);cA.bag=Full(49);
+            var cB=Chest(4,"Wood",1);
+            var budget=player.bag.Put("Wood",2);
+            cA.bag.m_onChanged=()=>budget.m_stack+=1;
+            Press();
+            Said("Deposited 2 items into 2 chests");
+            Check(Wood(cA)==50 && Wood(cB)==2 && budget.m_stack==1,"committed transfer count prevents exceeding snapshot budget (M-D)");
         }
         static void Timeouts(){
             Fresh();
@@ -969,6 +979,19 @@ namespace ValheimQoL {
             Frame();Press();
             Check(Diagnostics.events.Contains("InventoryDeposit:3,1,0,0") && !Shown() && d.bag.CountItems("Stone")==1,
                 "reentrant Close during Begin halts cleanly with accurate summary (B4)");
+            // Reentrant Close() during chest synchronization (CheckForChanges) cancels cleanly without DepositFailure (M-E).
+            Fresh();
+            var syncChest=Chest(2,"Wood",1,2);
+            player.bag.Put("Wood",3);
+            Press();
+            syncChest.m_nview.data.owner=1;
+            syncChest.m_nview.data.DataRevision=9;
+            syncChest.onSync=()=>Call(Feature,"Close");
+            Frame();
+            Check(Diagnostics.events.Contains("DepositCancelled:5,0,0,0") &&
+                Diagnostics.events.Contains("InventoryDeposit:0,0,1,1") &&
+                !Diagnostics.events.Any(e=>e.StartsWith("DepositFailure:")) && !Shown() && Wood(syncChest)==1,
+                "reentrant Close during CheckForChanges never triggers DepositFailure (M-E)");
         }
 
         static void Denied(Container chest,long sender,int reason,string label){

@@ -6,32 +6,37 @@ using HarmonyLib;
 
 namespace ValheimQoL
 {
-    // Vanilla sets the saved progress to 0 after each unit of honey or sap and
-    // drops the time left over. That loses most of a unit after a long skip.
+    // Vanilla drops fractional honey/sap time after each unit and lets SapCollector
+    // over-drain a root past collector capacity or exact-integer strict CanDrain limits.
     [HarmonyPatch]
     internal static class SleepRemainder
     {
         private static readonly Func<Beehive, int> HiveLevel = SleepBind.Read<Beehive, int>("GetHoneyLevel");
         private static readonly Func<SapCollector, int> SapLevel = SleepBind.Read<SapCollector, int>("GetLevel");
+        private static readonly FieldInfo SapRoot = AccessTools.Field(typeof(SapCollector), "m_root");
+        private static readonly OpCode[] ShortLoads = { OpCodes.Ldloc_0, OpCodes.Ldloc_1, OpCodes.Ldloc_2, OpCodes.Ldloc_3 };
+        private static readonly OpCode[] ShortStores = { OpCodes.Stloc_0, OpCodes.Stloc_1, OpCodes.Stloc_2, OpCodes.Stloc_3 };
 
         [HarmonyTranspiler, HarmonyPatch(typeof(Beehive), "UpdateBees")]
         private static IEnumerable<CodeInstruction> KeepHoney(IEnumerable<CodeInstruction> instructions)
         {
-            return Patch(instructions, typeof(Beehive), "LeftHive");
+            return Patch(instructions, typeof(Beehive), "LeftHive", false);
         }
 
         [HarmonyTranspiler, HarmonyPatch(typeof(SapCollector), "UpdateTick")]
         private static IEnumerable<CodeInstruction> KeepSap(IEnumerable<CodeInstruction> instructions)
         {
-            return Patch(instructions, typeof(SapCollector), "LeftSap");
+            return Patch(instructions, typeof(SapCollector), "LeftSap", true);
         }
 
-        // Replaces "product = 0" with "product = Left*(this, product, m_secPerUnit)".
-        private static List<CodeInstruction> Patch(IEnumerable<CodeInstruction> instructions, Type owner, string helper)
+        // Replaces "product = 0" with "product = Left*(this, product, m_secPerUnit)",
+        // and for SapCollector caps bulk production count to remaining room & strict drainable sap.
+        private static List<CodeInstruction> Patch(IEnumerable<CodeInstruction> instructions, Type owner,
+            string helper, bool capSap)
         {
             var code = new List<CodeInstruction>(instructions);
-            int unit, wipe;
-            if (!FindAnchors(code, owner, out unit, out wipe))
+            int unit, wipe, cap = -1;
+            if (!FindAnchors(code, owner, out unit, out wipe) || (capSap && !FindSapCap(code, unit + 1, wipe, out cap)))
             {
                 Plugin.Log.LogWarning("Unknown honey or sap code. Keeping vanilla production.");
                 return code;
@@ -40,6 +45,9 @@ namespace ValheimQoL
             code.RemoveAt(wipe);
             code.InsertRange(wipe, new[] { self, code[unit - 2].Clone(), code[unit - 1].Clone(), code[unit].Clone(),
                 new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(SleepRemainder), helper)) });
+            if (capSap)
+                code.InsertRange(cap + 1, new[] { new CodeInstruction(OpCodes.Ldarg_0),
+                    new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(SleepRemainder), "CapSap")) });
             return code;
         }
 
@@ -49,7 +57,7 @@ namespace ValheimQoL
             unit = code.FindIndex(c => c.opcode == OpCodes.Ldfld && FieldOf(c, owner, "m_secPerUnit"));
             if (!ValidCompare(code, unit)) return false;
             int productLocal = LocalIndex(code[unit - 2]);
-            int store = code.FindIndex(unit + 1, c => c.opcode == OpCodes.Ldsfld && FieldName(c, "s_product"));
+            int store = code.FindIndex(unit + 1, c => c.opcode == OpCodes.Ldsfld && FieldOf(c, typeof(ZDOVars), "s_product"));
             if (productLocal < 0 || store <= unit + 1) return false;
             return FindUniqueWipe(code, unit + 1, store, productLocal, out wipe);
         }
@@ -75,6 +83,27 @@ namespace ValheimQoL
             return matches == 1;
         }
 
+        private static bool FindSapCap(List<CodeInstruction> code, int start, int wipe, out int cap)
+        {
+            cap = -1;
+            int matches = 0;
+            for (int i = start; i + 1 < wipe; i++)
+            {
+                if (!IsMinCall(code[i]) || !code[i + 1].IsStloc()) continue;
+                cap = i;
+                matches++;
+            }
+            return matches == 1;
+        }
+
+        private static bool IsMinCall(CodeInstruction ins)
+        {
+            if (ins.opcode != OpCodes.Call) return false;
+            var method = ins.operand as MethodInfo;
+            return method != null && method.Name == "Min" && method.DeclaringType != null &&
+                method.DeclaringType.FullName == "UnityEngine.Mathf" && method.ReturnType == typeof(int);
+        }
+
         private static bool IsProductWipe(CodeInstruction load, CodeInstruction store, int productLocal)
         {
             return load.opcode == OpCodes.Ldc_R4 && load.operand is float && (float)load.operand == 0f &&
@@ -88,15 +117,6 @@ namespace ValheimQoL
                 field.DeclaringType.FullName == owner.FullName && field.Name == name;
         }
 
-        private static bool FieldName(CodeInstruction ins, string name)
-        {
-            var field = ins.operand as FieldInfo;
-            return field != null && field.Name == name;
-        }
-
-        private static readonly OpCode[] ShortLoads = { OpCodes.Ldloc_0, OpCodes.Ldloc_1, OpCodes.Ldloc_2, OpCodes.Ldloc_3 };
-        private static readonly OpCode[] ShortStores = { OpCodes.Stloc_0, OpCodes.Stloc_1, OpCodes.Stloc_2, OpCodes.Stloc_3 };
-
         private static int LocalIndex(CodeInstruction ins)
         {
             int index = Array.IndexOf(ShortLoads, ins.opcode);
@@ -104,6 +124,15 @@ namespace ValheimQoL
             if (index >= 0) return index;
             var local = ins.operand as LocalVariableInfo;
             return local != null ? local.LocalIndex : -1;
+        }
+
+        private static int CapSap(int count, SapCollector sap)
+        {
+            if (!FeatureHandshake.SleepProgressAllowed) return count;
+            int room = Math.Max(0, sap.m_maxLevel - SapLevel(sap));
+            var root = (ResourceRoot)SapRoot.GetValue(sap);
+            int drainable = root ? SleepLoaded.DrainableUnits(root) : 0;
+            return Math.Min(count, Math.Min(room, drainable));
         }
 
         private static float LeftHive(Beehive hive, float product, float secondsPerUnit)

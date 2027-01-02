@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace ValheimQoL
@@ -12,24 +13,33 @@ namespace ValheimQoL
         private static readonly Action<Procreation> MakePregnant = SleepBind.Tick<Procreation>("MakePregnant");
         private static readonly Action<Tameable, float> SpendTaming = (Action<Tameable, float>)Delegate.CreateDelegate(
             typeof(Action<Tameable, float>), HarmonyLib.AccessTools.Method(typeof(Tameable), "DecreaseRemainingTime"));
+        // Snapshot bedtime feeding timestamps before deductions so breeding is order-independent.
+        private static readonly Dictionary<ZDO, long> BedtimeFed = new Dictionary<ZDO, long>();
+
+        internal static void BeginPass() { BedtimeFed.Clear(); }
+        internal static void EndPass() { BedtimeFed.Clear(); }
 
         // Seconds of food left when sleep began. An animal that ate during the skip has one meal at most.
         private static double FedLeft(ZDO data, Tameable animal, SleepSpan span)
         {
-            long fed = data.GetLong(ZDOVars.s_tameLastFeeding, 0L);
+            long fed;
+            if (!BedtimeFed.TryGetValue(data, out fed))
+                BedtimeFed[data] = fed = data.GetLong(ZDOVars.s_tameLastFeeding, 0L);
             if (fed <= 0L) return 0.0;
             return Math.Min(0.0, TimeSpan.FromTicks(fed).TotalSeconds - span.StartSec) + animal.m_fedDuration;
         }
 
         // Deduct credited sleep meal time so post-wake real time cannot double-count one meal.
-        private static void ConsumeMeal(ZDO data, Tameable animal, SleepSpan span, double fedLeft, double credit)
+        private static bool ConsumeMeal(ZDO data, Tameable animal, SleepSpan span, double fedLeft, double credit)
         {
             long fed = data.GetLong(ZDOVars.s_tameLastFeeding, 0L);
             double remain = Math.Max(0.0, fedLeft - (credit + span.RealSec));
             long target = (long)((span.EndSec - (animal.m_fedDuration - remain)) * TimeSpan.TicksPerSecond);
             if (remain <= 0.0) target--;
             target = Math.Max(1L, target);
-            if (target < fed) data.Set(ZDOVars.s_tameLastFeeding, target);
+            if (target >= fed) return false;
+            data.Set(ZDOVars.s_tameLastFeeding, target);
+            return true;
         }
 
         // Breeding comes first, so one meal never pays for both taming and breeding.
@@ -73,8 +83,8 @@ namespace ValheimQoL
             if (tries <= 0) return false;
             int used;
             bool changed = TryLove(parent, data, tries, out used);
-            ConsumeMeal(data, animal, span, ownFed, used * parent.m_updateInterval);
-            return changed;
+            bool consumed = ConsumeMeal(data, animal, span, ownFed, used * parent.m_updateInterval);
+            return changed || consumed;
         }
 
         private static bool HasRoom(Procreation parent, ZDO data)

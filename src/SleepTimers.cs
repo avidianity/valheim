@@ -222,6 +222,7 @@ namespace ValheimQoL
         {
             try
             {
+                if (data.GetLong(SleepTimers.LastSleepKey, 0L) >= span.Token) return false;
                 var info = SleepIndex.Find(data);
                 if (info == null || IsLoaded(data) || !SleepTimers.Advance(data, info, span)) return false;
                 data.Set(SleepTimers.LastSleepKey, span.Token);
@@ -235,14 +236,14 @@ namespace ValheimQoL
             }
         }
 
-        // Outer loaded sectors (beyond 96 m) have no owner, and stale owners may have
-        // left the area or disconnected. Only an active local or connected owner runs SleepLoaded.
+        // Outer loaded sectors (beyond 96 m) have no owner, and disconnected or stale
+        // owners will not receive SleepAdvance. Only active reachable owners run SleepLoaded.
         private static bool IsLoaded(ZDO data)
         {
             if (!data.HasOwner()) return false;
             if (data.IsOwner() && ZNetScene.instance.HaveInstance(data)) return true;
             var peer = ZNet.instance.GetPeer(data.GetOwner());
-            return peer != null && ZNetScene.InActiveArea(data.GetPosition(), peer.GetRefPos());
+            return SleepProgress.CanReceive(peer) && ZNetScene.InActiveArea(data.GetPosition(), peer.GetRefPos());
         }
     }
 }

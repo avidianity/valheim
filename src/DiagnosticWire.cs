@@ -117,6 +117,8 @@ namespace ValheimQoL
                 server = peer;
                 if (Diagnostics.Allows(DiagEvent.SessionStart))
                     Enqueue(new DiagRecord(DiagEvent.SessionStart, role, Diagnostics.Features, 0, 0, 1));
+                if (Diagnostics.Allows(DiagEvent.ConfigSnapshot))
+                    Enqueue(Diagnostics.ConfigSnapshotRecord());
             }
             catch (Exception)
             {

@@ -26,7 +26,9 @@ Unhitch the cart or release the helm first. Only player-built storage is eligibl
 Put one of each desired item in empty storage first. Equipped items, sheathed
 hand items, mid-equip actions and dedicated slots (gear, food and ammo slots)
 stay with you. The chest must be closed and accessible. Keep looking at the
-target during a multiplayer handoff. Looking away cancels a pending deposit.
+target during a multiplayer handoff. Brief hover flickers (up to 0.3 s) and
+attacks or dodges preserve the pending request until timeout; opening a menu or
+looking away longer cancels it.
 
 At a kiln, smelter, blast furnace, windmill or other processor, aim at the input
 you want to fill and tap **F**. Fuel and inputs are separate. Machines take
@@ -68,7 +70,8 @@ and cargo remain the same objects. Only the network owner applies corrections.
 **If your boat stays overturned, step clear.** The mod waits while anyone is
 on board, water data is unavailable or the hull and mast lack clearance.
 It retries once per second. A boat pinned under a dock may need you to clear
-the obstruction. Upside-down damage pauses during this wait. Enemies,
+the obstruction. Upside-down damage pauses during recovery, and yields back to
+vanilla damage if an unattended boat remains obstructed for 60 seconds. Enemies,
 collisions, water impacts and Ashlands damage can still destroy the boat.
 This feature does not anchor boats or change sailing speed settings.
 See the [boat physics test results and limitations](docs/boat-physics.md).
@@ -90,7 +93,7 @@ without a valid update. The limits are 512 carts and 512 boats per world.
 
 ## Shared map
 
-Install 0.5.7 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.5.8 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -178,7 +181,7 @@ delay when blocking mid-swing or after an attack, and tune `[Combat] ParryWindow
   attack (either wind-up or post-hit recovery, excluding bow draw and fishing
   casts) immediately aborts the swing, turns off weapon trails, ends hitstop
   freeze-frames, and crossfades the animator straight into the weapon's blocking
-  pose in 80 ms so your shield visually raises, movement/turn speed restore, and
+  pose in 40 ms so your shield visually raises, movement/turn speed restore, and
   the parry window starts right away.
 - Cancelling during wind-up suppresses the attack's hit so no damage lands;
   cancelling after a hit suppresses any remaining multi-hit triggers and keeps
@@ -307,11 +310,17 @@ Both features are implemented independently in this project.
 
 ### Dedicated server and local diagnostics
 
-Version 0.5.7 records frame, Update, LateUpdate and fixed-step distributions,
+Version 0.5.8 records frame, Update, LateUpdate and fixed-step distributions,
 client FPS and 1% lows, memory, GC activity, network quality and rates, loaded
-world counts, zone generation and server save timings. The sampler keeps twelve
-snapshots and uses the existing rotating logs. Set `[Diagnostics] PerformanceSamples = false` to disable it.
-See [performance reports](docs/performance.md) for the reader and benchmarks.
+world counts, zone generation, server save timings, Unity runtime error hashes,
+startup config snapshots, and structured gameplay telemetry across combat,
+farming, mining/gathering, building, crafting, storage, vehicles and cameras.
+The sampler keeps twelve snapshots and uses the existing rotating logs. Set
+`[Diagnostics] PerformanceSamples = false` to disable performance sampling.
+See [performance reports](docs/performance.md) for the reader and benchmarks,
+and [diagnostics](docs/diagnostics.md) for controls, wire v2 limits, event
+definitions, and daily download/triage scripts (`tools/DownloadDailyLogs.ps1`
+and `tools/DailyLogReport.ps1`).
 
 By default a compatible multiplayer host receives numeric mod events from
 connected clients. Tell players before joining. Set `Centralized = false` under
@@ -370,12 +379,17 @@ mushrooms and older unmarked patches keep their original timing because
 older saves do not record which mushrooms were planted.
 
 Newly planted berry bushes (raspberry, blueberry, cloudberry and lingonberry)
-regrow in 150 minutes instead of the vanilla 300 minutes. Wild berry bushes and
-older unmarked bushes keep their original timing.
+enforce 1 m spacing, start growing immediately on placement, and regrow in 150
+minutes instead of the vanilla 300 minutes. Other planted pickables (thistle,
+dandelion, smoke puff and fiddlehead) enforce 0.5 m spacing and keep their
+vanilla respawn time. Wild plants and older unmarked bushes keep their original
+timing and cannot be uprooted.
 
-With a cultivator equipped, aim inside the ring and press Remove (middle
-mouse by default) to uproot the patch, even between harvests. Three matching
-mushrooms drop on the ground. Ward and building restrictions still apply.
+With a cultivator equipped, aim at a planted mushroom patch (inside the gold
+ring), berry bush or other planted pickable and press Remove (middle mouse by
+default) to uproot it, even between harvests. Three matching mushrooms or five
+matching berries/pickables drop on the ground. Ward and building restrictions
+still apply.
 
 Harvest amounts and other plants' respawn times follow the original prefabs. The last four trees appear mature immediately.
 Plants are not refundable build pieces and some cannot be removed with tools.

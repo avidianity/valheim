@@ -52,6 +52,7 @@ namespace ValheimQoL {
             BuildToggleAllowed,ChestCrafting,ChestPlanting,VerticalMelee,CartHandling,BoatHandling,
             RemoveActionSlowdown,RecoverableArrows,BowAim,ResponsiveBlock,PerformanceSamples,CameraDiagnostics;
         internal static UnityEngine.KeyCode DepositKey;
+        internal static float ParryWindow = 0.35f, BuildRadius = 10f;
         internal static LogSink Log = new LogSink();
     }
     class LogSink {
@@ -139,6 +140,9 @@ namespace ValheimQoL {
             Check(Diagnostics.ConfigFlags()==51,"performance flag");
             Plugin.CameraDiagnostics=true;
             Check(Diagnostics.ConfigFlags()==115,"camera flag");
+            var snap=Diagnostics.ConfigSnapshotRecord();
+            Check(snap.Code==DiagEvent.ConfigSnapshot && snap.A==35 && snap.B==100 && snap.C==30 && snap.D==115,
+                "config snapshot record");
         }
         static void CheckEvictions(DiagnosticStore store) {
             int before=Plugin.Log.warnings.Count;

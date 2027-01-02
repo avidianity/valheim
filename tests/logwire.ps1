@@ -55,6 +55,7 @@ namespace ValheimQoL {
         internal static bool Info = true;
         internal static bool Allows(DiagEvent code) { return Info || DiagRecord.Severity(code)<3; }
         internal static int Features = 11, UploadSeconds = 5;
+        internal static DiagRecord ConfigSnapshotRecord() { return new DiagRecord(DiagEvent.ConfigSnapshot, 35, 100, UploadSeconds, 115, 1); }
         internal static List<int> sources = new List<int>();
         internal static List<DiagRecord> received = new List<DiagRecord>();
         internal static DiagRecord last;
@@ -116,8 +117,9 @@ namespace ValheimQoL {
             Check(Diagnostics.calls == "flush reset " && Diagnostics.last.Code == DiagEvent.CameraTiming,
                 "metrics discarded before they were saved");
             DiagnosticWire.Tick(0);
-            Check(Sent(rpc,0).data[0] == 1 && Word(Sent(rpc,0),0,0) == (int)DiagEvent.SessionStart,
-                "local metrics forwarded to the server");
+            Check(Sent(rpc,0).data[0] == 2 && Word(Sent(rpc,0),0,0) == (int)DiagEvent.SessionStart &&
+                Word(Sent(rpc,0),1,0) == (int)DiagEvent.ConfigSnapshot,
+                "local metrics forwarded or missing client config snapshot");
         }
         static void CheckRetention() {
             var mixed = Accepted();
@@ -128,11 +130,11 @@ namespace ValheimQoL {
             var kept = Sent(mixed,0);
             Check(Word(kept,0,0) == (int)DiagEvent.InventoryFailure && Word(kept,1,0) == (int)DiagEvent.SlotBackup &&
                 Word(kept,2,1) == 46, "evicted an error before routine records");
-            Check(Word(kept,0,7) == 2 && Word(kept,1,7) == 3 && Word(kept,2,7) == 50, "sequence hides evicted records");
+            Check(Word(kept,0,7) == 3 && Word(kept,1,7) == 4 && Word(kept,2,7) == 51, "sequence hides evicted records");
             var severe = Accepted();
             for (int i = 0; i < 260; i++) Diagnostics.Event(DiagEvent.InventoryFailure, i);
             DiagnosticWire.Tick(0);
-            Check(Word(Sent(severe,0),0,1) == 4 && Word(Sent(severe,0),0,7) == 6, "full error queue must drop the oldest");
+            Check(Word(Sent(severe,0),0,1) == 4 && Word(Sent(severe,0),0,7) == 7, "full error queue must drop the oldest");
         }
         static int Age(long then, long now) {
             return (int)typeof(DiagnosticWire).GetMethod("ComputeAgeMs", System.Reflection.BindingFlags.NonPublic |
@@ -153,9 +155,9 @@ namespace ValheimQoL {
             server.Deliver(packet);
             Diagnostics.filtered = DiagEvent.Unknown;
             var r = Diagnostics.received[Diagnostics.received.Count - 1];
-            Check(r.Code == DiagEvent.CameraFrames && r.Count == 5 && r.AgeMs >= 5000 && r.AgeMs < 60000 && r.Seq == 2,
+            Check(r.Code == DiagEvent.CameraFrames && r.Count == 5 && r.AgeMs >= 5000 && r.AgeMs < 60000 && r.Seq == 3,
                 "age or sequence round trip");
-            Check(Diagnostics.last.Code == DiagEvent.UploadReceived && Diagnostics.last.B == 1 && Diagnostics.last.C == 1,
+            Check(Diagnostics.last.Code == DiagEvent.UploadReceived && Diagnostics.last.B == 2 && Diagnostics.last.C == 1,
                 "filtered records reported as accepted");
         }
         static void CheckRetry() {
@@ -167,7 +169,7 @@ namespace ValheimQoL {
             Check(rpc.sent.Count == 0 && Diagnostics.last.Code == DiagEvent.DepositFailure, "gave up on a transient failure");
             rpc.fault = null;
             DiagnosticWire.Tick(3.6);
-            Check(rpc.sent.Count == 1 && Sent(rpc,0).data[0] == 2, "retry lost records");
+            Check(rpc.sent.Count == 1 && Sent(rpc,0).data[0] == 3, "retry lost records");
             // A success clears the failure count, so three new failures are needed.
             Diagnostics.Event(DiagEvent.DepositFailure);
             rpc.fault = "send";
@@ -180,7 +182,7 @@ namespace ValheimQoL {
             var closing = Accepted();
             closing.fault = "send";
             Patch("BeforeStop", ZNet.instance);
-            Check(Diagnostics.last.Code == DiagEvent.UploadDropped && Diagnostics.last.A == 2, "final failure hidden");
+            Check(Diagnostics.last.Code == DiagEvent.UploadDropped && Diagnostics.last.A == 3, "final failure hidden");
         }
         static void CheckFailures() {
             var host = Connect(true);
@@ -236,8 +238,9 @@ namespace ValheimQoL {
             DiagnosticWire.Tick(1.5f);
             Check(rpc.sent.Count == 1,"recursive send");
             var first = (ZPackage)rpc.sent[0];
-            Check(first.Size()==68 && first.data[0]==2 && Word(first,1,0)==(int)DiagEvent.CameraFrames,
-                  "replayed pre-accept data or missing session marker");
+            Check(first.Size()==100 && first.data[0]==3 && Word(first,1,0)==(int)DiagEvent.ConfigSnapshot &&
+                  Word(first,2,0)==(int)DiagEvent.CameraFrames,
+                  "replayed pre-accept data or missing session/config markers");
             for(int i=0;i<300;i++) Diagnostics.Event(DiagEvent.CameraFrames,i);
             DiagnosticWire.Tick(2);
             Check(rpc.sent.Count == 1,"interval");
@@ -279,7 +282,7 @@ namespace ValheimQoL {
             rpc.Deliver(2);
             next.Deliver(2);
             DiagnosticWire.Tick(12);
-            Check(((ZPackage)next.sent[0]).Size()==36,"previous server replay");
+            Check(((ZPackage)next.sent[0]).Size()==68,"previous server replay");
             next.connected=false;
             DiagnosticWire.Shutdown();
             Check(next.sent.Count==1,"disconnected upload");
@@ -316,13 +319,13 @@ namespace ValheimQoL {
             Check(peer.sent.Count==1 && (int)peer.sent[0]==2,"missing offer");
             long start = DateTime.UtcNow.Ticks;
             peer.Deliver(Copy(first));
-            Check(Diagnostics.sources.Count==2 && Diagnostics.sources[1]==1 &&
-                Diagnostics.received[1].UtcTicks>=start && Diagnostics.received[1].B==-4,"decoding");
+            Check(Diagnostics.sources.Count==3 && Diagnostics.sources[2]==1 &&
+                Diagnostics.received[2].UtcTicks>=start && Diagnostics.received[2].B==-4,"decoding");
             foreach (var batch in new [] { full, last, full }) peer.Deliver(Copy(batch));
-            Check(Diagnostics.sources.Count==98 && Diagnostics.last.Code==DiagEvent.UploadReceived &&
+            Check(Diagnostics.sources.Count==99 && Diagnostics.last.Code==DiagEvent.UploadReceived &&
                 Diagnostics.last.B==32 && Diagnostics.last.C==0,"four packets per second");
             peer.Deliver(Copy(last));
-            Check(Diagnostics.sources.Count==98 && Diagnostics.last.Code==DiagEvent.PacketRejected &&
+            Check(Diagnostics.sources.Count==99 && Diagnostics.last.Code==DiagEvent.PacketRejected &&
                 Diagnostics.last.B==2,"per-peer rate");
             Diagnostics.Event(DiagEvent.CameraFrames);
             peer.Deliver(Copy(last));
@@ -339,18 +342,18 @@ namespace ValheimQoL {
                 peer.Deliver(bad);
                 Check(Diagnostics.last.Code==DiagEvent.PacketRejected && Diagnostics.last.B==1,"rejection hidden");
             }
-            Check(Diagnostics.sources.Count==98,"malformed or partial batch");
+            Check(Diagnostics.sources.Count==99,"malformed or partial batch");
             var other=AddPeer();
             Patch("Joined",ZNet.instance,other);
             other.Deliver(Copy(last));
-            Check(Diagnostics.sources.Count==130 && Diagnostics.sources[129]==2,"peer attribution");
+            Check(Diagnostics.sources.Count==131 && Diagnostics.sources[130]==2,"peer attribution");
             Patch("Leaving",ZNet.instance,ZNet.instance.peers[1]);
             other.Deliver(Packet(1,code,0,0,0,0,1,0,1));
-            Check(Diagnostics.sources.Count==130,"stale peer");
+            Check(Diagnostics.sources.Count==131,"stale peer");
             Time.unscaledTime+=2;
             peer.Deliver(totals);
-            Check(Diagnostics.received.Count==133 && Diagnostics.received[130].Count==int.MaxValue &&
-                Diagnostics.received[131].Count==int.MaxValue && Diagnostics.received[132].Count==1000000,
+            Check(Diagnostics.received.Count==134 && Diagnostics.received[131].Count==int.MaxValue &&
+                Diagnostics.received[132].Count==int.MaxValue && Diagnostics.received[133].Count==1000000,
                 "map and non-map count limits");
             // Deliver jitterPkt0 (at t=10.25) then jitterShut (at t=11.24) into a real server peer: both accepted, SessionEnd preserved.
             var skewPeer = AddPeer();
@@ -360,7 +363,7 @@ namespace ValheimQoL {
             skewPeer.Deliver(Copy(jitterPkt0));
             Time.unscaledTime = 1001.24f;
             skewPeer.Deliver(Copy(jitterShut));
-            Check(Diagnostics.received.Count == beforeSkew + 34 &&
+            Check(Diagnostics.received.Count == beforeSkew + 35 &&
                 Diagnostics.received[Diagnostics.received.Count - 1].Code == DiagEvent.SessionEnd,
                 "skewed shutdown delivery preserves SessionEnd without rate-limit drop");
             Patch("Leaving", ZNet.instance, ZNet.instance.peers[ZNet.instance.peers.Count - 1]);

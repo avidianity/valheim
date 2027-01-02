@@ -129,7 +129,7 @@ namespace ValheimQoL
             var refund = item.Clone();
             refund.m_stack = count - accepted;
             if (!bag.AddItem(refund)) throw new InvalidOperationException("Unable to restore rejected input");
-            Diagnostics.Event(DiagEvent.DepositFailure, count, accepted);
+            Diagnostics.Event(DiagEvent.DepositFailure, count, accepted, 2);
         }
     }
 }

@@ -18,7 +18,7 @@ These options are independent of the gameplay compatibility settings.
 | SummarySeconds | 60 | Aggregate mod counters, feature timings and session health every 10 to 600 seconds. |
 | PerformanceSamples | true | [Runtime performance](performance.md) summaries every 60 seconds at Info or Debug. Independent of SummarySeconds. |
 | RetentionDays | 14 | Keep 1 to 365 UTC dates, including today. |
-| MaxStorageMB | 100 | Per installation budget in MiB, 1 to 2048. Oldest managed files go first. |
+| MaxStorageMB | 256 | Per installation budget in MiB, 1 to 4096. Oldest UTC dates and rotated segments go first while protecting active streams. |
 | CameraSamples | true | First-person frame samples every ten seconds and on exit, including the separate BepInEx log. |
 
 Level Off disables structured logging. Normal BepInEx and game messages have
@@ -36,21 +36,30 @@ personal information. Treat client reports as untrusted and restrict log access.
 On the server browse to `BepInEx/logs/ValheimQoL/YYYY-MM-DD/` using your
 host's file manager or file transfer access. Use the UTC date.
 
-* `summary.json` covers the latest process on that date. Severity totals count
-  rows. Event totals sum the count field in its original units. Dropped counts
-  local writer losses since process start. Rotating a file does not reset totals.
+* `summary.json` covers the latest process on that date, and
+  `summary.<session>.json` preserves each process's immutable per-session totals
+  across same-day restarts. Severity totals count rows. Event totals sum the
+  count field in its original units. `dropped` counts local writer losses and
+  `evicted` counts non-expired files deleted under storage pressure. Rotating a
+  file does not reset totals.
 * `server.jsonl` contains dedicated host events. `player-01.jsonl` and subsequent
   files contain client reports. Numbers identify connections within a process.
   Reconnecting gets a new number. After restart filter by the random session
-  field because files append and numbers can repeat.
+  field because files append and numbers can repeat. Before the first append to
+  an existing stream, the writer checks for a missing trailing newline so
+  crash-truncated lines cannot corrupt the next row.
 * `local.jsonl` on each gaming PC contains its own events, including solo play.
   A player-hosted game also uses this name for its host stream.
 
-Each row is one JSON object. UTC on the server is receipt time for uploads.
-Peer 0 is the dedicated server, -1 the local game. The event determines the
-meaning of a through d. Unused fields are zero. Count defaults to one.
-Timings report sample count, mean microseconds in a, maximum in b and
-samples over 5 ms in c. Pin turnaround includes batching and server saves.
+Each row is one JSON object. `utc` on the server is receipt time for uploads;
+`age` records milliseconds elapsed between client event creation and upload
+send (`0` for local/server rows), and `seq` is a 1-based monotonic upload
+sequence per connection (`0` for local/server rows) for gap detection. Peer 0 is
+the dedicated server, -1 the local game. The event determines the meaning of a
+through d. Unused fields are zero. Count defaults to one. Timings report sample
+count, mean microseconds in a, maximum in b and samples over 5 ms in c. Tally
+events flush four outcome buckets in a through d every summary interval. Pin
+turnaround includes batching and server saves.
 
 | Event | Values in order |
 | --- | --- |
@@ -58,7 +67,7 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 | SessionStart, SessionEnd | Role (solo 0, host 1, client 2), feature bits |
 | SessionHealth | Managed heap MiB, cumulative generation-zero collections |
 | PeerJoined, PeerLeft | Connection number |
-| UploadReceived | Connection number, records in batch |
+| UploadReceived | Connection number, accepted records written, filtered records dropped by server level |
 | UploadSent, UploadDropped, DiagnosticsDropped | Records sent, discarded on transport or suppressed locally, respectively |
 | PacketRejected | Connection number, reason (malformed 1, rate limit 2) |
 | DiagnosticConnectionFailure | Local failure during registration 1, server offer 2 or client acceptance 3 |
@@ -117,6 +126,26 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 | MapSaved, MapSaveFailed | Queued pin receipts |
 | PinImport | Selected personal pins |
 | MapBytesSent, MapBytesReceived | Count in bytes for area, pin and vehicle payloads, excluding RPC framing and control messages |
+| RuntimeError | Unity runtime error/assert/exception captured safely via `logMessageReceivedThreaded`: kind (1 Error, 2 Assert, 3 Exception), deterministic FNV-1a message hash, first stack-frame hash, deduplicated repeat count |
+| ConfigSnapshot | Effective numeric settings: `ParryWindow * 100`, `BuildRadius * 10`, `UploadSeconds`, packed flags (level bits 0–3, Centralized 16, PerformanceSamples 32, CameraSamples 64) |
+| WriterEviction, WriterDrainTimeout | Non-expired log files evicted under storage budget pressure; shutdown drain timeout warning |
+| PlantResult | Cultivator placement outcome: prefab hash, `PlacementStatus`, flags (succeeded 1, mod recipe 2, exception 4), biome |
+| CropHarvest, CropRegrown | Pickable harvest (prefab hash, bonus, minutes since picked, crop tag 0 wild / 1 mushroom / 2 berry / 3 other) and regrowth (prefab hash, elapsed minutes, configured respawn minutes, crop tag) |
+| CropStunted | Plant health transition to non-healthy status: prefab hash, `Plant.Status`, age seconds, grow time seconds |
+| UprootResult, CropTagFailed | Planted crop uproot outcome (prefab hash, reason 0 ok / 1 not owner / 2 not allowed / 3 remote not cultivator / 4 tag mismatch / 5 missing item or scene, remote flag, refund amount) and failed crop tagging (prefab hash, reason 1 not owner / 2 missing Pickable) |
+| ResourceHit | 60-second 4-bucket tally of owner resource hits: rock (a), tree/log (b), other destructible (c), tool too hard (d) |
+| ResourceDestroyed | Resource node/area destroyed on owner: prefab hash, hit tool tier, required tier, hit area index (-1 if single-piece) |
+| ToolTooWeak, ToolBroken | Owner hit blocked by tool tier (target prefab hash, tool tier, required tier, local attacker flag) and local melee tool reaching 0 durability (item hash, quality, max durability, skill type) |
+| PickupBlocked, EncumberedChanged | Manual pickup failed on local player (item hash, stack, empty slots, weight %) and encumbrance transitions (on/off, total weight, max carry weight, empty slots) |
+| BlockOutcome | Local `BlockAttack` outcome (1 block, 2 vanilla parry, 3 extended parry, 4 sub-tick parry, 5 guard-break/stagger, 6 failed), block timer ms (-1 sub-tick), incoming damage, flags (`statei` \| afterCancel 256 \| unlockCounter 512) |
+| BlockCancelDetail, BlockCancelRejected | Block-cancel execution (kind 1 windup / 2 post-hit / 3 orphaned, cooldown ms, `statei` + fallback/hitstop flags, normalized time permille) and denied cancel edge / cooldown-blocked start (reason 1–6, subflags, `statei`, remaining cooldown ms) |
+| CombatStagger, PlayerDeath | Stagger events (1 local player / 2 parried enemy, flags, HP %, stamina %) and local player deaths (`HitType`, total damage, state flags, biome) |
+| BowClothHook, BowShot, BowAimAnomaly | MagicaCloth2 pre-simulation hook status (1 attached, 2 reattached, 3 field missing, 4 missing bones), steep bow shot pitch telemetry (raw deg×10, clamped deg×10, launch deg×10, flags), and unexpected Animator bone-restore anomaly count |
+| ArrowSurfaceSummary, MeleeAimSummary | 60-second 4-bucket tallies: arrow outcomes (ground/wood/stone recovered, creature recovered, water recovered, broken) and melee slope swings (swings, clamped at 75°, raycast overflow, missing-camera fallback) |
+| ActionSlowdownUnknown, CartDetach | Deduplicated unknown minor-action animator hashes (`shortNameHash`, `tagHash`, inTransition, next hash) and cart detach incidents (reason, base mass, haulers, speed cm/s) |
+| AccessDenied, AccessTimeout | Shared storage/machine/fire access denials (scope 1 build / 2 craft / 3 deposit / 4 fuel, reason, target prefab hash, owner state) and pending timeouts (scope, target prefab hash, waited ms, last state) |
+| BuildResult, CraftResult | Chest-assisted hammer placement outcomes (piece hash, outcome 1–6, chests used) and crafting outcomes (item hash, quality, batches, result 1–7) |
+| ChestSaveFailed, SlotDeferred | Deferred chest save retry failure (chest item count) and dedicated-slot restore skipped on incompatible world or non-standard inventory (reason, stored count) |
 
 Other events count occurrences. MapBacklog counts proposals deferred at the
 receipt limit. PinApplied counts accepted edits before disk confirmation.
@@ -141,10 +170,29 @@ substitutions within a category and level. Frame timings cannot detect visual fl
    no matching items. CartSent includes heartbeats, and CartRendered changes
    only when the client updates markers. Host and player totals can overlap.
 
-Direct events are limited to eight per code per second. Client queues hold 128
-records, send up to 32 at a time and allow up to two final best-effort batches
-when the upload link is idle. The server accepts at most two packets per second
-and 512 records per minute per peer. The background writer holds 4096 records
-and waits up to two seconds on shutdown. Use one writer per folder.
-Files rotate at roughly a quarter of the budget. The budget excludes other
-software's files. Diagnostics do not replace character and world backups.
+## Daily log download and bug triage
+
+Download daily UTC log folders from your server (using environment variables or
+a local gitignored config file — never store credentials in the mod) and build a
+streaming bug-triage report:
+
+```powershell
+# Download today's UTC logs via FTP/FTPS (uses VALHEIM_FTP_HOST / USER / PASS)
+# and automatically build daily-report.html + daily-report.json
+.\tools\DownloadDailyLogs.ps1 -Destination .\logs-archive -UseSsl -GenerateReport
+
+# Or run the streaming report directly on any downloaded UTC day folder
+.\tools\DailyLogReport.ps1 -Directory .\logs-archive\2027-01-02 `
+    -Format Text -JsonOut .\report.json -HtmlOut .\report.html
+```
+
+Direct events are limited to eight per code per second. Client queues hold 256
+records with priority retention for errors and warnings, retry transient send
+errors up to three times, send up to 32 records at a time (wire v2 carrying
+event `age` and monotonic `seq`), and allow up to two final best-effort batches
+when the upload link is idle. The server accepts at most four packets per second
+and 1024 records per minute per peer. The background writer holds 4096 records,
+partitions by record UTC day, preserves per-session summaries across restarts,
+and waits up to two seconds on shutdown. Use one writer per folder. Files rotate
+at roughly a quarter of the budget. The budget excludes other software's files.
+Diagnostics do not replace character and world backups.

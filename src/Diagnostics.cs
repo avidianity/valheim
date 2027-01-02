@@ -93,6 +93,12 @@ namespace ValheimQoL
                 (Plugin.CameraDiagnostics ? 64 : 0);
         }
 
+        internal static DiagRecord ConfigSnapshotRecord()
+        {
+            return new DiagRecord(DiagEvent.ConfigSnapshot, (int)Math.Round(Plugin.ParryWindow * 100f),
+                (int)Math.Round(Plugin.BuildRadius * 10f), UploadSeconds, ConfigFlags(), 1);
+        }
+
         internal static bool Allows(DiagEvent code)
         {
             return Enabled && (int)code > 0 && (int)code < Size && DiagRecord.Severity(code) <= (int)level;

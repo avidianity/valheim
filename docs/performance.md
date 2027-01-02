@@ -1,4 +1,4 @@
-# Performance reports in 0.5.7
+# Performance reports in 0.5.8
 
 Use matching versions on the server and both clients. With `PerformanceSamples = true`
 and `Level = Info` or `Debug` in the Diagnostics section, sampling starts in a
@@ -7,10 +7,11 @@ history is uploaded. Set `Centralized = false` for local-only records. Tell
 players when centralized collection is enabled.
 
 The [structured log limits](diagnostics.md) apply to all new records. The default
-is 14 UTC dates and 100 MiB total per installation, including uploaded player
-reports. Each stream rolls at one quarter of the budget. Storage pressure removes
-the oldest managed files first. The writer runs off the game thread with a
-4,096-entry queue. Unity, BepInEx and other mods manage their own logs separately.
+is 14 UTC dates and 256 MiB total per installation (configurable up to 4,096 MiB),
+including uploaded player reports. Each stream rolls at one quarter of the budget.
+Storage pressure removes the oldest UTC dates first while protecting active
+streams. The writer runs off the game thread with a 4,096-entry queue. Unity,
+BepInEx and other mods manage their own logs separately.
 
 ## Read a session
 
@@ -67,7 +68,7 @@ disk writes, stack traces or world-wide object searches.
 | RuntimeSpike | Frame and longest observed fixed interval in microseconds, change in Mono KiB and instance count since the oldest available snapshot |
 | SpikeContext | Actual lookback in ms, collection delta, ping ms, current character count |
 | SpikePhase | Worst MonoUpdaters.Update, MonoUpdaters.LateUpdate and MonoUpdaters.FixedUpdate durations in microseconds on the spike frame, plus loaded or newly generated zone delta over the lookback |
-| SamplerFailure | Stage 1 for recorder setup, 2 for release, 3 for a LateUpdate sampler fault, 4 for a physics marker read failure, 5 for a post-physics coroutine fault or 6 for a FixedUpdate timing fault. Stage 4 disables only native physics timing for that session. |
+| SamplerFailure | Stage 1 for recorder setup, 2 for release, 3 for a LateUpdate sampler fault, 4 for a physics marker read failure, 5 for a post-physics coroutine fault, 6 for a FixedUpdate timing fault, or 7 for isolated zone reflection failure. Stages 4 and 7 disable only the affected metric for that session. |
 
 FPS uses the reciprocal of mean frame duration. The 1% low uses the reciprocal
 of the mean duration of the slowest 1% of intervals, rounded up to a whole

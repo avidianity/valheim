@@ -130,7 +130,7 @@ function Test-Payloads($Report) {
     Assert-Equal $storage.AccessTimeout.Detail 'scope=plant prefab=RaspberryBush (1809630058) waitedMs=2300 lastState=1' 'access timeout'
     Assert-Equal $Report.Pipeline.Events.DepositFailure.Detail 'stage=machineRefund requested=15 accepted=6' 'machine refund'
     Assert-Equal $Report.Performance.Events.SpikePhase.Detail 'worstUpdateUs=20 worstLateUs=30 worstScriptsUs=40 zoneDelta=-5' 'spike'
-    Assert-Equal $Report.Vehicles.Events.CartCoopAssist.Detail 'haulers=1 massPercent=2 baseMass=100 effectiveMass=0' 'cart'
+    Assert-Equal $Report.Vehicles.Events.CartCoopAssist.Detail 'previousHaulers=1 haulers=2 baseMass=100 effectiveMass=0' 'cart'
 }
 
 function Test-LiveLogs {
@@ -160,10 +160,11 @@ function Test-FieldLayouts {
     Assert-Equal (Format-Payload $row) 'reason=destroyed' 'destroyed target'
     $cases=@{
         RepairAll='repaired=4 total=2 skipped=3 status=4'
-        FirstPerson='enter=4 reason=2 durationMs=3 hiddenCount=4'
-        BuildCamera='enter=4 durationMs=2 reason=3 peakDistCm=4'
-        BoatPopulation='count=4 subscribers=2 source=3'
-        CartPopulation='count=4 subscribers=2 source=3'
+        FirstPerson='enter=4 reason=2 reserved=3 hiddenCount=4'
+        BuildCamera='enter=4 automaticExit=2 reason=3 peakDistCm=4'
+        BoatPopulation='previous=4 current=2 source=3'
+        CartPopulation='previous=4 current=2 source=3'
+        CartCoopAssist='previousHaulers=4 haulers=2 baseMass=3 effectiveMass=4'
         CraftResult='itemHash=4 quality=2 batches=3 result=4'
         BuildResult='pieceHash=4 outcome=2 chestsUsed=3'
         SlotDeferred='reason=4 storedCount=2'

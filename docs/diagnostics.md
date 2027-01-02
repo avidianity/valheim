@@ -79,7 +79,8 @@ turnaround includes batching and server saves.
 | InventoryIntegrity | Phase (save 1, restore 2, transfer 3, death 4), flags (invalid stack 1, bounds 2, overlap 4, quantities 8), units before and after |
 | InventoryFailure | Phase as above |
 | GraveFit | Result (no space 0, fits 1, overweight 2), bag stacks, grave stacks, slots enabled |
-| FirstPerson, BuildCamera | Enabled 1 or disabled 0, automatic build camera exit 1 |
+| FirstPerson | Enabled 1 or disabled 0, exit reason (0 toggle, 1 build camera, 2 unavailable, 3 missing eye, 4 missing visual, 5 camera destroy), 0, hidden renderer count |
+| BuildCamera | Enabled 1 or disabled 0, automatic exit 1, exit reason (0 toggle, 1–5 automatic exit cause), peak travel distance in cm |
 | CameraFrames | Frames, mean and peak frame microseconds, frames over 50 ms |
 | CameraClip | Near plane in millimetres, changes, hidden renderer count (Debug) |
 | PlantRecipes | Registered recipes |
@@ -89,24 +90,24 @@ turnaround includes batching and server saves.
 | BuildFailure, ChestMismatch | Failure stage (planning 1, placement 2) or requested and observed debit |
 | CraftPaid, CraftMissing, CraftWaiting | Crafts charged to storage, attempts missing materials, attempts waiting for ownership |
 | CraftFailure, CraftTiming | Exceptions during crafting and duration of station completion attempts |
-| RepairAll | Items repaired, worn items considered |
+| RepairAll | Items repaired, worn items considered, skipped items, status (0 ok, 1 unusable station, 2 none worn, 3 partial) |
 | RepairFailure | Button setup or display 1, repair action 2 |
-| QuickDeposit | Target (stationary storage 0, machine 1, cart or sled 2, boat hold 3), number of items moved |
+| QuickDeposit | Target (stationary storage 0, machine 1, cart or sled 2, boat hold 3), number of items moved, remaining eligible stacks, reason (0 ok, 1 no match, 2 full, 3 protected, 4 incompatible provenance) |
 | ChestStored, FuelLoaded, InputLoaded | Total units deposited into chests, machine fuel and machine inputs respectively |
 | ChestRefuel, RefuelRejected | Chest fuel accepted by fires and lights, and rejected units returned to storage |
-| DepositBlocked, DepositWaiting, DepositCancelled | Access unavailable, ownership or inventory refresh pending, pending target changed or lost |
+| DepositBlocked, DepositWaiting, DepositCancelled | Access unavailable, ownership or inventory refresh pending, pending cancelled (reason 1 hover lost, 2 timeout, 3 target changed, 4 target destroyed) |
 | DepositTiming, DepositTimeout | Transfer execution timing excluding waits, count of access timeouts |
-| DepositFailure | Requested and accepted counts on refund, zeros on exception |
+| DepositFailure | Unified failure stage (1 deposit exception, 2 machine refund failure, 3 refuel exception), targetKind (stages 1/3) or requested count (stage 2), accepted count (stage 2) |
 | MeleeTiming | Eligible melee direction calculations, including pitch selection |
 | MeleeRaised, MeleeLowered, MeleeFallback | Upward and downward corrections, fallback to look direction when camera is missing or raycast buffer fills. These counts do not establish hits. |
 | ArrowRecovered, ArrowBroken, ArrowRecoveryFailure | Fired arrows and bolts recovered as world drops, lost on impact, and exceptions during recovery |
 | BowAimTiming, BowAimRestored, BowAimSteep, BowAimFailure | Active bow spine-pitch timing, pose restores preventing double-rotation, steep (>45°) facing-locked projectile aims, and exceptions disabling bow pitch on one character |
 | BlockRecoveryCancel, BlockUnfreeze, BlockQueueCleared | Attacks cancelled into an immediate block (once per cancelled attack), hitstop freeze frames ended by blocking, and buffered attacks or stale hold-chains cleared when blocking engages |
-| CartPopulation, BoatPopulation | Previous and new tracked counts for carts and boats respectively, including initial discovery |
+| CartPopulation, BoatPopulation | Previous and new tracked counts for carts and boats respectively, plus source (0 server, 1 client) |
 | CartScanTiming | Time per incremental server discovery step |
 | CartStabilized, CartUnsupported | Stock cart setups and skipped setups with incompatible wheel or chassis components |
 | CartHitch, CartHandoff | Owner hitch adjustments and transfers from remote simulation to local control |
-| CartCoopAssist | Previous hauler count, new hauler count and base cart mass when co-op proximity mass scaling changes (rate-limited per cart) |
+| CartCoopAssist | Previous hauler count, new hauler count, base cart mass and effective scaled mass when co-op proximity mass scaling changes (rate-limited per cart, settled count flushed after cooldown) |
 | CartWheelCorrection | Remote simulation steps that corrected wheel displacement of 10 cm or more |
 | CartRecovered | Owner recoveries following a native terrain lift |
 | BoatStabilized | Physics steps applying tilt correction beyond 35° |
@@ -128,7 +129,7 @@ turnaround includes batching and server saves.
 | MapBytesSent, MapBytesReceived | Count in bytes for area, pin and vehicle payloads, excluding RPC framing and control messages |
 | RuntimeError | Unity runtime error/assert/exception captured safely via `logMessageReceivedThreaded`: kind (1 Error, 2 Assert, 3 Exception), deterministic FNV-1a message hash, first stack-frame hash, deduplicated repeat count |
 | ConfigSnapshot | Effective numeric settings: `ParryWindow * 100`, `BuildRadius * 10`, `UploadSeconds`, packed flags (level bits 0–3, Centralized 16, PerformanceSamples 32, CameraSamples 64) |
-| WriterEviction, WriterDrainTimeout | Non-expired log files evicted under storage budget pressure; shutdown drain timeout warning |
+| WriterEviction, WriterDrainTimeout | Non-expired log files evicted under storage budget pressure; shutdown drain timeout recorded via marker file and emitted at next startup |
 | PlantResult | Cultivator placement outcome: prefab hash, `PlacementStatus`, flags (succeeded 1, mod recipe 2, exception 4), biome |
 | CropHarvest, CropRegrown | Pickable harvest (prefab hash, bonus, minutes since picked, crop tag 0 wild / 1 mushroom / 2 berry / 3 other) and regrowth (prefab hash, elapsed minutes, configured respawn minutes, crop tag) |
 | CropStunted | Plant health transition to non-healthy status: prefab hash, `Plant.Status`, age seconds, grow time seconds |
@@ -143,8 +144,8 @@ turnaround includes batching and server saves.
 | BowClothHook, BowShot, BowAimAnomaly | MagicaCloth2 pre-simulation hook status (1 attached, 2 reattached, 3 field missing, 4 missing bones), steep bow shot pitch telemetry (raw deg×10, clamped deg×10, launch deg×10, flags), and unexpected Animator bone-restore anomaly count |
 | ArrowSurfaceSummary, MeleeAimSummary | 60-second 4-bucket tallies: arrow outcomes (ground/wood/stone recovered, creature recovered, water recovered, broken) and melee slope swings (swings, clamped at 75°, raycast overflow, missing-camera fallback) |
 | ActionSlowdownUnknown, CartDetach | Deduplicated unknown minor-action animator hashes (`shortNameHash`, `tagHash`, inTransition, next hash) and cart detach incidents (reason, base mass, haulers, speed cm/s) |
-| AccessDenied, AccessTimeout | Shared storage/machine/fire access denials (scope 1 build / 2 craft / 3 deposit / 4 fuel, reason, target prefab hash, owner state) and pending timeouts (scope, target prefab hash, waited ms, last state) |
-| BuildResult, CraftResult | Chest-assisted hammer placement outcomes (piece hash, outcome 1–6, chests used) and crafting outcomes (item hash, quality, batches, result 1–7) |
+| AccessDenied, AccessTimeout | Shared storage/machine/fire/planting access denials (scope 1 build / 2 craft / 3 deposit / 4 fuel / 5 plant, unified reason 1 invalid/unowned / 2 inUse/vehicle / 3 busy/loading/reserved / 4 outOfRange / 5 ward/private / 6 ineligible/notPlaced, target prefab hash, owner state 0 none / 1 local / 2 remote) and pending timeouts (scope 1–5, target prefab hash, waited ms, last state) |
+| BuildResult, CraftResult | Chest-assisted hammer placement outcomes (piece hash, outcome 1–6, chests used; cultivator planting reports via `PlantResult`) and crafting outcomes (item hash, quality, batches, result 1–7) |
 | ChestSaveFailed, SlotDeferred | Deferred chest save retry failure (chest item count) and dedicated-slot restore skipped on incompatible world or non-standard inventory (reason, stored count) |
 
 Other events count occurrences. MapBacklog counts proposals deferred at the
@@ -186,13 +187,5 @@ streaming bug-triage report:
     -Format Text -JsonOut .\report.json -HtmlOut .\report.html
 ```
 
-Direct events are limited to eight per code per second. Client queues hold 256
-records with priority retention for errors and warnings, retry transient send
-errors up to three times, send up to 32 records at a time (wire v2 carrying
-event `age` and monotonic `seq`), and allow up to two final best-effort batches
-when the upload link is idle. The server accepts at most four packets per second
-and 1024 records per minute per peer. The background writer holds 4096 records,
-partitions by record UTC day, preserves per-session summaries across restarts,
-and waits up to two seconds on shutdown. Use one writer per folder. Files rotate
-at roughly a quarter of the budget. The budget excludes other software's files.
+Direct events are limited to eight per code per second (24 for `ResourceDestroyed`, `CropRegrown`, and `CropStunted`). Client queues hold 256 records with priority retention for errors and warnings, cap routine upload throughput below the server's 1024/min ceiling, retry transient send errors up to three times, send up to 32 records at a time (wire v2 carrying event `age` and strictly increasing per-peer `seq`), and allow up to two final best-effort batches when the upload link is idle. The server accepts at most four packets per second and 1024 records per minute per peer. The background writer holds 4096 records, partitions by record UTC day while enforcing retention against the current UTC date, preserves per-session summaries across restarts, and waits up to two seconds on shutdown. Use one writer per folder. Files rotate at roughly a quarter of the budget. The budget excludes other software's files.
 Diagnostics do not replace character and world backups.

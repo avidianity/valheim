@@ -49,6 +49,7 @@ namespace ValheimQoL
             AccessTools.Method(typeof(Plugin),"Awake").Invoke(plugin,null);
             Check(Plugin.EnabledSlots && Plugin.CanUseCamera(player) && Plugin.BuildRadius==10 &&
                 Mathf.Approximately(Plugin.ParryWindow,0.35f),"defaults");
+            SleepDefaults();
             Check(Diagnostics.samples[DiagEvent.ConfigSnapshot].SequenceEqual(new[]{35,100,30,99}),"startup settings snapshot");
             Movement(); BlockCancelTests(); BowAimTests(); Handshake(); Plants(); Deposits(); Refuel(); Machines(); Carts(); Boats(); CartPhysics(); ShipPhysics();
             InventoryTests(plugin);
@@ -56,6 +57,10 @@ namespace ValheimQoL
             foreach(var key in new[]{"OnApplicationQuit","OnDestroy"}) AccessTools.Method(typeof(Plugin),key).Invoke(plugin,null);
             Check(!Diagnostics.Enabled,"diagnostics shutdown");
             Console.WriteLine("Passed "+assertions+" simulated world assertions.");
+        }
+        static void SleepDefaults(){
+            Check(Plugin.SleepProgress && Plugin.SleepProgressGuardianPower && !Plugin.SleepProgressWildPickables &&
+                Plugin.SleepProgressScale==3 && Plugin.SleepProgressMaxSeconds==1800,"sleep progress defaults");
         }
         static void Handshake(){
             var t=typeof(FeatureHandshake);
@@ -69,20 +74,37 @@ namespace ValheimQoL
             ZNet.instance=client;
             client.upstream=b.m_rpc;
             Check(!FeatureHandshake.CompatibleWorld,"premature negotiation");
-            Check(!FeatureHandshake.RecoverableArrowsAllowed && !FeatureHandshake.NeckDropAllowed,"shared gameplay blocked before handshake");
+            Check(!FeatureHandshake.RecoverableArrowsAllowed && !FeatureHandshake.NeckDropAllowed && !FeatureHandshake.SleepProgressAllowed,"shared gameplay blocked before handshake");
             b.m_rpc.callbacks[a.m_rpc.last](b.m_rpc,protocol);
-            Check(FeatureHandshake.CompatibleWorld && FeatureHandshake.RecoverableArrowsAllowed && FeatureHandshake.NeckDropAllowed,"accepted protocol");
+            Check(FeatureHandshake.CompatibleWorld && FeatureHandshake.RecoverableArrowsAllowed && FeatureHandshake.NeckDropAllowed && FeatureHandshake.SleepProgressAllowed,"accepted protocol");
             ZNet.instance=server;
             a.m_rpc.callbacks[b.m_rpc.last](a.m_rpc,(string)b.m_rpc.payload);
             Check((bool)Call(t,"CheckVersion",server,a.m_rpc),"matched client");
-            Check(protocol.EndsWith(":True:True:True:True:True"),"cart, boat, chest planting, recoverable arrows and neck drop boost enabled");
-            CheckMismatch(t,server,b.m_rpc,protocol,4,"False","neck drop boost mismatch rejected");
-            CheckMismatch(t,server,b.m_rpc,protocol,9,"False:True","recoverable arrows mismatch rejected");
-            CheckMismatch(t,server,b.m_rpc,protocol,14,"False:True:True","chest planting mismatch rejected");
-            CheckMismatch(t,server,b.m_rpc,protocol,19,"False:True:True:True","boat handling mismatch rejected");
-            CheckMismatch(t,server,b.m_rpc,protocol,24,"False:True:True:True:True","cart handling mismatch rejected");
+            Check(protocol.EndsWith(":True:True:True:True:True:True"),"cart, boat, chest planting, recoverable arrows, neck drop boost and sleep progress enabled");
+            CheckMismatch(t,server,b.m_rpc,protocol,4,"False","sleep progress mismatch rejected");
+            CheckMismatch(t,server,b.m_rpc,protocol,9,"False:True","neck drop boost mismatch rejected");
+            CheckMismatch(t,server,b.m_rpc,protocol,14,"False:True:True","recoverable arrows mismatch rejected");
+            CheckMismatch(t,server,b.m_rpc,protocol,19,"False:True:True:True","chest planting mismatch rejected");
+            CheckMismatch(t,server,b.m_rpc,protocol,24,"False:True:True:True:True","boat handling mismatch rejected");
+            CheckMismatch(t,server,b.m_rpc,protocol,29,"False:True:True:True:True:True","cart handling mismatch rejected");
             var vanilla=new ZRpc();
             Check(!(bool)Call(t,"CheckVersion",server,vanilla)&&vanilla.last=="Error","version rejection");
+            EachSharedFeature(t,server);
+        }
+        // Any one shared feature must keep unmatched clients out.
+        static void EachSharedFeature(Type t,ZNet server){
+            var features=("EnabledSlots PlantingEnabled SharedMap ChestBuilding ChestCrafting ChestPlanting "+
+                "CartHandling BoatHandling RecoverableArrows NeckDropBoost SleepProgress").Split(' ')
+                .Select(name=>AccessTools.Field(typeof(Plugin),name)).ToArray();
+            var before=features.Select(f=>f.GetValue(null)).ToArray();
+            foreach(var feature in features)feature.SetValue(null,false);
+            Check((bool)Call(t,"CheckVersion",server,new ZRpc()),"vanilla client accepted without shared features");
+            foreach(var feature in features){
+                feature.SetValue(null,true);
+                Check(!(bool)Call(t,"CheckVersion",server,new ZRpc()),feature.Name+" alone requires a match");
+                feature.SetValue(null,false);
+            }
+            for(int i=0;i<features.Length;i++)features[i].SetValue(null,before[i]);
         }
         static void CheckMismatch(Type t,ZNet server,ZRpc bRpc,string protocol,int tail,string replacement,string message){
             var peer=new ZNetPeer();

@@ -51,7 +51,7 @@ namespace ValheimQoL {
         internal static bool EnabledSlots,PlantingEnabled,SharedMap,ChestBuilding,FirstPersonEnabled,
             BuildToggleAllowed,ChestCrafting,ChestPlanting,VerticalMelee,CartHandling,BoatHandling,
             RemoveActionSlowdown,RecoverableArrows,BowAim,ResponsiveBlock,PerformanceSamples,CameraDiagnostics,
-            InventoryDeposit,MassHarvest,NeckDropBoost;
+            InventoryDeposit,MassHarvest,NeckDropBoost,SleepProgress;
         internal static UnityEngine.KeyCode DepositKey;
         internal static float ParryWindow = 0.35f, BuildRadius = 10f;
         internal static LogSink Log = new LogSink();
@@ -250,7 +250,7 @@ namespace ValheimQoL {
             Plugin.EnabledSlots=Plugin.PlantingEnabled=Plugin.SharedMap=Plugin.ChestBuilding=true;
             Plugin.FirstPersonEnabled=Plugin.BuildToggleAllowed=Plugin.ChestCrafting=Plugin.VerticalMelee=true;
             Plugin.CartHandling=Plugin.BoatHandling=Plugin.RemoveActionSlowdown=Plugin.ChestPlanting=Plugin.RecoverableArrows=true;
-            Plugin.BowAim=Plugin.ResponsiveBlock=Plugin.InventoryDeposit=Plugin.MassHarvest=Plugin.NeckDropBoost=true;
+            Plugin.BowAim=Plugin.ResponsiveBlock=Plugin.InventoryDeposit=Plugin.MassHarvest=Plugin.NeckDropBoost=Plugin.SleepProgress=true;
             Plugin.DepositKey=UnityEngine.KeyCode.F;
             UnityEngine.Application.isBatchMode=true;
             Diagnostics.Start(config);
@@ -259,7 +259,7 @@ namespace ValheimQoL {
                 Diagnostics.UploadSeconds==30 && store.days==14 && store.budget==256 &&
                 store.path==Path.Combine(BepInEx.Paths.BepInExRootPath,"logs","ValheimQoL"),"startup settings");
             Diagnostics.Event(DiagEvent.Startup,Diagnostics.Features);
-            Check(store.peer==0 && store.last.A==524287,"dedicated role and feature bits");
+            Check(store.peer==0 && store.last.A==1048575,"dedicated role and feature bits");
             DiagnosticWire.broken=true;
             Diagnostics.Event(DiagEvent.CartPopulation,1,2);
             DiagnosticWire.broken=false;
@@ -285,7 +285,7 @@ namespace ValheimQoL {
             Plugin.EnabledSlots=Plugin.PlantingEnabled=Plugin.SharedMap=Plugin.ChestBuilding=false;
             Plugin.FirstPersonEnabled=Plugin.BuildToggleAllowed=Plugin.ChestCrafting=false;
             Plugin.CartHandling=Plugin.BoatHandling=Plugin.RemoveActionSlowdown=Plugin.ChestPlanting=Plugin.RecoverableArrows=false;
-            Plugin.BowAim=Plugin.ResponsiveBlock=Plugin.InventoryDeposit=Plugin.MassHarvest=Plugin.NeckDropBoost=false;
+            Plugin.BowAim=Plugin.ResponsiveBlock=Plugin.InventoryDeposit=Plugin.MassHarvest=Plugin.NeckDropBoost=Plugin.SleepProgress=false;
             Plugin.DepositKey=UnityEngine.KeyCode.None;
             Diagnostics.Start(new ConfigFile());
             store=DiagnosticStore.current;

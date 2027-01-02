@@ -978,18 +978,6 @@ function Test-VanillaGuards([object]$Module) {
         [array]::IndexOf($read,'m_variant') -gt [array]::IndexOf($read,'AddItem')) { throw 'Review the pickup icon check' }
 }
 
-function Import-TelemetryFixture([string[]]$Files, [string[]]$References) {
-    if (Test-Path Function:\Import-CoveredFixture) {
-        Import-CoveredFixture -Files $Files -References $References
-        return
-    }
-    $out=Join-Path $env:TEMP ("MiningFarming-"+[guid]::NewGuid().ToString('N')+'.dll')
-    & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library "/out:$out" @References @Files
-    if ($LASTEXITCODE) { throw 'Mining and farming tests did not compile' }
-    $null=Import-TestAssembly $out
-    Remove-Item -LiteralPath $out
-}
-
 $game=Get-ValheimDir
 $core="$game\BepInEx\core"
 foreach ($dll in 'Mono.Cecil','MonoMod.Utils','0Harmony') { $null=Import-TestAssembly "$core\$dll.dll" }
@@ -997,10 +985,5 @@ $vanilla=[Mono.Cecil.AssemblyDefinition]::ReadAssembly("$game\valheim_Data\Manag
 Test-VanillaTierRules $vanilla
 Test-VanillaBindings $vanilla
 Test-VanillaGuards $vanilla
-$files=@('MiningTelemetry','FarmingTelemetry','MushroomPatch','Planting','DiagRecord' |
-    ForEach-Object { (Resolve-Path "$PSScriptRoot\..\src\$_.cs").Path })
-$doubles=Join-Path $env:TEMP ("MiningFarming-"+[guid]::NewGuid().ToString('N')+'.cs')
-[IO.File]::WriteAllText($doubles,$source)
-try { Import-TelemetryFixture ($files+$doubles) @("/reference:$core\0Harmony.dll",'/nowarn:0649') }
-finally { Remove-Item -LiteralPath $doubles }
+Import-SourceFixture 'MiningFarming' $source @('MiningTelemetry','FarmingTelemetry','MushroomPatch','Planting','DiagRecord') @("/reference:$core\0Harmony.dll",'/nowarn:0649')
 [ValheimQoL.MiningFarmingTests]::Run()

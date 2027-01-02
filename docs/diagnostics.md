@@ -23,7 +23,7 @@ These options are independent of the gameplay compatibility settings.
 
 Level Off disables structured logging. Normal BepInEx and game messages have
 separate controls. A successful matching feature handshake and server offer
-are required for uploads. With all ten shared features disabled the server
+are required for uploads. With all eleven shared features disabled the server
 still exchanges compatibility info with matching plugin peers while allowing
 vanilla and mismatched clients to join; set `Centralized = false` to disable
 uploads. The client never backfills local history. No chat, player names,
@@ -63,7 +63,7 @@ turnaround includes batching and server saves.
 
 | Event | Values in order |
 | --- | --- |
-| Startup | Configured feature bits added together for slots 1, planting 2, map 4, chest building 8, first person 16, build camera 32, chest crafting 64, vertical melee 128, quick deposit 256, cart handling 512, boat handling 1024, action speed 2048, chest planting 4096, recoverable arrows 8192, expanded bow aim 16384, responsive block 32768, inventory deposit 65536, mass harvest 131072 and neck drop boost 262144 |
+| Startup | Configured feature bits added together for slots 1, planting 2, map 4, chest building 8, first person 16, build camera 32, chest crafting 64, vertical melee 128, quick deposit 256, cart handling 512, boat handling 1024, action speed 2048, chest planting 4096, recoverable arrows 8192, expanded bow aim 16384, responsive block 32768, inventory deposit 65536, mass harvest 131072, neck drop boost 262144 and sleep progress 524288 |
 | SessionStart, SessionEnd | Role (solo 0, host 1, client 2), feature bits |
 | SessionHealth | Managed heap MiB, cumulative generation-zero collections |
 | PeerJoined, PeerLeft | Connection number |
@@ -134,6 +134,7 @@ turnaround includes batching and server saves.
 | MassHarvest | Target prefab hash, harvestable plants requested (capped at 64 per press), radius in tenths of a meter, nearby plants skipped for tar or wards |
 | InventoryDeposit | Items moved, chests updated, chests skipped (including timed-out or cancelled), chests that waited for ownership or sync |
 | NeckDropBoost | Neck level (1 for zero stars), total tails dropped after scaling, effective boost chance %, effective maximum base roll before scaling |
+| SleepProgress | One completed sleep: total progress in seconds (skipped time times the scale, up to the limit), loaded objects advanced by this installation, unloaded objects advanced (server only, 0 on clients), flags (wild pickables included 1, limited by `SleepProgressMaxSeconds` 2, Forsaken Power cooldown shortened 4, recorded by the server 8) |
 | CropHarvest, CropRegrown | Pickable harvest (prefab hash, bonus, minutes since picked, crop tag 0 wild / 1 mushroom / 2 berry / 3 other) and regrowth (prefab hash, elapsed minutes, configured respawn minutes, crop tag) |
 | CropStunted | Plant health transition to non-healthy status: prefab hash, `Plant.Status`, age seconds, grow time seconds |
 | UprootResult, CropTagFailed | Planted crop uproot outcome (prefab hash, reason 0 ok / 1 not owner / 2 not allowed / 3 remote not cultivator / 4 tag mismatch / 5 missing item or scene, remote flag, refund amount) and failed crop tagging (prefab hash, reason 1 not owner / 2 missing Pickable) |

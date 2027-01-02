@@ -55,11 +55,13 @@ namespace ValheimQoL
             StepShip(args,1);Check(root.torque.z>0,"left bank");
             root.rotation.bank=180;root.linearVelocity=Vector3.right;
             Check(!StepShip(args,18)&&(float)args[6]==0,"capsize protection");
+            Check(Diagnostics.samples[DiagEvent.BoatCapsized][1]==0 &&
+                Diagnostics.samples[DiagEvent.BoatCapsized][3]==100,"BoatCapsized records onboard and speed");
             view.data.owner=2;
             Check(StepShip(args,4)&&root.rotation.bank==180,"remote authority");
         }
 
-        static void TestShipRecoveryConditions(Ship ship,Rigidbody root,ZNetView view,object[] args)
+        static void TestShipObstructionConditions(Ship ship,Rigidbody root,ZNetView view,object[] args)
         {
             view.data.owner=1;
             StepShip(args,23);
@@ -68,20 +70,29 @@ namespace ValheimQoL
             StepShip(args,23);
             Check(root.rotation.bank==180,"unobserved time cannot advance recovery");
             ship.occupied=true;StepShip(args,1);
-            Check(root.rotation.bank==180,"passenger safety");
+            Check(root.rotation.bank==180 && Diagnostics.samples[DiagEvent.BoatObstructed][1]==1,"passenger safety obstruction");
             ship.occupied=false;Floating.level=-10000;StepShip(args,8);
-            Check(root.rotation.bank==180,"missing water");
+            Check(root.rotation.bank==180 && Diagnostics.samples[DiagEvent.BoatObstructed][1]==2,"missing water obstruction");
             Floating.level=0;
             Physics.saturated=true;StepShip(args,8);Physics.saturated=false;
-            Check(root.rotation.bank==180,"crowded query");
+            Check(root.rotation.bank==180 && Diagnostics.samples[DiagEvent.BoatObstructed][1]==5,"crowded query obstruction");
             Physics.obstacle=new GameObject("dock").AddComponent<Collider>();
-            StepShip(args,8);Check(root.rotation.bank==180,"obstructed");
+            StepShip(args,8);
+            int obsBefore=Seen(DiagEvent.BoatObstructed);
+            StepShip(args,8);
+            Check(root.rotation.bank==180 && Diagnostics.samples[DiagEvent.BoatObstructed][1]==4 &&
+                Seen(DiagEvent.BoatObstructed)==obsBefore,"collision overlap obstruction deduplicated");
             // Permanently obstructed unattended boat stops suppressing upside-down damage after 60s.
-            Check(StepShip(args,480),"obstructed boat yields to vanilla upside-down damage after 60s");
+            Check(StepShip(args,480) && Diagnostics.samples[DiagEvent.BoatObstructed][1]==6,"obstructed boat yields and emits reason 6");
+        }
+
+        static void TestShipRecoveryArcs(Rigidbody root,object[] args)
+        {
             Physics.obstacle.name="starboard";
             StepShip(args,8);
             Check(root.rotation.bank==0 && root.position.y==0.25f && root.linearVelocity==Vector3.zero &&
-                (Ship.Speed)args[4]==Ship.Speed.Stop && (float)args[5]==0,"other arc and stop");
+                (Ship.Speed)args[4]==Ship.Speed.Stop && (float)args[5]==0 &&
+                Diagnostics.samples[DiagEvent.BoatRecovered][1]>0,"other arc, stop and BoatRecovered event");
             root.rotation.bank=180;
             Physics.obstacle.name="dock";
             Physics.obstacle.bounds=new Bounds{center=Vector3.right*10,extents=Vector3.right};
@@ -103,7 +114,8 @@ namespace ValheimQoL
             Check(root.rotation.bank==0,"four-day uptime recovers at 50 Hz");
             args[1]=0.125f;
             root.rotation.bank=175;Physics.fail=true;
-            Check(StepShip(args,24)&&StepShip(args,1),"fault confined to one ship");
+            Check(StepShip(args,24)&&StepShip(args,1) &&
+                Diagnostics.samples[DiagEvent.BoatPhysicsFailure][1]==1,"fault confined with BoatPhysicsFailure payload");
             Physics.fail=false;
             foreach(var field in new[]{"parts","hull","obstacles"}){
                 var buffer=(System.Collections.IList)HarmonyLib.AccessTools.Field(typeof(BoatPhysics),field).GetValue(null);
@@ -149,6 +161,19 @@ namespace ValheimQoL
             var unknownShip=new GameObject("CustomBoat").AddComponent<Ship>();
             Call(typeof(BoatPhysics),"RecordDestroyed",unknownShip,doomedView,(Rigidbody)null,Ship.Speed.Stop,false,(GameObject)null);
             Check(Diagnostics.samples[DiagEvent.BoatDestroyed][0]==0 && Diagnostics.samples[DiagEvent.BoatDestroyed][1]==0,"unknown ship kind and zero flags");
+            // Registered ship with Blocked (bit 16) and Failed (bit 32) flags included in BoatDestroyed.
+            var flaggedGo=new GameObject("Raft");
+            var flagged=flaggedGo.AddComponent<Ship>();
+            var flaggedBody=flaggedGo.AddComponent<Rigidbody>();
+            var flaggedView=flaggedGo.AddComponent<ZNetView>();
+            flaggedGo.AddComponent<Collider>().attachedRigidbody=flaggedBody;
+            Call(typeof(BoatPhysics),"Register",flagged,flaggedView);
+            var fArgs=new object[]{flagged,0.125f,flaggedView,flaggedBody,Ship.Speed.Stop,0f,0f};
+            flaggedBody.rotation.bank=180;flagged.occupied=true;
+            StepShip(fArgs,24); // Blocked=true
+            flagged.occupied=false;Physics.fail=true;StepShip(fArgs,8);Physics.fail=false; // Failed=true
+            Call(typeof(BoatPhysics),"RecordDestroyed",flagged,flaggedView,flaggedBody,Ship.Speed.Stop,false,(GameObject)null);
+            Check((Diagnostics.samples[DiagEvent.BoatDestroyed][1]&(16|32))==(16|32),"BoatDestroyed includes Blocked and Failed flags");
         }
 
         static void ShipPhysics()
@@ -156,7 +181,8 @@ namespace ValheimQoL
             foreach(var name in new[]{"Karve","Raft","VikingShip","VikingShip_Ashlands"}){
                 Ship ship;Rigidbody root;ZNetView view;object[] args;
                 TestShipBankAndCapsize(name,out ship,out root,out view,out args);
-                TestShipRecoveryConditions(ship,root,view,args);
+                TestShipObstructionConditions(ship,root,view,args);
+                TestShipRecoveryArcs(root,args);
                 TestShipUptimeAndFaultIsolation(root,args);
             }
             TestBoatDestroyedTelemetry();

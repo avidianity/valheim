@@ -112,9 +112,10 @@ namespace ValheimQoL
         private static bool wasBlocking, cancelRequested, queuePendingClear;
         private static bool suppressPrimaryChain, suppressSecondaryChain, chainSuppressedReported;
         private static bool orphanedRecovery, blockCrossfaded;
-        private static bool cancellingAttack, blockHitSucceeded, blockHitUnlocked;
+        private static bool cancellingAttack, blockHitSucceeded, blockHitUnlocked, cancelRejectionReported;
         private static float pendingChainHitstop, pendingStopHitstop, unfrozenClipLength;
         private static double chainCooldownUntil, stopCooldownUntil, suppressTrailUntil;
+        private static double lastCancelTime = double.NegativeInfinity;
 
         private struct StartState
         {
@@ -123,9 +124,26 @@ namespace ValheimQoL
 
         private struct ParryState
         {
-            internal bool Local, Saved, PrevSucceeded;
+            internal bool Local, Saved, PrevSucceeded, SubTick, Extended, VanillaParry, AfterCancel;
             internal float Timer;
+            internal int IncomingDmg, StateI;
             internal HitData PrevHit;
+        }
+
+        private static int Bit(bool flag, int mask)
+        {
+            return flag ? mask : 0;
+        }
+
+        private static bool IsAfterCancel(double now)
+        {
+            return now >= lastCancelTime && now - lastCancelTime <= 1.0d;
+        }
+
+        private static int RoundClamped(double value, int min, int max)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value) || value <= min) return min;
+            return value >= max ? max : (int)Math.Round(value);
         }
 
         internal static bool Supported(Attack attack)
@@ -215,10 +233,16 @@ namespace ValheimQoL
             return seconds > 0.05f && seconds <= 5f;
         }
 
+        private static int BlockGateFlags(Humanoid actor)
+        {
+            return Bit(actor.InDodge(), 1) | Bit(actor.InPlaceMode(), 2) | Bit(actor.IsEncumbered(), 4) |
+                Bit(actor.InMinorAction(), 8) | Bit(actor.IsStaggering(), 16) | Bit(actor.IsSwimming(), 32) |
+                Bit(actor.IsDead(), 64);
+        }
+
         private static bool CanEnterBlock(Humanoid actor)
         {
-            return !actor.InDodge() && !actor.InPlaceMode() && !actor.IsEncumbered() &&
-                !actor.InMinorAction() && !actor.IsStaggering() && !actor.IsDead() && !actor.IsSwimming();
+            return BlockGateFlags(actor) == 0;
         }
 
         private static bool IsFishing(Animator animator)
@@ -338,12 +362,14 @@ namespace ValheimQoL
             cancellingAttack = false;
             blockHitSucceeded = false;
             blockHitUnlocked = false;
+            cancelRejectionReported = false;
             pendingChainHitstop = 0f;
             pendingStopHitstop = 0f;
             unfrozenClipLength = 0f;
             chainCooldownUntil = 0d;
             stopCooldownUntil = 0d;
             suppressTrailUntil = 0d;
+            lastCancelTime = double.NegativeInfinity;
         }
 
         // Track explicit block engagement on the rising edge of m_blocking so Toggle Block
@@ -363,6 +389,7 @@ namespace ValheimQoL
                 chainSuppressedReported = false;
                 blockCrossfaded = false;
                 blockHitUnlocked = false;
+                cancelRejectionReported = false;
                 return;
             }
             if (wasBlocking) return;
@@ -373,6 +400,7 @@ namespace ValheimQoL
             queuePendingClear = true;
             chainSuppressedReported = false;
             blockHitUnlocked = false;
+            cancelRejectionReported = false;
         }
 
         // Clear previously buffered attacks once when blocking engages so Toggle Block
@@ -416,6 +444,12 @@ namespace ValheimQoL
             return Time.timeAsDouble < (inAttack ? chainCooldownUntil : stopCooldownUntil);
         }
 
+        private static int RemainingCooldownMs(Humanoid actor)
+        {
+            double until = actor.InAttack() ? chainCooldownUntil : stopCooldownUntil;
+            return RoundClamped((until - Time.timeAsDouble) * 1000d, 0, 60000);
+        }
+
         private static bool IsHeldChainSuppressed(bool blocking, bool secondary, bool freshPress)
         {
             if (!blocking || freshPress) return false;
@@ -428,10 +462,33 @@ namespace ValheimQoL
             return true;
         }
 
+        private static int AnimatorStateI(Animator animator)
+        {
+            return animator ? animator.GetInteger(StateIHash) : 0;
+        }
+
+        private static bool RejectStartDuringCooldown(Humanoid actor, Attack current, Animator animator, bool freshPress)
+        {
+            if (!IsCooldownActive(actor, current)) return false;
+            if (freshPress)
+                Diagnostics.Event(DiagEvent.BlockCancelRejected, 6, 0,
+                    AnimatorStateI(animator), RemainingCooldownMs(actor));
+            return true;
+        }
+
+        private static StartState BuildStartState(Attack current)
+        {
+            return new StartState
+            {
+                Tracked = true,
+                WasRecovery = current != null && ReferenceEquals(current, lastTriggered) && Supported(current)
+            };
+        }
+
         [HarmonyPrefix, HarmonyPatch(typeof(Humanoid), "StartAttack")]
         private static bool SuppressHeldChainOnBlock(Humanoid __instance, bool __1,
             bool ___m_blocking, bool ___m_attack, bool ___m_secondaryAttack, Attack ___m_currentAttack,
-            out StartState __state)
+            Animator ___m_animator, out StartState __state)
         {
             __state = default(StartState);
             if (!IsLocalActive(__instance)) return true;
@@ -447,16 +504,11 @@ namespace ValheimQoL
             // cooldown checks so a buffered MMB click never un-suppresses stale held LMB.
             bool freshPress = __1 ? ___m_secondaryAttack : ___m_attack;
             if (freshPress) ClearChannelSuppression(__1);
-            if (IsCooldownActive(__instance, ___m_currentAttack)) return false;
+            if (RejectStartDuringCooldown(__instance, ___m_currentAttack, ___m_animator, freshPress)) return false;
             // Suppress stale held LMB/MMB both before and after CancelIntoBlock clears
             // m_currentAttack so holding attack+block stays blocking until a fresh click.
             if (IsHeldChainSuppressed(___m_blocking, __1, freshPress)) return false;
-            __state = new StartState
-            {
-                Tracked = true,
-                WasRecovery = ___m_currentAttack != null && ReferenceEquals(___m_currentAttack, lastTriggered) &&
-                    Supported(___m_currentAttack)
-            };
+            __state = BuildStartState(___m_currentAttack);
             return true;
         }
 
@@ -475,6 +527,7 @@ namespace ValheimQoL
                 orphanedRecovery = false;
                 blockCrossfaded = false;
                 blockHitUnlocked = false;
+                cancelRejectionReported = false;
                 suppressTrailUntil = 0d;
                 // A successful combo chain already waited out chainCooldownUntil; do not
                 // penalize the subsequent swing again from the previous attack's Stop().
@@ -497,11 +550,42 @@ namespace ValheimQoL
                 CanCancelAttack(actor, current) && CanEnterBlock(actor) && !IsFishing(animator);
         }
 
-        private static void ApplyCancelCooldown(Animator animator, bool afterHit, double now)
+        private static int RejectCancelReason(Humanoid actor, Attack current, Animator animator, ZNetView view,
+            out int subflags)
         {
-            if (blockHitUnlocked) return;
-            float delay = afterHit ? RemainingAttackTime(animator) + pendingStopHitstop : WindupCancelCooldown;
+            subflags = 0;
+            if (actor.IsDrawingBow()) return 2;
+            if (current != null && !Supported(current)) return 1;
+            if (current == null && (!orphanedRecovery || !actor.InAttack())) return 0;
+            if (!IsOwnedByLocal(view)) return 5;
+            subflags = BlockGateFlags(actor);
+            if (subflags != 0) return 3;
+            return IsFishing(animator) ? 4 : 0;
+        }
+
+        private static bool TryReportRejectedCancel(Humanoid actor, Attack current, Animator animator, ZNetView view)
+        {
+            int subflags;
+            int reason = RejectCancelReason(actor, current, animator, view, out subflags);
+            if (reason == 0) return false;
+            if (!cancelRejectionReported)
+            {
+                cancelRejectionReported = true;
+                Diagnostics.Event(DiagEvent.BlockCancelRejected, reason, subflags,
+                    animator.GetInteger(StateIHash), RemainingCooldownMs(actor));
+            }
+            return true;
+        }
+
+        private static int ApplyCancelCooldown(Animator animator, bool afterHit, double now, out bool fallbackClipLen)
+        {
+            fallbackClipLen = false;
+            if (blockHitUnlocked) return 0;
+            float delay = afterHit
+                ? RemainingAttackTime(animator, out fallbackClipLen) + pendingStopHitstop
+                : WindupCancelCooldown;
             if (delay > 0f) stopCooldownUntil = Math.Max(stopCooldownUntil, now + delay);
+            return RoundClamped(delay * 1000d, 0, 60000);
         }
 
         private static void AbortActiveAttack(Animator animator, ref Attack current)
@@ -524,6 +608,64 @@ namespace ValheimQoL
             if (!counted) Diagnostics.Count(DiagEvent.BlockRecoveryCancel);
         }
 
+        private static bool TryLayerAttackNorm(Animator animator, int layer, out float norm)
+        {
+            var cur = animator.GetCurrentAnimatorStateInfo(layer);
+            if (animator.IsInTransition(layer))
+            {
+                var next = animator.GetNextAnimatorStateInfo(layer);
+                if (next.tagHash == AttackTagHash) { norm = next.normalizedTime; return true; }
+            }
+            if (cur.tagHash == AttackTagHash) { norm = cur.normalizedTime; return true; }
+            norm = 0f;
+            return false;
+        }
+
+        private static int AttackNormTimePermille(Animator animator)
+        {
+            float norm;
+            if (!TryLayerAttackNorm(animator, 0, out norm) && animator.layerCount > 1)
+                TryLayerAttackNorm(animator, 1, out norm);
+            return RoundClamped(norm * 1000d, 0, 2000);
+        }
+
+        private static void ExecuteCancel(Humanoid actor, ref Attack current, ref Attack previous, Animator animator)
+        {
+            int kind = current == null ? 3 : (ReferenceEquals(current, lastTriggered) ? 2 : 1);
+            bool afterHit = kind != 1;
+            bool hadHitstop = pendingStopHitstop > 0f;
+            int normPermille = AttackNormTimePermille(animator);
+            int statei = animator.GetInteger(StateIHash);
+            double now = Time.timeAsDouble;
+            bool fallbackClipLen;
+            int cooldownMs = ApplyCancelCooldown(animator, afterHit, now, out fallbackClipLen);
+            ClearPendingHitstop();
+            AbortActiveAttack(animator, ref current);
+            // Reset combo memory so cancelling Hit 3 (or wind-up cancelling Hit 1/2)
+            // cannot replay finishers or skip earlier combo swings.
+            previous = null;
+            blockCrossfaded = true;
+            lastCancelTime = now;
+            suppressTrailUntil = now + CancelFadeSeconds + TrailSuppressMargin;
+            orphanedRecovery = actor.InAttack();
+            bool fallbackMovement = CrossFadeToBlock(animator, statei);
+            int flags = (statei & 255) | Bit(fallbackClipLen, 256) | Bit(fallbackMovement, 512) | Bit(hadHitstop, 1024);
+            Diagnostics.Event(DiagEvent.BlockCancelDetail, kind, cooldownMs, flags, normPermille);
+        }
+
+        private static void ClearFinishedOrphan(Humanoid actor)
+        {
+            if (!orphanedRecovery || actor.InAttack()) return;
+            orphanedRecovery = false;
+            blockCrossfaded = false;
+        }
+
+        private static bool CancelReady(bool blocking, Attack current, Animator animator)
+        {
+            if (!animator || (current == null && blockCrossfaded)) return false;
+            return Plugin.ResponsiveBlock && blocking && cancelRequested;
+        }
+
         // Player_animator attack states have no transitions to Blocking and wait for
         // full exit time before returning to Movement. Immediately abort the active
         // attack and CrossFade Layer 0 straight into the matching Blocking pose so
@@ -534,37 +676,23 @@ namespace ValheimQoL
             Animator ___m_animator, ZNetView ___m_nview)
         {
             if (__instance != Player.m_localPlayer) return;
-            if (orphanedRecovery && !__instance.InAttack())
-            {
-                orphanedRecovery = false;
-                blockCrossfaded = false;
-            }
-            if (!___m_animator || (___m_currentAttack == null && blockCrossfaded)) return;
-            if (!CanCancelBlockAttempt(__instance, ___m_blocking, ___m_currentAttack, ___m_animator, ___m_nview)) return;
+            ClearFinishedOrphan(__instance);
+            if (!CancelReady(___m_blocking, ___m_currentAttack, ___m_animator)) return;
+            if (TryReportRejectedCancel(__instance, ___m_currentAttack, ___m_animator, ___m_nview)) return;
+            if (!CanCancelAttack(__instance, ___m_currentAttack)) return;
 
-            bool afterHit = ___m_currentAttack != null
-                ? ReferenceEquals(___m_currentAttack, lastTriggered) : orphanedRecovery;
-            double now = Time.timeAsDouble;
-            ApplyCancelCooldown(___m_animator, afterHit, now);
-            ClearPendingHitstop();
-            AbortActiveAttack(___m_animator, ref ___m_currentAttack);
-            // Reset combo memory so cancelling Hit 3 (or wind-up cancelling Hit 1/2)
-            // cannot replay finishers or skip earlier combo swings.
-            ___m_previousAttack = null;
-            blockCrossfaded = true;
-            suppressTrailUntil = now + CancelFadeSeconds + TrailSuppressMargin;
-            orphanedRecovery = __instance.InAttack();
-            CrossFadeToBlock(___m_animator, ___m_animator.GetInteger(StateIHash));
+            ExecuteCancel(__instance, ref ___m_currentAttack, ref ___m_previousAttack, ___m_animator);
         }
 
-        private static float RemainingAttackTime(Animator animator)
+        private static float RemainingAttackTime(Animator animator, out bool fallbackClipLen)
         {
-            float rem = LayerRemaining(animator, 0);
-            if (animator.layerCount > 1) rem = Mathf.Max(rem, LayerRemaining(animator, 1));
+            fallbackClipLen = false;
+            float rem = LayerRemaining(animator, 0, ref fallbackClipLen);
+            if (animator.layerCount > 1) rem = Mathf.Max(rem, LayerRemaining(animator, 1, ref fallbackClipLen));
             return rem;
         }
 
-        private static float UnscaledClipLength(AnimatorStateInfo info, float animSpeed)
+        private static float UnscaledClipLength(AnimatorStateInfo info, float animSpeed, ref bool fallbackClipLen)
         {
             float len = info.length;
             if (IsPositiveFinite(len))
@@ -576,10 +704,12 @@ namespace ValheimQoL
                 }
                 if (ValidClipDuration(len)) return len;
             }
-            return ValidClipDuration(unfrozenClipLength) ? unfrozenClipLength : 0.5f;
+            if (ValidClipDuration(unfrozenClipLength)) return unfrozenClipLength;
+            fallbackClipLen = true;
+            return 0.5f;
         }
 
-        private static float LayerRemaining(Animator animator, int layer)
+        private static float LayerRemaining(Animator animator, int layer, ref bool fallbackClipLen)
         {
             var cur = animator.GetCurrentAnimatorStateInfo(layer);
             if (animator.IsInTransition(layer))
@@ -588,7 +718,7 @@ namespace ValheimQoL
                 if (next.tagHash == AttackTagHash)
                 {
                     var nc = GetCadence(next.shortNameHash);
-                    float nlen = UnscaledClipLength(next, animator.speed);
+                    float nlen = UnscaledClipLength(next, animator.speed, ref fallbackClipLen);
                     return Mathf.Clamp((nlen * Mathf.Max(0f, nc.Exit - next.normalizedTime) + nc.Transition) / nc.PostHitSpeed,
                         0f, MaxRecoveryCooldown);
                 }
@@ -602,7 +732,7 @@ namespace ValheimQoL
             }
             if (cur.tagHash != AttackTagHash) return 0f;
             var cadence = GetCadence(cur.shortNameHash);
-            float len = UnscaledClipLength(cur, animator.speed);
+            float len = UnscaledClipLength(cur, animator.speed, ref fallbackClipLen);
             return Mathf.Clamp((len * Mathf.Max(0f, cadence.Exit - cur.normalizedTime) + cadence.Transition) / cadence.PostHitSpeed,
                 0f, MaxRecoveryCooldown);
         }
@@ -615,14 +745,16 @@ namespace ValheimQoL
             return info.tagHash == AttackTagHash;
         }
 
-        private static void CrossFadeToBlock(Animator animator, int statei)
+        private static bool CrossFadeToBlock(Animator animator, int statei)
         {
             int target = BlockingStateHash(statei);
-            if (!animator.HasState(0, target)) target = MovementHash;
+            bool fallback = !animator.HasState(0, target);
+            if (fallback) target = MovementHash;
             if (animator.HasState(0, target))
                 animator.CrossFadeInFixedTime(target, CancelFadeSeconds, 0);
             if (animator.layerCount > 1 && IsLayerAttacking(animator, 1) && animator.HasState(1, NoneHash))
                 animator.CrossFadeInFixedTime(NoneHash, CancelFadeSeconds, 1);
+            return fallback;
         }
 
         private static void ResetAttackTriggers(Animator animator, Attack attack)
@@ -706,15 +838,51 @@ namespace ValheimQoL
             if (current != null && Supported(current) && !ReferenceEquals(current, lastCancelled))
             {
                 lastCancelled = current;
+                lastCancelTime = Time.timeAsDouble;
                 Diagnostics.Count(DiagEvent.BlockRecoveryCancel);
             }
+        }
+
+        private static bool IsSubTickParry(Humanoid actor, float origTimer, float window)
+        {
+            return (Plugin.ResponsiveBlock || window > VanillaParryWindow) &&
+                origTimer == -1f && actor.IsBlocking();
+        }
+
+        private static bool IsExtendedParry(float origTimer, float window)
+        {
+            return window > VanillaParryWindow && origTimer >= VanillaParryWindow && origTimer < window;
+        }
+
+        private static ParryState CreateParryState(Humanoid actor, HitData hit, Animator animator,
+            float origTimer, HitData prevHit, bool prevSucceeded)
+        {
+            float window = Plugin.ParryWindow;
+            bool subTick = IsSubTickParry(actor, origTimer, window);
+            bool extended = IsExtendedParry(origTimer, window);
+            bool vanillaParry = origTimer >= 0f && origTimer < VanillaParryWindow;
+            if (subTick) MarkSubTickCancel(actor);
+            return new ParryState
+            {
+                Local = true,
+                Saved = subTick || extended,
+                Timer = origTimer,
+                PrevHit = prevHit,
+                PrevSucceeded = prevSucceeded,
+                SubTick = subTick,
+                Extended = extended,
+                VanillaParry = vanillaParry,
+                AfterCancel = IsAfterCancel(Time.timeAsDouble),
+                IncomingDmg = hit != null ? RoundClamped(hit.GetTotalDamage(), 0, int.MaxValue) : 0,
+                StateI = AnimatorStateI(animator)
+            };
         }
 
         // Extend the timed parry window to Plugin.ParryWindow (vanilla 0.25s) and
         // allow frame-perfect sub-tick blocks (m_blockTimer == -1 before UpdateBlock ticks)
         // without altering how UpdateBlock tracks real elapsed block duration.
         [HarmonyPrefix, HarmonyPatch(typeof(Humanoid), "BlockAttack")]
-        private static void WidenParryWindow(Humanoid __instance, HitData __0,
+        private static void WidenParryWindow(Humanoid __instance, HitData __0, Animator ___m_animator,
             ref float ___m_blockTimer, out ParryState __state)
         {
             __state = default(ParryState);
@@ -723,19 +891,8 @@ namespace ValheimQoL
             var prevSucceeded = blockHitSucceeded;
             activeBlockHit = __0;
             blockHitSucceeded = false;
-            float window = Plugin.ParryWindow;
-            bool subTick = (Plugin.ResponsiveBlock || window > VanillaParryWindow) &&
-                ___m_blockTimer == -1f && __instance.IsBlocking();
-            bool extended = window > VanillaParryWindow &&
-                ___m_blockTimer >= VanillaParryWindow && ___m_blockTimer < window;
-            if (subTick) MarkSubTickCancel(__instance);
-            if (!subTick && !extended)
-            {
-                __state = new ParryState { Local = true, PrevHit = prevHit, PrevSucceeded = prevSucceeded };
-                return;
-            }
-            __state = new ParryState { Local = true, Saved = true, Timer = ___m_blockTimer, PrevHit = prevHit, PrevSucceeded = prevSucceeded };
-            ___m_blockTimer = 0f;
+            __state = CreateParryState(__instance, __0, ___m_animator, ___m_blockTimer, prevHit, prevSucceeded);
+            if (__state.Saved) ___m_blockTimer = 0f;
         }
 
         // Humanoid.BlockAttack invokes HitData.BlockDamage if and only if the block
@@ -759,17 +916,59 @@ namespace ValheimQoL
             }
         }
 
+        private static int ClassifyBlockOutcome(bool result, bool succeeded, ParryState state)
+        {
+            if (!result) return 6;
+            if (!succeeded) return 5;
+            if (state.SubTick) return 4;
+            if (state.Extended) return 3;
+            return state.VanillaParry ? 2 : 1;
+        }
+
         // Blocking or parrying a real incoming hit immediately unlocks counter-attacks
         // while swinging at air + cancelling into block keeps vanilla swing cadence.
         [HarmonyPostfix, HarmonyPatch(typeof(Humanoid), "BlockAttack")]
-        private static void UnlockCounterOnBlock(Humanoid __instance, bool __result)
+        private static void UnlockCounterOnBlock(Humanoid __instance, bool __result, ParryState __state)
         {
-            if (__result && blockHitSucceeded && Plugin.ResponsiveBlock && __instance == Player.m_localPlayer)
+            if (!__state.Local) return;
+            bool unlock = __result && blockHitSucceeded && Plugin.ResponsiveBlock;
+            if (unlock)
             {
                 stopCooldownUntil = 0d;
                 chainCooldownUntil = 0d;
                 blockHitUnlocked = true;
             }
+            int outcome = ClassifyBlockOutcome(__result, blockHitSucceeded, __state);
+            int timerMs = __state.SubTick ? -1 : RoundClamped(__state.Timer * 1000d, 0, 60000);
+            int flags = (__state.StateI & 255) | Bit(__state.AfterCancel, 256) | Bit(unlock, 512);
+            Diagnostics.Event(DiagEvent.BlockOutcome, outcome, timerMs, __state.IncomingDmg, flags);
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Character), "Stagger")]
+        private static void RecordStagger(Character __instance)
+        {
+            var player = Player.m_localPlayer;
+            if (!player) return;
+            int actor = __instance == player ? 1 : (activeBlockHit != null ? 2 : 0);
+            if (actor == 0) return;
+            int flags = Bit(wasBlocking || player.IsBlocking(), 1) |
+                Bit(player.InAttack(), 2) | Bit(IsAfterCancel(Time.timeAsDouble), 4);
+            int hpPct = RoundClamped(__instance.GetHealthPercentage() * 100d, 0, 100);
+            int staminaPct = RoundClamped(player.GetStaminaPercentage() * 100d, 0, 100);
+            Diagnostics.Event(DiagEvent.CombatStagger, actor, flags, hpPct, staminaPct);
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Player), "OnDeath")]
+        private static void RecordPlayerDeath(Player __instance, HitData ___m_lastHit, bool ___m_blocking)
+        {
+            if (__instance != Player.m_localPlayer) return;
+            int hitType = ___m_lastHit != null ? (int)___m_lastHit.m_hitType : 0;
+            int dmg = ___m_lastHit != null ? RoundClamped(___m_lastHit.GetTotalDamage(), 0, int.MaxValue) : 0;
+            int flags = Bit(___m_blocking, 1) | Bit(__instance.InAttack(), 2) |
+                Bit(__instance.IsStaggering(), 4) | Bit(FirstPerson.Active, 8) |
+                Bit(BuildCamera.Active, 16) | Bit(__instance.IsSwimming(), 32) |
+                Bit(IsAfterCancel(Time.timeAsDouble), 64);
+            Diagnostics.Event(DiagEvent.PlayerDeath, hitType, dmg, flags, (int)__instance.GetCurrentBiome());
         }
     }
 }

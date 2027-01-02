@@ -6,9 +6,9 @@ namespace ValheimQoL
     {
         static bool TryStart(System.Type t,bool secondary,bool blocking,bool atk,bool secAtk,Attack cur,out object state)
         {
-            var args=new object[]{player,secondary,blocking,atk,secAtk,cur,null};
+            var args=new object[]{player,secondary,blocking,atk,secAtk,cur,player.m_animator,null};
             bool ok=(bool)Call(t,"SuppressHeldChainOnBlock",args);
-            state=args[6];
+            state=args[7];
             return ok;
         }
 
@@ -27,15 +27,16 @@ namespace ValheimQoL
             Call(t,"RecordTrigger",atk,player,st);
         }
 
-        static void SimulateBlockAttack(System.Type t,Humanoid actor,HitData hit,ref float blockTimer,bool result,bool blockedDamage,HitData otherDamageHit=null)
+        static void SimulateBlockAttack(System.Type t,Humanoid actor,HitData hit,ref float blockTimer,bool result,bool blockedDamage,HitData otherDamageHit=null,Character parriedEnemy=null)
         {
-            var widenArgs=new object[]{actor,hit,blockTimer,null};
+            var widenArgs=new object[]{actor,hit,actor.m_animator,blockTimer,null};
             Call(t,"WidenParryWindow",widenArgs);
-            blockTimer=(float)widenArgs[2];
+            blockTimer=(float)widenArgs[3];
             if(otherDamageHit!=null) Call(t,"RecordBlockedDamage",otherDamageHit);
             if(blockedDamage) Call(t,"RecordBlockedDamage",hit);
-            Call(t,"UnlockCounterOnBlock",actor,result);
-            var restoreArgs=new object[]{blockTimer,widenArgs[3]};
+            if(parriedEnemy!=null) Call(t,"RecordStagger",parriedEnemy);
+            Call(t,"UnlockCounterOnBlock",actor,result,widenArgs[4]);
+            var restoreArgs=new object[]{blockTimer,widenArgs[4]};
             Call(t,"RestoreBlockTimer",restoreArgs);
             blockTimer=(float)restoreArgs[0];
         }
@@ -76,10 +77,10 @@ namespace ValheimQoL
 
         static void AssertParryWindowMap(System.Type t,Humanoid actor,HitData hit,float timer,float expectedMapped,string mapMsg)
         {
-            var parryArgs=new object[]{actor,hit,timer,null};
+            var parryArgs=new object[]{actor,hit,actor.m_animator,timer,null};
             Call(t,"WidenParryWindow",parryArgs);
-            Check(Mathf.Approximately((float)parryArgs[2],expectedMapped),mapMsg);
-            var restoreArgs=new object[]{parryArgs[2],parryArgs[3]};
+            Check(Mathf.Approximately((float)parryArgs[3],expectedMapped),mapMsg);
+            var restoreArgs=new object[]{parryArgs[3],parryArgs[4]};
             Call(t,"RestoreBlockTimer",restoreArgs);
             Check(Mathf.Approximately((float)restoreArgs[0],timer),"RestoreBlockTimer restores "+timer);
         }
@@ -536,6 +537,169 @@ namespace ValheimQoL
                 Diagnostics.events.Contains(DiagEvent.BlockUnfreeze),"block cancel telemetry emitted");
         }
 
+        static void AssertBlockOutcome(System.Type t,HitData hit,float timer,bool result,bool blocked,
+            int outcome,int timerMs,int dmg,int flags,string msg)
+        {
+            SimulateBlockAttack(t,player,hit,ref timer,result,blocked);
+            var s=Diagnostics.samples[DiagEvent.BlockOutcome];
+            Check(s[0]==outcome && s[1]==timerMs && s[2]==dmg && s[3]==flags,msg);
+        }
+
+        static void TestBlockOutcomeTelemetry(System.Type t,Animator anim,Player other)
+        {
+            Time.time=100f;
+            player.m_animator=anim;anim.statei=4;
+            Plugin.ResponsiveBlock=true;Plugin.ParryWindow=0.35f;
+            var hit=new HitData{totalDamage=42.6f};
+            // 1=block, 2=parryVanilla, 3=parryExtended, 4=parrySubTick, 5=guardBreakOrStagger, 6=blockFailed.
+            AssertBlockOutcome(t,hit,0.50f,true,true,1,500,43,4|512,"normal block outcome telemetry");
+            AssertBlockOutcome(t,hit,0.12f,true,true,2,120,43,4|512,"vanilla parry outcome telemetry");
+            AssertBlockOutcome(t,hit,0.30f,true,true,3,300,43,4|512,"extended parry outcome telemetry");
+            player.blocking=true;
+            AssertBlockOutcome(t,hit,-1f,true,true,4,-1,43,4|512,"sub-tick parry outcome telemetry");
+            player.blocking=false;
+            AssertBlockOutcome(t,hit,0.20f,true,false,5,200,43,4,"guard break outcome telemetry");
+            AssertBlockOutcome(t,null,99f,false,false,6,60000,0,4,"block failed clamps huge timer and null hit");
+            float bt=0.20f;
+            int before=Seen(DiagEvent.BlockOutcome);
+            SimulateBlockAttack(t,other,hit,ref bt,true,true);
+            Check(Seen(DiagEvent.BlockOutcome)==before,"remote block ignored");
+        }
+
+        static void TestBlockRejectAndDetailTelemetry(System.Type t,Animator anim,ZNetView view,int attackTag)
+        {
+            // BlockCancelDetail: windup (1), postHit with hitstop & fallbacks & Layer 1 norm (2), orphaned (3).
+            Time.time=110f;player.m_animator=anim;anim.statei=4;anim.speed=1f;anim.missingStates.Clear();
+            var swing=new Attack{m_attackType=Attack.AttackType.Horizontal};
+            anim.layer0=default(AnimatorStateInfo);anim.layer0Blending=false;
+            anim.current=new AnimatorStateInfo{tagHash=attackTag,shortNameHash=Animator.StringToHash("Shovel 1"),length=float.NaN,normalizedTime=0.75f};
+            anim.blending=false;anim.missingStates.Add(Animator.StringToHash("Shield blocking"));
+            player.m_currentAttack=swing;player.attacking=true;
+            Call(t,"TrackBlockInput",player,false);Call(t,"TrackBlockInput",player,true);
+            FireTrigger(t,swing);
+            Call(t,"CancelIntoBlock",new object[]{player,true,swing,(Attack)null,anim,view});
+            player.attacking=false;
+            var detail=Diagnostics.samples[DiagEvent.BlockCancelDetail];
+            Check(detail[0]==2 && detail[1]>0 && detail[2]==(4|256|512) && detail[3]==750,"postHit detail records fallback clip, movement state and Layer 1 norm");
+            // Fresh press during cooldown emits BlockCancelRejected reason 6; held press does not.
+            int rej=Seen(DiagEvent.BlockCancelRejected);
+            object st;
+            Check(!TryStart(t,false,false,false,false,(Attack)null,out st) && Seen(DiagEvent.BlockCancelRejected)==rej,"held cooldown reject not emitted");
+            Check(!TryStart(t,false,false,true,false,(Attack)null,out st) && Seen(DiagEvent.BlockCancelRejected)==rej+1,"fresh press cooldown reject emitted");
+            var r=Diagnostics.samples[DiagEvent.BlockCancelRejected];
+            Check(r[0]==6 && r[1]==0 && r[2]==4 && r[3]>0,"cooldown rejection payload");
+            anim.missingStates.Clear();
+
+            // BlockCancelRejected reasons 1..5 and single-emission per rising RMB edge.
+            TestCancelRejectReason(t,anim,view,new Attack{m_attackType=Attack.AttackType.None},false,1,0);
+            TestCancelRejectReason(t,anim,view,new Attack{m_attackType=Attack.AttackType.Horizontal},true,2,0);
+            player.dodging=true;player.encumbered=true;
+            TestCancelRejectReason(t,anim,view,new Attack{m_attackType=Attack.AttackType.Horizontal},false,3,1|4);
+            player.dodging=false;player.encumbered=false;
+            anim.statei=9;
+            TestCancelRejectReason(t,anim,view,new Attack{m_attackType=Attack.AttackType.Horizontal},false,4,0);
+            anim.statei=4;view.data.owner=2;
+            TestCancelRejectReason(t,anim,view,new Attack{m_attackType=Attack.AttackType.Horizontal},false,5,0);
+            view.data.owner=1;
+            // Idle RMB press emits zero rejections.
+            Call(t,"TrackBlockInput",player,false);Call(t,"TrackBlockInput",player,true);
+            rej=Seen(DiagEvent.BlockCancelRejected);
+            Call(t,"CancelIntoBlock",new object[]{player,true,(Attack)null,(Attack)null,anim,view});
+            Check(Seen(DiagEvent.BlockCancelRejected)==rej,"idle block does not emit rejection");
+        }
+
+        static void TestCancelRejectReason(System.Type t,Animator anim,ZNetView view,Attack atk,bool drawing,int expectedReason,int expectedSub)
+        {
+            player.drawing=drawing;
+            Call(t,"TrackBlockInput",player,false);Call(t,"TrackBlockInput",player,true);
+            int before=Seen(DiagEvent.BlockCancelRejected);
+            var args=new object[]{player,true,atk,(Attack)null,anim,view};
+            Call(t,"CancelIntoBlock",args);
+            Call(t,"CancelIntoBlock",args);
+            player.drawing=false;
+            var r=Diagnostics.samples[DiagEvent.BlockCancelRejected];
+            Check(Seen(DiagEvent.BlockCancelRejected)==before+1 && r[0]==expectedReason && r[1]==expectedSub,
+                "cancel rejection reason "+expectedReason+" emitted once per edge");
+        }
+
+        static void TestStaggerTelemetry(System.Type t)
+        {
+            // CombatStagger: local player (1) and enemy parried (2); unrelated enemy ignored.
+            Time.time=110.5f; // within 1s of cancel at t=110f
+            player.healthPct=0.625f;player.staminaPct=0.35f;player.blocking=true;player.attacking=true;
+            Call(t,"RecordStagger",player);
+            var st=Diagnostics.samples[DiagEvent.CombatStagger];
+            Check(st[0]==1 && st[1]==(1|2|4) && st[2]==62 && st[3]==35,"local stagger telemetry");
+            var enemy=new GameObject("Enemy").AddComponent<Character>();
+            enemy.healthPct=0.80f;
+            int stagBefore=Seen(DiagEvent.CombatStagger);
+            Call(t,"RecordStagger",enemy);
+            Check(Seen(DiagEvent.CombatStagger)==stagBefore,"unrelated enemy stagger ignored");
+            float bt=0.10f;
+            SimulateBlockAttack(t,player,new HitData{totalDamage=10f},ref bt,true,true,null,enemy);
+            st=Diagnostics.samples[DiagEvent.CombatStagger];
+            Check(Seen(DiagEvent.CombatStagger)==stagBefore+1 && st[0]==2 && st[2]==80 && st[3]==35,"enemy parried stagger telemetry");
+            var savedLocal=Player.m_localPlayer;Player.m_localPlayer=null;
+            Call(t,"RecordStagger",enemy);
+            Player.m_localPlayer=savedLocal;
+            player.blocking=false;player.attacking=false;
+        }
+
+        static void TestPlayerDeathTelemetry(System.Type t,Player other)
+        {
+            // PlayerDeath: flags, hitType, damage, biome, null lastHit, remote ignored.
+            player.attacking=true;player.staggering=true;player.swimming=true;
+            FirstPerson.Active=true;BuildCamera.Active=true;
+            player.biome=Heightmap.Biome.AshLands;
+            var lethal=new HitData{m_hitType=HitData.HitType.EnemyHit,totalDamage=95.4f};
+            Call(t,"RecordPlayerDeath",player,lethal,true);
+            var death=Diagnostics.samples[DiagEvent.PlayerDeath];
+            Check(death[0]==(int)HitData.HitType.EnemyHit && death[1]==95 &&
+                death[2]==(1|2|4|8|16|32|64) && death[3]==(int)Heightmap.Biome.AshLands,"player death telemetry");
+            Call(t,"RecordPlayerDeath",player,(HitData)null,false);
+            death=Diagnostics.samples[DiagEvent.PlayerDeath];
+            Check(death[0]==0 && death[1]==0,"null lastHit death telemetry");
+            int deathBefore=Seen(DiagEvent.PlayerDeath);
+            Call(t,"RecordPlayerDeath",other,lethal,false);
+            Check(Seen(DiagEvent.PlayerDeath)==deathBefore,"remote player death ignored");
+            player.attacking=false;player.staggering=false;player.swimming=false;
+            FirstPerson.Active=false;BuildCamera.Active=false;
+        }
+
+        static void TestActionSlowdownUnknownTelemetry(Animator anim)
+        {
+            var act=typeof(ActionMovement);
+            Call(act,"Reset");
+            int before=Seen(DiagEvent.ActionSlowdownUnknown);
+            anim.blending=false;
+            anim.current=new AnimatorStateInfo{shortNameHash=0,tagHash=-844742277};
+            Call(act,"MaintainSpeed",new object[]{player,anim,true});
+            Check(Seen(DiagEvent.ActionSlowdownUnknown)==before,"zero unknown hash ignored");
+            anim.current=new AnimatorStateInfo{shortNameHash=777,tagHash=-844742277};
+            Call(act,"MaintainSpeed",new object[]{player,anim,true});
+            Call(act,"MaintainSpeed",new object[]{player,anim,true});
+            var u=Diagnostics.samples[DiagEvent.ActionSlowdownUnknown];
+            Check(Seen(DiagEvent.ActionSlowdownUnknown)==before+1 && u[0]==777 && u[1]==-844742277 && u[2]==0 && u[3]==0,
+                "unknown minor action hash deduplicated");
+            anim.blending=true;
+            anim.current=new AnimatorStateInfo{shortNameHash=-542986255,tagHash=0};
+            anim.next=new AnimatorStateInfo{shortNameHash=888,tagHash=-844742277};
+            Call(act,"MaintainSpeed",new object[]{player,anim,true});
+            u=Diagnostics.samples[DiagEvent.ActionSlowdownUnknown];
+            Check(Seen(DiagEvent.ActionSlowdownUnknown)==before+2 && u[2]==1 && u[3]==888,"transition unknown hash recorded");
+            anim.blending=false;
+            for(int h=1001;h<=1017;h++)
+            {
+                anim.current=new AnimatorStateInfo{shortNameHash=h,tagHash=-844742277};
+                Call(act,"MaintainSpeed",new object[]{player,anim,true});
+            }
+            Call(act,"Reset");
+            anim.current=new AnimatorStateInfo{shortNameHash=777,tagHash=-844742277};
+            int afterReset=Seen(DiagEvent.ActionSlowdownUnknown);
+            Call(act,"MaintainSpeed",new object[]{player,anim,true});
+            Check(Seen(DiagEvent.ActionSlowdownUnknown)==afterReset+1,"Reset clears unknown hash ring");
+        }
+
         static void BlockCancelTests()
         {
             var t=typeof(BlockCancel);
@@ -552,6 +716,7 @@ namespace ValheimQoL
             var view=player.GetComponent<ZNetView>()??player.gameObject.AddComponent<ZNetView>();
             view.data.owner=1;
             var anim=new Animator{statei=4};
+            player.m_animator=anim;
             var other=new GameObject("Other").AddComponent<Player>();
             int attackTag=Animator.StringToHash("attack");
 
@@ -560,6 +725,13 @@ namespace ValheimQoL
             TestHitstopLengthAndFallbacks(t,singleSwing,prevSwing,anim,view,attackTag);
             TestBlockCancelGatesAndQueues(t,prevSwing,sideAttack,anim,view,attackTag,other);
             TestHitstopUnfreezeAndParry(t,anim,view,attackTag,other);
+            TestBlockOutcomeTelemetry(t,anim,other);
+            TestBlockRejectAndDetailTelemetry(t,anim,view,attackTag);
+            TestStaggerTelemetry(t);
+            TestPlayerDeathTelemetry(t,other);
+            TestActionSlowdownUnknownTelemetry(anim);
+            Time.time=0f;
+            Call(t,"ClearOnSessionStop");
         }
     }
 }

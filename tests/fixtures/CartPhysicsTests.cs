@@ -34,9 +34,22 @@ namespace ValheimQoL
             hitch=go.AddComponent<ConfigurableJoint>();
             floating=go.AddComponent<Floating>();
             Call(t,"Setup",cart,view,root);
-            Check(!go.GetComponent<CartAxle>(),"incomplete cart ignored");
+            Check(!go.GetComponent<CartAxle>() && Diagnostics.samples[DiagEvent.CartUnsupported][0]==2 &&
+                Diagnostics.samples[DiagEvent.CartUnsupported][1]==0,"incomplete cart emits CartUnsupported(2, 0)");
+            root.isKinematic=true;
+            Call(t,"Setup",cart,view,root);
+            Check(Diagnostics.samples[DiagEvent.CartUnsupported][0]==1,"kinematic chassis emits CartUnsupported(1)");
+            root.isKinematic=false;
             a=Wheel(root,-1);b=Wheel(root,1);
             b.useGravity=false;
+            cart.m_wheels=new[]{a,a};
+            Call(t,"Setup",cart,view,root);
+            Check(Diagnostics.samples[DiagEvent.CartUnsupported][0]==3 &&
+                Diagnostics.samples[DiagEvent.CartUnsupported][1]==2,"duplicate wheel emits CartUnsupported(3, 2)");
+            var looseWheel=new GameObject().AddComponent<Rigidbody>();
+            cart.m_wheels=new[]{a,looseWheel};
+            Call(t,"Setup",cart,view,root);
+            Check(Diagnostics.samples[DiagEvent.CartUnsupported][0]==5,"missing wheel joint emits CartUnsupported(5)");
             cart.m_wheels=new[]{a,b};
             Plugin.CartHandling=false;
             Call(t,"Setup",cart,view,root);
@@ -44,7 +57,7 @@ namespace ValheimQoL
             Plugin.CartHandling=true;
             a.isKinematic=true;
             Call(t,"Setup",cart,view,root);
-            Check(!go.GetComponent<CartAxle>(),"custom kinematic wheels ignored");
+            Check(!go.GetComponent<CartAxle>() && Diagnostics.samples[DiagEvent.CartUnsupported][0]==4,"custom kinematic wheels emit CartUnsupported(4)");
             a.isKinematic=false;
             Call(t,"Setup",cart,view,root);
             Call(t,"Setup",cart,view,root);
@@ -107,8 +120,10 @@ namespace ValheimQoL
             Check(root.position.x==10,"remote recovery ignored");
             view.data.owner=1;
             Call(t,"AfterLift",args);
+            var rec=Diagnostics.samples[DiagEvent.CartRecovered];
             Check(root.position.y==3 && a.position.y==3 && b.position.y==3 &&
-                a.linearVelocity.z==0 && root.linearVelocity.z==0,"whole assembly recovered");
+                a.linearVelocity.z==0 && root.linearVelocity.z==0 &&
+                rec[0]==300 && rec[1]==50 && rec[2]==1 && rec[3]==0,"whole assembly recovered with CartRecovered payload");
         }
 
         static void TestCartCoopScalingAndHysteresis(System.Type t,Vagon cart,Rigidbody root,ConfigurableJoint hitch,
@@ -145,7 +160,8 @@ namespace ValheimQoL
             Check(Seen(DiagEvent.CartCoopAssist)==assists+1 &&
                 Diagnostics.samples[DiagEvent.CartCoopAssist][0]==1 &&
                 Diagnostics.samples[DiagEvent.CartCoopAssist][1]==2 &&
-                Diagnostics.samples[DiagEvent.CartCoopAssist][2]==300,"co-op cart assist telemetry recorded");
+                Diagnostics.samples[DiagEvent.CartCoopAssist][2]==300 &&
+                Diagnostics.samples[DiagEvent.CartCoopAssist][3]==150,"co-op cart assist telemetry recorded with effective mass");
             massArgs[1]=300f;
             Call(t,"ScaleMass",massArgs);
             Check(Mathf.Approximately((float)massArgs[1],150f),"SetMass prefix divides by 2");
@@ -281,6 +297,31 @@ namespace ValheimQoL
             tick.Invoke(axle,null);
         }
 
+        static void TestCartDetachTelemetry(System.Type t,Vagon cart,Rigidbody root,ZNetView view,ConfigurableJoint hitch)
+        {
+            var pullerObj=player.gameObject;
+            int before=Seen(DiagEvent.CartDetach);
+            // Parked cart (no joint and no attached object) from DetachAll ignored.
+            Call(t,"RecordDetach",cart,(ConfigurableJoint)null,(GameObject)null,view);
+            Check(Seen(DiagEvent.CartDetach)==before,"parked cart detach ignored");
+            // Remote owner ignored.
+            view.data.owner=2;
+            Call(t,"RecordDetach",cart,hitch,pullerObj,view);
+            Check(Seen(DiagEvent.CartDetach)==before,"remote cart detach ignored");
+            view.data.owner=1;
+            // Normal detach with intact joint (reason=1) and speedCm.
+            root.linearVelocity=new Vector3(3f,0,4f); // 5 m/s = 500 cm/s
+            Call(t,"RecordDetach",cart,hitch,pullerObj,view);
+            var d=Diagnostics.samples[DiagEvent.CartDetach];
+            Check(Seen(DiagEvent.CartDetach)==before+1 && d[0]==1 && d[1]==150 && d[2]==2 && d[3]==500,"intact joint detach recorded");
+            // Already broken joint (reason=2) with NaN speed guarded to 0.
+            root.linearVelocity=new Vector3(float.NaN,0,0);
+            Call(t,"RecordDetach",cart,(ConfigurableJoint)null,pullerObj,view);
+            d=Diagnostics.samples[DiagEvent.CartDetach];
+            Check(Seen(DiagEvent.CartDetach)==before+2 && d[0]==2 && d[3]==0,"broken joint detach recorded");
+            root.linearVelocity=Vector3.zero;
+        }
+
         static void CartPhysics()
         {
             var t=typeof(CartHandling);
@@ -294,6 +335,7 @@ namespace ValheimQoL
             TestCartCoopScalingAndHysteresis(t,cart,root,hitch,a,b,axle,tick,out h1,out h2,out h3);
             TestCartHelperExclusions(root,axle,tick,h1,h2,h3);
             TestCartCargoRefresh(t,go,cart,root,view,a,b,axle,tick,h1,h2,h3);
+            TestCartDetachTelemetry(t,cart,root,view,hitch);
             TestCartDisableAndNullPlayers(t,cart,root,view,axle,tick);
         }
     }

@@ -112,6 +112,17 @@ namespace ValheimQoL
             return local && owner == local && Tracked.TryGetValue(projectile, out ammo);
         }
 
+        private static int IsBolt(Item ammo)
+        {
+            return ammo.m_shared.m_ammoType == BoltAmmo ? 1 : 0;
+        }
+
+        private static int SurfaceBucket(Surface surface)
+        {
+            if (surface == Surface.Creature) return 1;
+            return surface == Surface.Water ? 2 : 0;
+        }
+
         // Classify the hit before IDestructible.Damage can synchronously
         // deactivate a felled TreeBase or shattered MineRock.
         [HarmonyPrefix, HarmonyPatch(typeof(Projectile), "OnHit")]
@@ -129,7 +140,7 @@ namespace ValheimQoL
             }
             catch (Exception error)
             {
-                Diagnostics.Event(DiagEvent.ArrowRecoveryFailure);
+                Diagnostics.Event(DiagEvent.ArrowRecoveryFailure, 1, (int)Surface.None, IsBolt(ammo), 0);
                 Plugin.Log.LogError(error);
             }
         }
@@ -148,7 +159,7 @@ namespace ValheimQoL
             try { Recover(__instance, __state, __1, __3, ___m_vel, ___m_nview, UnityEngine.Random.value); }
             catch (Exception error)
             {
-                Diagnostics.Event(DiagEvent.ArrowRecoveryFailure);
+                Diagnostics.Event(DiagEvent.ArrowRecoveryFailure, 2, (int)__state.Surface, IsBolt(__state.Ammo), 0);
                 Plugin.Log.LogError(error);
             }
         }
@@ -233,22 +244,24 @@ namespace ValheimQoL
             if (chance <= 0f || roll >= chance)
             {
                 Diagnostics.Count(DiagEvent.ArrowBroken);
+                Diagnostics.Tally(DiagEvent.ArrowSurfaceSummary, 3);
                 return;
             }
             if (!CanDrop(state.Ammo))
             {
-                Diagnostics.Event(DiagEvent.ArrowRecoveryFailure, 3, (int)state.Surface);
+                Diagnostics.Event(DiagEvent.ArrowRecoveryFailure, 3, (int)state.Surface, IsBolt(state.Ammo), 0);
                 return;
             }
             var pos = SpawnPosition(hitPoint, normal, velocity);
             var rot = Quaternion.Euler(0f, UnityEngine.Random.Range(0f, 360f), 0f);
             if (!ItemDrop.DropItem(state.Ammo, 1, pos, rot))
             {
-                Diagnostics.Event(DiagEvent.ArrowRecoveryFailure, 4, (int)state.Surface);
+                Diagnostics.Event(DiagEvent.ArrowRecoveryFailure, 4, (int)state.Surface, IsBolt(state.Ammo), 0);
                 return;
             }
             if (view && view.IsValid()) ZNetScene.instance.Destroy(projectile.gameObject);
             Diagnostics.Count(DiagEvent.ArrowRecovered);
+            Diagnostics.Tally(DiagEvent.ArrowSurfaceSummary, SurfaceBucket(state.Surface));
         }
     }
 }

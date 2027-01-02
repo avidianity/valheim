@@ -56,12 +56,12 @@ namespace ValheimQoL
         private static float Pitch(Player player, Vector3 start, float reach, int mask)
         {
             var camera = Utils.GetMainCamera();
-            if (!camera) return Fallback(player);
+            if (!camera) return Fallback(player, 3);
             var view = camera.transform;
             var facing = player.transform;
             float limit = Vector3.Distance(view.position, start) + reach;
             int count = Physics.RaycastNonAlloc(view.position, view.forward, hits, limit, mask, QueryTriggerInteraction.Ignore);
-            if (count == hits.Length) return Fallback(player);
+            if (count == hits.Length) return Fallback(player, 2);
             float pitch = player.GetLookDir().y;
             var forward = facing.forward;
             float nearest = float.PositiveInfinity;
@@ -76,9 +76,10 @@ namespace ValheimQoL
             return pitch;
         }
 
-        private static float Fallback(Player player)
+        private static float Fallback(Player player, int reason)
         {
             Diagnostics.Count(DiagEvent.MeleeFallback);
+            Diagnostics.Tally(DiagEvent.MeleeAimSummary, reason);
             return player.GetLookDir().y;
         }
 
@@ -92,10 +93,13 @@ namespace ValheimQoL
             if (__instance.m_attackAngle >= 360f || !Supported(__instance.m_attackType, ___m_weapon.m_shared.m_skillType,
                 __instance.m_pickaxeSpecial, __instance.m_harvest)) return;
             long timer = Diagnostics.StartTimer();
+            Diagnostics.Tally(DiagEvent.MeleeAimSummary, 0);
             var start = __0.position + Vector3.up * __instance.m_attackHeight +
                 player.transform.right * __instance.m_attackOffset;
             float before = __1.y;
-            __1 = Tilt(__1, Pitch(player, start, __instance.m_attackRange, ___m_attackMaskTerrain));
+            float pitch = Pitch(player, start, __instance.m_attackRange, ___m_attackMaskTerrain);
+            if (Math.Abs(pitch) > MaxVertical) Diagnostics.Tally(DiagEvent.MeleeAimSummary, 1);
+            __1 = Tilt(__1, pitch);
             RecordTilt(__1.y - before);
             Diagnostics.Elapsed(DiagEvent.MeleeTiming, timer);
         }

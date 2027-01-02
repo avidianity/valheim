@@ -78,6 +78,23 @@ namespace ValheimQoL
             __instance.m_autoRun = false;
         }
 
+        private static void StepPosition(Transform view, float dt)
+        {
+            Vector3 direction = movement;
+            if (ZInput.GetButton("Jump") || ZInput.GetButton("JoyJump")) direction.y += 1f;
+            if (ZInput.GetButton("Crouch") || ZInput.GetButton("JoyCrouch")) direction.y -= 1f;
+            float speed = ZInput.GetButton("Run") || ZInput.GetButton("JoyRun") ? 10f : 4f;
+            Quaternion heading = Quaternion.Euler(0f, view.eulerAngles.y, 0f);
+            position += heading * Vector3.ClampMagnitude(direction, 1f) * (speed * dt);
+        }
+
+        private static void UpdateNearClip(GameCamera camera, Camera lens)
+        {
+            bool tight = Physics.CheckSphere(position, camera.m_nearClipPlaneMax, camera.m_blockCameraMask) ||
+                position.y < Floating.GetLiquidLevel(position, 1f, LiquidType.All) + camera.m_nearClipPlaneMax;
+            lens.nearClipPlane = tight ? camera.m_nearClipPlaneMin : camera.m_nearClipPlaneMax;
+        }
+
         [HarmonyPostfix]
         [HarmonyPatch(typeof(GameCamera), "UpdateCamera")]
         private static void Move(GameCamera __instance, Camera ___m_camera, float dt, bool __state)
@@ -86,26 +103,13 @@ namespace ValheimQoL
             Transform view = __instance.transform;
             // Start from the normal third-person view even when leaving first person.
             if (__state) position = view.position;
-            if (Plugin.CameraInputAllowed())
-            {
-                Vector3 direction = movement;
-                if (ZInput.GetButton("Jump") || ZInput.GetButton("JoyJump")) direction.y += 1f;
-                if (ZInput.GetButton("Crouch") || ZInput.GetButton("JoyCrouch")) direction.y -= 1f;
-                float speed = ZInput.GetButton("Run") || ZInput.GetButton("JoyRun") ? 10f : 4f;
-                Quaternion heading = Quaternion.Euler(0f, view.eulerAngles.y, 0f);
-                position += heading * Vector3.ClampMagnitude(direction, 1f) * (speed * dt);
-            }
+            if (Plugin.CameraInputAllowed()) StepPosition(view, dt);
 
             // PieceRayTest uses the camera for aiming and the avatar for reach.
             Vector3 center = owner.transform.position;
             position = center + Vector3.ClampMagnitude(position - center, Plugin.BuildRadius);
             view.position = position;
-            if (___m_camera)
-            {
-                bool tight = Physics.CheckSphere(position, __instance.m_nearClipPlaneMax, __instance.m_blockCameraMask) ||
-                    position.y < Floating.GetLiquidLevel(position, 1f, LiquidType.All) + __instance.m_nearClipPlaneMax;
-                ___m_camera.nearClipPlane = tight ? __instance.m_nearClipPlaneMin : __instance.m_nearClipPlaneMax;
-            }
+            if (___m_camera) UpdateNearClip(__instance, ___m_camera);
         }
     }
 }

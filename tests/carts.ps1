@@ -15,10 +15,13 @@ Send-CartSnapshot
 if ($received.Count -ne 1 -or $received[0].z -ne -20) {throw 'Cart did not move'}
 foreach ($bytes in @([byte[]](1,0,0,0),[byte[]](0,0,0,0,1),[byte[]](1,2,0,0,0,0,0,0),
     [byte[]](0,0,0,0,1,2,0,0),[byte[]](0,0,0,0,1,0,0,0,0,0,192,127,0,0,0,0,0,0,0,0))){
+    $rejected = $false
     try {
         $cart.GetMethod('Receive',$static).Invoke($null,@([ZPackage]::new($bytes),[double]20))
-        throw 'Invalid cart data accepted'
-    } catch [IO.InvalidDataException] {}
+    } catch [IO.InvalidDataException] {
+        $rejected = $true
+    }
+    if (!$rejected) { throw 'Invalid cart data accepted' }
     if ($received.Count -ne 1 -or $received[0].z -ne -20) {throw 'Bad packet erased positions'}
 }
 $expire=$cart.GetMethod('Expire',$static)

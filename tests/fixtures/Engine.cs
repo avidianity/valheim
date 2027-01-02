@@ -68,6 +68,7 @@ namespace UnityEngine
         public Vector3 localScale;
         public Vector3 position;
         public Quaternion rotation;
+        public Quaternion localRotation { get { return rotation; } set { rotation = value; } }
         public void SetPositionAndRotation(Vector3 p,Quaternion r){position=p;rotation=r;}
         public void SetParent(Transform p,bool world){parent=p;}
         public Transform Find(string name){return gameObject.transform;}
@@ -81,18 +82,144 @@ namespace UnityEngine
         public static Vector2 operator +(Vector2 a,Vector2 b){return new Vector2(a.x+b.x,a.y+b.y);}
         public static Vector2 operator *(float k,Vector2 v){return new Vector2(v.x*k,v.y*k);}
     }
-    partial struct Vector3
+    class MonoBehaviour : Component {}
+    class DefaultExecutionOrder : Attribute { public DefaultExecutionOrder(int order){} }
+    enum HumanBodyBones { Spine, Chest, UpperChest }
+    struct AnimatorStateInfo
     {
+        public int tagHash,shortNameHash;
+        public float length,normalizedTime;
+    }
+    struct AnimatorTransitionInfo
+    {
+        public float normalizedTime;
+    }
+    class Animator : Component
+    {
+        public AnimatorStateInfo current,next,layer0,layer0Next;
+        public AnimatorTransitionInfo layer0Trans,trans;
+        public bool blending,layer0Blending,bowAim,encumbered,attachMast,attachDragon,failBones;
+        public int layerCount=2,statei;
+        public float speed=1f;
+        public Transform spine,chest,upperChest;
+        public float lastLookWeight,lastBodyWeight;
+        public int lookCalls;
+        public HashSet<int> missingStates=new HashSet<int>();
+        public List<Tuple<int,float,int>> crossFades=new List<Tuple<int,float,int>>();
+        public List<string> resetTriggers=new List<string>();
+        public static int StringToHash(string name){return name.GetHashCode();}
+        public int GetInteger(int id){return statei;}
+        public bool HasState(int layer,int hash){return !missingStates.Contains(hash);}
+        public void CrossFadeInFixedTime(int hash,float duration,int layer){crossFades.Add(Tuple.Create(hash,duration,layer));}
+        public void ResetTrigger(string name){resetTriggers.Add(name);}
+        public bool GetBool(int id){
+            if(id==StringToHash("encumbered"))return encumbered;
+            if(id==StringToHash("attach_mast"))return attachMast;
+            if(id==StringToHash("attach_dragon"))return attachDragon;
+            return bowAim;
+        }
+        public Transform GetBoneTransform(HumanBodyBones bone){
+            if(failBones)throw new System.InvalidOperationException();
+            if(bone==HumanBodyBones.Spine)return spine;
+            if(bone==HumanBodyBones.Chest)return chest;
+            return upperChest;
+        }
+        public void SetLookAtWeight(float w,float b,float h,float e,float c){lastLookWeight=w;lastBodyWeight=b;lookCalls++;}
+        public AnimatorStateInfo GetCurrentAnimatorStateInfo(int layer){
+            if(layer==0)return layer0;
+            return layer==1?current:default(AnimatorStateInfo);
+        }
+        public bool IsInTransition(int layer){return layer==0?layer0Blending:(layer==1 && blending);}
+        public AnimatorStateInfo GetNextAnimatorStateInfo(int layer){return layer==0?layer0Next:next;}
+        public AnimatorTransitionInfo GetAnimatorTransitionInfo(int layer){return layer==0?layer0Trans:trans;}
+    }
+    struct Vector3
+    {
+        public static Vector3 zero,right=new Vector3(1,0,0),up=new Vector3(0,1,0),forward=new Vector3(0,0,1);
         public float x,y,z;
         public Vector3(float a,float b,float c){x=a;y=b;z=c;}
         public float sqrMagnitude {get{return x*x+y*y+z*z;}}
+        public float magnitude {get{return (float)Math.Sqrt(sqrMagnitude);}}
+        public Vector3 normalized {get{return this*(1f/magnitude);}}
+        public static Vector3 Cross(Vector3 a,Vector3 b){return new Vector3(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x);}
+        public static float Dot(Vector3 a,Vector3 b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+        public static Vector3 ProjectOnPlane(Vector3 v,Vector3 n){return v-n*Dot(v,n);}
+        public static Vector3 Lerp(Vector3 a,Vector3 b,float t){return a+(b-a)*t;}
         public static float Distance(Vector3 a,Vector3 b){
             return (float)Math.Sqrt(new Vector3(a.x-b.x,a.y-b.y,a.z-b.z).sqrMagnitude);
         }
+        public static Vector3 operator +(Vector3 a,Vector3 b){return new Vector3(a.x+b.x,a.y+b.y,a.z+b.z);}
+        public static Vector3 operator -(Vector3 a,Vector3 b){return new Vector3(a.x-b.x,a.y-b.y,a.z-b.z);}
+        public static Vector3 operator *(Vector3 v,float f){return new Vector3(v.x*f,v.y*f,v.z*f);}
         public static bool operator ==(Vector3 a,Vector3 b){return a.Equals(b);}
         public static bool operator !=(Vector3 a,Vector3 b){return !a.Equals(b);}
         public override bool Equals(object b){return base.Equals(b);}
         public override int GetHashCode(){return base.GetHashCode();}
+    }
+    // Only the roll axis is needed by the deterministic clearance tests.
+    struct Quaternion
+    {
+        public static Quaternion identity;
+        public bool reversed;
+        public float bank;
+        public static Quaternion Inverse(Quaternion q){q.bank=-q.bank;return q;}
+        public static Quaternion LookRotation(Vector3 heading,Vector3 up){return new Quaternion();}
+        public static Quaternion AngleAxis(float angle,Vector3 axis){return new Quaternion{bank=angle};}
+        public static Quaternion operator *(Quaternion a,Quaternion b){return new Quaternion{bank=a.bank+b.bank};}
+        public static Vector3 operator *(Quaternion q,Vector3 v){
+            if(q.reversed)return new Vector3(-v.x,v.y,-v.z);
+            double a=q.bank*Math.PI/180;
+            return new Vector3((float)(v.x*Math.Cos(a)-v.y*Math.Sin(a)),(float)(v.x*Math.Sin(a)+v.y*Math.Cos(a)),v.z);
+        }
+        public static float Angle(Quaternion a,Quaternion b){return Mathf.Abs(a.bank-b.bank);}
+        public void ToAngleAxis(out float angle,out Vector3 axis){angle=bank<0?360+bank:bank;axis=Vector3.forward;}
+    }
+    enum ForceMode {Acceleration}
+    enum QueryTriggerInteraction {Ignore}
+    struct Bounds {public Vector3 center,extents;}
+    class Collider:Component
+    {
+        public bool enabled=true,isTrigger;
+        public Rigidbody attachedRigidbody;
+        public Bounds bounds=new Bounds{extents=Vector3.right};
+    }
+    class Rigidbody : Component
+    {
+        public bool useGravity=true,isKinematic;
+        public Vector3 centerOfMass,position,linearVelocity,angularVelocity,torque;
+        public Quaternion rotation;
+        public float angularDamping,mass;
+        public Vector3 GetPointVelocity(Vector3 target){return linearVelocity;}
+        public void AddTorque(Vector3 t,ForceMode mode){torque=t;}
+        public void GetComponentsInChildren<T>(bool inactive,List<T> result) where T:class {
+            result.Clear();result.Add(gameObject.GetComponent<T>());
+        }
+    }
+    struct SoftJointLimitSpring { public float spring,damper; }
+    class ConfigurableJoint : Component
+    {
+        public Rigidbody connectedBody;
+        public SoftJointLimitSpring linearLimitSpring;
+    }
+    struct RaycastHit { public Collider collider; public Vector3 point; }
+    static class Physics
+    {
+        public static RaycastHit aim;
+        public static bool Raycast(Vector3 p,Vector3 d,out RaycastHit hit,float range,int mask){hit=aim;return hit.collider;}
+        public static Collider obstacle;
+        public static bool saturated,fail;
+        public static int OverlapSphereNonAlloc(Vector3 p,float r,Collider[] dst,int layers,QueryTriggerInteraction mode){
+            if(fail){dst[0]=new GameObject("partial").AddComponent<Collider>();throw new InvalidOperationException();}
+            if(saturated)return dst.Length;
+            if(!obstacle)return 0;
+            dst[0]=obstacle;return 1;
+        }
+        public static bool GetIgnoreLayerCollision(int a,int b){return false;}
+        public static bool ComputePenetration(Collider a,Vector3 p,Quaternion r,Collider b,Vector3 p2,Quaternion r2,
+            out Vector3 v,out float d){
+            v=Vector3.up;d=1;
+            return b.name=="dock" || (b.name=="starboard" && r.bank>70 && r.bank<110);
+        }
     }
     class Rect
     {
@@ -133,11 +260,12 @@ namespace UnityEngine
     enum KeyCode { None,F,B,F6 }
     class WaitForFixedUpdate {}
     static class Application { public static bool isBatchMode; }
-    static class Time { public static float time,unscaledTime; public static double unscaledTimeAsDouble { get { return unscaledTime; } } public static double fixedTimeAsDouble,realtimeSinceStartupAsDouble; public static int frameCount; }
+    static class Time { public static float time,unscaledTime; public static double timeAsDouble { get { return time; } } public static double unscaledTimeAsDouble { get { return unscaledTime; } } public static double fixedTimeAsDouble,realtimeSinceStartupAsDouble; public static int frameCount; }
     static class Mathf
     {
         public static bool Approximately(float a,float b){return Math.Abs(a-b)<0.00001;}
         public static float Clamp(float x,float min,float max){return Math.Max(min,Math.Min(max,x));}
+        public static float Clamp01(float x){return Clamp(x,0f,1f);}
         public static float Abs(float x){return Math.Abs(x);}
         public static float Sqrt(float x){return (float)Math.Sqrt(x);}
         public static float Max(float a,float b){return Math.Max(a,b);}
@@ -203,6 +331,7 @@ namespace ValheimQoL
         public static void Stop(){Enabled=false;}
     }
     static class BuildCamera { public static bool Active; }
+    static class FirstPerson { public static bool Active; public static System.Action BeforeEyeRead; }
 }
 static class ZInput
 {

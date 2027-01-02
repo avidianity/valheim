@@ -63,13 +63,18 @@ namespace ValheimQoL
 
         private static int FeatureFlags()
         {
-            return (Plugin.EnabledSlots ? 1 : 0) | (Plugin.PlantingEnabled ? 2 : 0) |
-                (Plugin.SharedMap ? 4 : 0) | (Plugin.ChestBuilding ? 8 : 0) |
-                (Plugin.FirstPersonEnabled ? 16 : 0) | (Plugin.BuildToggleAllowed ? 32 : 0) |
-                (Plugin.ChestCrafting ? 64 : 0) | (Plugin.VerticalMelee ? 128 : 0) |
-                (Plugin.DepositKey != UnityEngine.KeyCode.None ? 256 : 0) | (Plugin.CartHandling ? 512 : 0) |
-                (Plugin.BoatHandling ? 1024 : 0) | (Plugin.RemoveActionSlowdown ? 2048 : 0) |
-                (Plugin.ChestPlanting ? 4096 : 0) | (Plugin.RecoverableArrows ? 8192 : 0);
+            bool[] enabled =
+            {
+                Plugin.EnabledSlots, Plugin.PlantingEnabled, Plugin.SharedMap, Plugin.ChestBuilding,
+                Plugin.FirstPersonEnabled, Plugin.BuildToggleAllowed, Plugin.ChestCrafting, Plugin.VerticalMelee,
+                Plugin.DepositKey != UnityEngine.KeyCode.None, Plugin.CartHandling, Plugin.BoatHandling,
+                Plugin.RemoveActionSlowdown, Plugin.ChestPlanting, Plugin.RecoverableArrows,
+                Plugin.BowAim, Plugin.ResponsiveBlock
+            };
+            int mask = 0;
+            for (int i = 0; i < enabled.Length; i++)
+                if (enabled[i]) mask |= 1 << i;
+            return mask;
         }
 
         internal static bool Allows(DiagEvent code)

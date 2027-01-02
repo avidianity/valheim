@@ -13,6 +13,14 @@ namespace ValheimQoL
         // smelter views and containers with a root override.
         private static readonly System.Reflection.FieldInfo ChestView = AccessTools.Field(typeof(Container), "m_nview");
         private static readonly System.Reflection.FieldInfo MachineView = AccessTools.Field(typeof(Smelter), "m_nview");
+
+        // Defer Humanoid reflection until a live Player is checked so static
+        // initialization does not eagerly load Character interfaces.
+        private static class HiddenHand
+        {
+            internal static readonly System.Reflection.FieldInfo Left = AccessTools.Field(typeof(Humanoid), "m_hiddenLeftItem");
+            internal static readonly System.Reflection.FieldInfo Right = AccessTools.Field(typeof(Humanoid), "m_hiddenRightItem");
+        }
         private static readonly Func<Container, long, bool> CheckAccess =
             (Func<Container, long, bool>)Delegate.CreateDelegate(typeof(Func<Container, long, bool>),
                 AccessTools.Method(typeof(Container), "CheckAccess"));
@@ -119,10 +127,21 @@ namespace ValheimQoL
         internal static bool Allowed(Component target, ZNetView view, Player player)
         {
             if (!player || player.IsDead() || player.IsTeleporting() || player.GetPlayerID() == 0) return false;
-            var pos = target.transform.position;
-            if (Vector3.Distance(player.transform.position, pos) > player.m_maxInteractDistance + 2f ||
-                !BuildChests.WardAccess(player, pos)) return false;
-            return !(target is Container) || Accessible((Container)target, view, player);
+            if (!InRange(target, player) || !BuildChests.WardAccess(player, target.transform.position)) return false;
+            if (target is Container) return Accessible((Container)target, view, player);
+            var wagon = view.GetComponent<Vagon>();
+            return !wagon || !wagon.InUse();
+        }
+
+        private static bool InRange(Component target, Player player)
+        {
+            float limit = player.m_maxInteractDistance + 2f;
+            var origin = player.transform.position;
+            if (Vector3.Distance(origin, target.transform.position) <= limit) return true;
+            var machine = target as Smelter;
+            if (!machine) return false;
+            return (machine.m_addOreSwitch && Vector3.Distance(origin, machine.m_addOreSwitch.transform.position) <= limit) ||
+                (machine.m_addWoodSwitch && Vector3.Distance(origin, machine.m_addWoodSwitch.transform.position) <= limit);
         }
 
         private static bool Accessible(Container chest, ZNetView view, Player player)
@@ -191,7 +210,7 @@ namespace ValheimQoL
             {
                 cachedHintKey = Plugin.DepositKey;
                 string prefix = "\n[<color=yellow><b>" + cachedHintKey + "</b></color>] ";
-                cachedChestHint = prefix + "Stack materials, consumables and trophies";
+                cachedChestHint = prefix + "Stack matching items";
                 cachedInputHint = prefix + "Fill input";
             }
             return chest ? cachedChestHint : cachedInputHint;
@@ -303,39 +322,48 @@ namespace ValheimQoL
             return false;
         }
 
-        internal static bool Material(Item item)
+        // Match Valheim's native Place Stacks (Inventory.StackAll): any matching
+        // unequipped item in the regular backpack, including Haldor-expanded rows
+        // when Dedicated Slots is inactive, while leaving equipped gear and active
+        // dedicated slots (rows 4-5) untouched.
+        internal static bool InPack(Inventory bag, Item item)
         {
-            return item.m_shared.m_itemType == ItemDrop.ItemData.ItemType.Material && InPack(item);
-        }
-
-        private static bool ChestItem(Item item)
-        {
-            var kind = item.m_shared.m_itemType;
-            return (kind == ItemDrop.ItemData.ItemType.Material ||
-                kind == ItemDrop.ItemData.ItemType.Trophy ||
-                kind == ItemDrop.ItemData.ItemType.Consumable) && InPack(item);
-        }
-
-        private static bool InPack(Item item)
-        {
-            return item.m_gridPos.y >= 0 && item.m_gridPos.y < 4 && item.m_stack > 0 &&
+            if (bag == null || item == null) return false;
+            int rows = SlotBags.Active(bag) ? 4 : bag.GetHeight();
+            return item.m_gridPos.y >= 0 && item.m_gridPos.y < rows && item.m_stack > 0 &&
                 item.m_worldLevel >= Game.m_worldLevel && !item.m_equipped;
+        }
+
+        // Protect sheathed hand items (R / swimming) and mid-equip queue items so
+        // quick-depositing never leaves ghost back visuals or stale action timers.
+        internal static bool Protected(Player player, Item item)
+        {
+            if (!player || item == null) return false;
+            if (player.IsEquipActionQueued(item)) return true;
+            return (HiddenHand.Left != null && ReferenceEquals(HiddenHand.Left.GetValue(player), item)) ||
+                (HiddenHand.Right != null && ReferenceEquals(HiddenHand.Right.GetValue(player), item));
         }
 
         private static int DepositChest(Player player, Container chest, ZNetView view)
         {
             var inventory = chest.GetInventory();
-            return Stack(player.GetInventory(), inventory, () =>
+            return StackFor(player.GetInventory(), inventory, () =>
                 chest && view && view.IsValid() && view.IsOwner() && inventory == chest.GetInventory() &&
-                Allowed(chest, view, player) && ChestState.Current(chest, view.GetZDO().DataRevision));
+                Allowed(chest, view, player) && ChestState.Current(chest, view.GetZDO().DataRevision),
+                item => Protected(player, item));
         }
 
         internal static int Stack(Inventory bag, Inventory chest, Func<bool> writable)
         {
+            return StackFor(bag, chest, writable, null);
+        }
+
+        private static int StackFor(Inventory bag, Inventory chest, Func<bool> writable, Predicate<Item> skip)
+        {
             if (bag == chest) return 0;
             int before = chest.CountItems(null, -1, true);
             foreach (var item in bag.GetAllItems().ToArray())
-                if (ChestItem(item) && chest.ContainsItemByName(item.m_shared.m_name))
+                if (InPack(bag, item) && (skip == null || !skip(item)) && chest.ContainsItemByName(item.m_shared.m_name))
                     MoveStack(bag, chest, item, writable);
             int moved = chest.CountItems(null, -1, true) - before;
             Diagnostics.Count(DiagEvent.ChestStored, moved);
@@ -372,7 +400,7 @@ namespace ValheimQoL
         {
             // The targeted move does not propagate the source's cheat flag.
             return (!item.m_cheated || stack.m_cheated) && stack.IsSameType(item) &&
-                stack.m_worldLevel == item.m_worldLevel;
+                stack.m_quality == item.m_quality && stack.m_worldLevel == item.m_worldLevel;
         }
     }
 }

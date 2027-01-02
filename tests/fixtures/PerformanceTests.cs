@@ -6,7 +6,8 @@ using UnityEngine;
 class MonoUpdaters {}
 class Character : Component {
     public static List<Character> GetAllCharacters(){return new List<Character>{new Character()};}
-    public bool attached,staggering,dodging,placeMode,encumbered,minorAction;
+    public Animator m_animator;
+    public bool attached,staggering,dodging,placeMode,encumbered,minorAction,teleporting,emoting,sitting;
     public Vector3 lookDir=new Vector3(0,0,1);
     public bool IsAttached(){return attached;}
     public Vector3 GetLookDir(){return lookDir;}
@@ -14,10 +15,15 @@ class Character : Component {
     public bool InPlaceMode(){return placeMode;}
     public bool IsEncumbered(){return encumbered;}
     public bool InMinorAction(){return minorAction;}
+    public bool IsTeleporting(){return teleporting;}
+    public bool InEmote(){return emoting;}
+    public bool IsSitting(){return sitting;}
     public virtual bool IsBlocking(){return false;}
     public virtual bool InAttack(){return false;}
     public virtual bool IsDrawingBow(){return false;}
     public virtual bool InDodge(){return dodging;}
+    public virtual bool IsDead(){return false;}
+    public virtual bool IsSwimming(){return false;}
 }
 enum GlobalKeys { NoBuildCost }
 class ZoneSystem : Component {
@@ -26,12 +32,14 @@ class ZoneSystem : Component {
     public bool GetGroundHeight(Vector3 p,out float y){y=p.y;return true;}
     public static ZoneSystem instance=new ZoneSystem();
     public List<int> m_zones=new List<int>{1,2};
+    public HashSet<int> m_generatedZones=new HashSet<int>{1,2};
 }
 namespace UnityEngine.Profiling {
     static class Profiler {
         public static int used=120;
         public static int reads;
         public static long GetMonoUsedSizeLong(){++reads;if(used<0)throw new Exception();return used*1024;}
+        public static long GetMonoHeapSizeLong(){return 200*1024;}
         public static long GetTotalAllocatedMemoryLong(){return 300*1024;}
         public static long GetTotalReservedMemoryLong(){return 400*1024;}
     }
@@ -61,6 +69,7 @@ namespace ValheimQoL {
         static int Seen(DiagEvent e){return Diagnostics.events.Count(x=>x==e);}
         static void TestPerformance(){
             ZNet.instance=new ZNet();
+            ZNet.instance.peers.Add(new ZNetPeer());
             ZNetScene.instance=new ZNetScene();
             Diagnostics.events.Clear();
             var data=Diagnostics.samples;
@@ -75,21 +84,62 @@ namespace ValheimQoL {
             Call(t,"BeforeTick",state);
             var routine=Performance.AfterPhysics();routine.MoveNext();
             Call(t,"AfterTick",state);routine.MoveNext();routine.MoveNext();
+            object[] updState={0L},lateState={0L},zoneState={ZoneSystem.instance,null};
+            Call(t,"BeforeUpdate",updState);Call(t,"AfterUpdate",updState);
+            Call(t,"BeforeLateUpdate",lateState);Call(t,"AfterLateUpdate",lateState);
+            // Non-generating SpawnZone (e.g. SpawnMode.Client or already-generated zone) must not emit ZoneSpawnTiming.
+            Call(t,"BeforeZoneSpawn",zoneState);Call(t,"AfterZoneSpawn",ZoneSystem.instance,zoneState[1],false);
+            Call(t,"BeforeZoneSpawn",zoneState);Call(t,"AfterZoneSpawn",ZoneSystem.instance,zoneState[1],true);
+            // Actual zone generation adds to m_generatedZones and emits ZoneSpawnTiming.
+            Call(t,"BeforeZoneSpawn",zoneState);
+            ZoneSystem.instance.m_generatedZones.Add(99);
+            Call(t,"AfterZoneSpawn",ZoneSystem.instance,zoneState[1],true);
+            ZoneSystem.instance.m_generatedZones.Remove(99);
             for(int n=1;n<=3840;n++)Frame(100+n/64d);
             Check(data[DiagEvent.ClientFps].SequenceEqual(new[]{640,640}),"steady fps");
             Check(data[DiagEvent.FrameWindow].SequenceEqual(new[]{15625,15625,15625,3840}),"frame window");
+            Check(data[DiagEvent.UpdateWindow][3]==1 && data[DiagEvent.LateUpdateWindow][3]==1,"update and late update windows");
+            Check(Seen(DiagEvent.ZoneSpawnTiming)==1,"completed zone spawn timed only when zone generated");
             Check(data[DiagEvent.FixedWindow][3]==1 && data[DiagEvent.PhysicsWindow][0]==2000,"tick vs physics");
             Check(data[DiagEvent.RuntimeWorld].SequenceEqual(new[]{1,45,1024,2}),"world metrics");
-            Check(data[DiagEvent.RuntimeNetwork].SequenceEqual(new[]{22,42,81,0}),"network metrics");
+            Check(data[DiagEvent.RuntimeNetQuality].SequenceEqual(new[]{1000,1000}),"network quality metrics");
+            Check(data[DiagEvent.RuntimeNetwork].SequenceEqual(new[]{22,42,81,1}),"network metrics");
             Check(data[DiagEvent.RuntimeMemory].Take(3).SequenceEqual(new[]{120,300,400}),"memory metrics");
+            Check(data[DiagEvent.RuntimeGc][3]==200,"mono heap size reported in RuntimeGc");
+            ZNet.instance.localQuality=float.NaN;ZNet.instance.remoteQuality=-1f;
+            ZoneSystem.instance.m_zones.Add(3);
             Profiler.used=145;Frame(160.2);Frame(160.5);
             Check(Seen(DiagEvent.RuntimeSpike)==1 && data[DiagEvent.RuntimeSpike][2]==25,"spike delta and cooldown");
             Check(data[DiagEvent.SpikeContext][0]<=60000,"bounded history");
+            Check(Seen(DiagEvent.SpikePhase)==1 && data[DiagEvent.SpikePhase][3]==1,"spike phase captures zone delta");
+            Frame(165.1);
+            Performance.End(true);
+            Check(data[DiagEvent.RuntimeNetQuality].SequenceEqual(new[]{-1,-1}),"invalid net quality reports -1");
+            // Zero peers or 0/0 transport quality reports -1 instead of 0% quality; Boehm GC (MaxGeneration=0) reports -1 for Gen1/Gen2.
+            var maxGenField=HarmonyLib.AccessTools.Field(t,"maxGeneration");
+            maxGenField.SetValue(null,0);
+            ZNet.instance.peers.Clear();
+            ZNet.instance.localQuality=1f;ZNet.instance.remoteQuality=1f;
+            Performance.Begin();Frame(165.2);Frame(165.3);Performance.End(true);
+            Check(data[DiagEvent.RuntimeNetQuality].SequenceEqual(new[]{-1,-1}),"zero peers reports -1 net quality");
+            Check(data[DiagEvent.RuntimeGc][1]==-1 && data[DiagEvent.RuntimeGc][2]==-1,"Boehm GC reports -1 for unsupported generations");
+            ZNet.instance.peers.Add(new ZNetPeer());
+            ZNet.instance.localQuality=0f;ZNet.instance.remoteQuality=0f;
+            Performance.Begin();Frame(165.31);Frame(165.32);Performance.End(true);
+            Check(data[DiagEvent.RuntimeNetQuality].SequenceEqual(new[]{-1,-1}),"0/0 transport quality reports -1");
+            maxGenField.SetValue(null,GC.MaxGeneration);
+            // End(true) with zero observed frame intervals must not emit an orphan RuntimeMemory snapshot.
+            int orphanCheck=Seen(DiagEvent.RuntimeMemory);
+            Performance.Begin();Frame(165.4);Performance.End(true);
+            Check(Seen(DiagEvent.RuntimeMemory)==orphanCheck,"no orphan snapshot when no frame intervals recorded");
+            ZNet.instance.localQuality=1f;ZNet.instance.remoteQuality=1f;
+            ZoneSystem.instance.m_zones.Remove(3);
+            Performance.Begin();Frame(165.5);
             object[] save={null};
-            Call(t,"BeforeSave",save);Call(t,"AfterSave",save);Frame(160.51);
+            Call(t,"BeforeSave",save);Call(t,"AfterSave",save);Frame(165.51);
             var elapsed=data[DiagEvent.WorldSave];
             Check(elapsed[1]==1000 && elapsed[0]==1000+elapsed[2],"save split");
-            ZNet.instance.host=false;Call(t,"AfterSave",save);Frame(160.52);
+            ZNet.instance.host=false;Call(t,"AfterSave",save);Frame(165.52);
             Check(Seen(DiagEvent.WorldSave)==1,"no client save");
             // One slow frame out of 100 leaves the nearest-rank p99 at the fast time.
             Performance.Begin();Frame(170);
@@ -98,10 +148,14 @@ namespace ValheimQoL {
             Performance.End(true);
             Check(data[DiagEvent.ClientFps][1]==40 && data[DiagEvent.FrameWindow][1]==15625,"1% low vs p99");
             Application.isBatchMode=true;
-            Performance.Begin();Frame(200);Frame(201);
+            Performance.Begin();Frame(200);
+            ZoneSystem.instance.m_generatedZones.Add(101);
+            Frame(201);
             Check(data[DiagEvent.SpikeContext][0]<1100,"reset history on negotiation");
+            Check(data[DiagEvent.SpikePhase][3]==1,"dedicated spike phase captures generated zone delta");
+            ZoneSystem.instance.m_generatedZones.Remove(101);
             Performance.End(true);
-            Check(Seen(DiagEvent.ClientFps)==2 && Seen(DiagEvent.FrameWindow)==3,"dedicated flush");
+            Check(Seen(DiagEvent.ClientFps)==5 && Seen(DiagEvent.FrameWindow)==6,"dedicated flush");
             Performance.Begin();Frame(210);
             Call(t,"BeforeSave",save);
             Performance.Begin();Frame(215);

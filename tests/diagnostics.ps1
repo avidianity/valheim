@@ -132,5 +132,5 @@ try {
 }
 finally {
     if ($writer) { $writer.Dispose() }
-    Remove-Item -LiteralPath $root -Recurse -Force
+    if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
 }

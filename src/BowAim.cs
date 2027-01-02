@@ -9,17 +9,33 @@ namespace ValheimQoL
     internal static class BowAim
     {
         internal const float MaxAnimPitch = 80f;
+        internal const float MaxAimPitch = 85f;
         internal const float MaxAimVertical = 0.9961947f; // sin(85 degrees)
+        private const float VanillaAimCap = 0.70710678f; // sin(45 degrees)
         private const float BlendSpeed = 8f;
         private const float ReleaseHold = 0.35f;
         private static readonly int BowAimHash = Animator.StringToHash("bow_aim");
         private static readonly ConditionalWeakTable<CharacterAnimEvent, AimState> States =
             new ConditionalWeakTable<CharacterAnimEvent, AimState>();
+        private static WeakReference lastSteepAttack, localState;
+
+        static BowAim()
+        {
+            FirstPerson.BeforeEyeRead = ResetLocalPose;
+        }
+
+        private static void ResetLocalPose()
+        {
+            var state = localState != null ? localState.Target as AimState : null;
+            if (state != null && !state.Failed) ResetPose(state);
+        }
 
         private sealed class AimState
         {
             internal Transform Spine, Chest, UpperChest;
-            internal bool Resolved;
+            internal Quaternion BaseSpine, BaseChest, BaseUpperChest;
+            internal Quaternion AppliedSpine, AppliedChest, AppliedUpperChest;
+            internal bool Resolved, AnimUpdated, Applied, Failed;
             internal float Blend, Hold, Pitch;
         }
 
@@ -34,10 +50,12 @@ namespace ValheimQoL
 
         // Preserve full vertical pitch on projectiles that lock to character yaw.
         // Vanilla builds (0, aimDir.y, 1) which caps elevation at 45 degrees.
-        internal static Vector3 FacingAim(Transform facing, float vertical)
+        internal static Vector3 FacingAim(Transform facing, float vertical, float maxPitch = MaxAimPitch)
         {
             if (!facing || float.IsNaN(vertical) || float.IsInfinity(vertical)) return Vector3.forward;
-            float y = Mathf.Clamp(vertical, -MaxAimVertical, MaxAimVertical);
+            float limit = Mathf.Clamp(maxPitch, 0f, MaxAimPitch);
+            float maxY = (float)Math.Sin(limit * (Math.PI / 180.0));
+            float y = Mathf.Clamp(vertical, -maxY, maxY);
             float z = Mathf.Sqrt(1f - y * y);
             return facing.TransformDirection(new Vector3(0f, y, z));
         }
@@ -48,7 +66,15 @@ namespace ValheimQoL
         {
             if (!Plugin.BowAim || ___m_character != Player.m_localPlayer ||
                 !__instance.m_useCharacterFacing || !__instance.m_useCharacterFacingYAim) return;
-            aimDir = FacingAim(___m_character.transform, ___m_character.GetAimDir(spawnPoint).y);
+            float vertical = ___m_character.GetAimDir(spawnPoint).y;
+            float maxPitch = Mathf.Max(0f, MaxAimPitch - Mathf.Abs(__instance.m_launchAngle));
+            aimDir = FacingAim(___m_character.transform, vertical, maxPitch);
+            if (!float.IsNaN(vertical) && !float.IsInfinity(vertical) && Mathf.Abs(vertical) > VanillaAimCap &&
+                !ReferenceEquals(lastSteepAttack != null ? lastSteepAttack.Target : null, __instance))
+            {
+                lastSteepAttack = new WeakReference(__instance);
+                Diagnostics.Count(DiagEvent.BowAimSteep);
+            }
         }
 
         // Fade out vanilla LookAt IK while spine pitch is active so the two do not stack.
@@ -62,37 +88,173 @@ namespace ValheimQoL
                 !States.TryGetValue(__instance, out state) || state.Blend <= 0f) return;
             float keep = 1f - state.Blend;
             float bodyWeight = ___m_character.IsAttached() ? 0f : ___m_bodyLookWeight;
-            ___m_animator.SetLookAtWeight(___m_lookAtWeight * keep, bodyWeight * keep,
+            ___m_animator.SetLookAtWeight(___m_lookAtWeight * keep, bodyWeight,
                 ___m_headLookWeight, ___m_eyeLookWeight, ___m_lookClamp);
+        }
+
+        // Player Animators run in AnimatePhysics (FixedUpdate) mode, so LateUpdate
+        // can execute multiple times per animation evaluation. Track Animator steps
+        // so non-physics render frames restore the base pose instead of stacking pitch.
+        [HarmonyPostfix, HarmonyPatch(typeof(CharacterAnimEvent), "OnAnimatorMove")]
+        private static void MarkAnimUpdated(CharacterAnimEvent __instance)
+        {
+            AimState state;
+            if (States.TryGetValue(__instance, out state)) state.AnimUpdated = true;
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(CharacterAnimEvent), "CustomLateUpdate")]
         private static void PitchBowPose(CharacterAnimEvent __instance, float deltaTime,
             Character ___m_character, Animator ___m_animator, Vector3 ___m_headLookDir)
         {
-            if (!Plugin.BowAim || !___m_animator) return;
+            if (!___m_animator) return;
+            AimState state;
+            if (!Plugin.BowAim)
+            {
+                if (States.TryGetValue(__instance, out state)) ResetPose(state);
+                return;
+            }
             var player = ___m_character as Player;
             if (!player) return;
 
-            var state = States.GetOrCreateValue(__instance);
-            float dt = Mathf.Clamp(deltaTime, 0f, 0.1f);
-            bool blocked = player.IsDead() || player.IsSwimming() || player.IsAttached() || player.IsBlocking();
-            bool drawing = !blocked && (player.IsDrawingBow() || ___m_animator.GetBool(BowAimHash));
+            state = States.GetOrCreateValue(__instance);
+            if (state.Failed) return;
+            try { UpdatePose(state, player, ___m_animator, ___m_headLookDir, deltaTime); }
+            catch (Exception error)
+            {
+                state.Failed = true;
+                Diagnostics.Event(DiagEvent.BowAimFailure);
+                Plugin.Log.LogError(error);
+            }
+        }
+
+        private static bool TrackLocalPose(AimState state, Player player)
+        {
+            if (player != Player.m_localPlayer) return false;
+            if (localState == null || !ReferenceEquals(localState.Target, state))
+                localState = new WeakReference(state);
+            if (!FirstPerson.Active) return false;
+            ResetPose(state);
+            return true;
+        }
+
+        private static bool IsHardStopped(Player player)
+        {
+            return player.IsDead() || player.IsAttached() || player.IsTeleporting();
+        }
+
+        private static bool IsPoseBlocked(Player player)
+        {
+            return player.IsSwimming() || player.IsBlocking() || player.InDodge() ||
+                player.IsStaggering() || player.InEmote();
+        }
+
+        private static bool HasAnyBone(AimState state)
+        {
+            return state.Spine || state.Chest || state.UpperChest;
+        }
+
+        private static bool AdvanceBlend(AimState state, bool drawing, bool blocked, float dt)
+        {
             if (drawing) state.Hold = ReleaseHold;
             else if (blocked) state.Hold = 0f;
             else if (state.Hold > 0f) state.Hold = Mathf.Max(0f, state.Hold - dt);
 
             float target = (drawing || state.Hold > 0f) ? 1f : 0f;
             state.Blend = MoveTowards(state.Blend, target, dt * BlendSpeed);
-            if (state.Blend <= 0f) return;
+            return state.Blend > 0f;
+        }
 
-            var look = player == Player.m_localPlayer ? player.GetLookDir() : ___m_headLookDir;
+        private static void ApplyAimFrame(AimState state, Player player, Vector3 headLookDir)
+        {
+            var look = player == Player.m_localPlayer ? player.GetLookDir() : headLookDir;
             state.Pitch = PitchDegrees(look);
             float angle = state.Pitch * state.Blend;
-            if (Mathf.Abs(angle) < 0.01f) return;
+            if (Mathf.Abs(angle) < 0.05f) return;
 
-            ResolveBones(state, ___m_animator);
+            long start = Diagnostics.StartTimer();
+            CaptureBase(state);
             ApplyPitch(state, player.transform.right, angle);
+            CaptureApplied(state);
+            state.Applied = true;
+            Diagnostics.Elapsed(DiagEvent.BowAimTiming, start);
+        }
+
+        private static void UpdatePose(AimState state, Player player, Animator animator, Vector3 headLookDir,
+            float deltaTime)
+        {
+            SyncBase(state);
+            if (TrackLocalPose(state, player)) return;
+
+            if (IsHardStopped(player))
+            {
+                state.Hold = 0f;
+                state.Blend = 0f;
+                return;
+            }
+
+            bool blocked = IsPoseBlocked(player);
+            bool drawing = !blocked && animator.GetBool(BowAimHash);
+            if (!drawing && state.Hold <= 0f && state.Blend <= 0f) return;
+
+            ResolveBones(state, animator);
+            if (!HasAnyBone(state))
+            {
+                state.Hold = 0f;
+                state.Blend = 0f;
+                return;
+            }
+
+            if (AdvanceBlend(state, drawing, blocked, Mathf.Clamp(deltaTime, 0f, 0.1f)))
+                ApplyAimFrame(state, player, headLookDir);
+        }
+
+        private static void SyncBase(AimState state)
+        {
+            if (state.Applied && (!state.AnimUpdated || MatchesApplied(state)))
+            {
+                RestoreBase(state);
+                Diagnostics.Count(DiagEvent.BowAimRestored);
+            }
+            state.Applied = false;
+            state.AnimUpdated = false;
+        }
+
+        private static void ResetPose(AimState state)
+        {
+            SyncBase(state);
+            state.Blend = 0f;
+            state.Hold = 0f;
+            state.Pitch = 0f;
+        }
+
+        private static void CaptureBase(AimState state)
+        {
+            if (state.Spine) state.BaseSpine = state.Spine.localRotation;
+            if (state.Chest) state.BaseChest = state.Chest.localRotation;
+            if (state.UpperChest) state.BaseUpperChest = state.UpperChest.localRotation;
+        }
+
+        private static void CaptureApplied(AimState state)
+        {
+            if (state.Spine) state.AppliedSpine = state.Spine.localRotation;
+            if (state.Chest) state.AppliedChest = state.Chest.localRotation;
+            if (state.UpperChest) state.AppliedUpperChest = state.UpperChest.localRotation;
+        }
+
+        private static bool MatchesApplied(AimState state)
+        {
+            bool any = false;
+            if (state.Spine) { any = true; if (Quaternion.Angle(state.Spine.localRotation, state.AppliedSpine) >= 0.005f) return false; }
+            if (state.Chest) { any = true; if (Quaternion.Angle(state.Chest.localRotation, state.AppliedChest) >= 0.005f) return false; }
+            if (state.UpperChest) { any = true; if (Quaternion.Angle(state.UpperChest.localRotation, state.AppliedUpperChest) >= 0.005f) return false; }
+            return any;
+        }
+
+        private static void RestoreBase(AimState state)
+        {
+            if (state.Spine) state.Spine.localRotation = state.BaseSpine;
+            if (state.Chest) state.Chest.localRotation = state.BaseChest;
+            if (state.UpperChest) state.UpperChest.localRotation = state.BaseUpperChest;
         }
 
         private static float MoveTowards(float current, float target, float maxDelta)
@@ -125,7 +287,7 @@ namespace ValheimQoL
                 Rotate(state.Chest, axis, angle * 0.55f);
                 return;
             }
-            Rotate(state.Spine ? state.Spine : state.Chest, axis, angle);
+            Rotate(state.Spine ? state.Spine : (state.Chest ? state.Chest : state.UpperChest), axis, angle);
         }
 
         private static void Rotate(Transform bone, Vector3 axis, float degrees)

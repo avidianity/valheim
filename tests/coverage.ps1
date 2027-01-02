@@ -65,9 +65,9 @@ try {
     [IO.File]::WriteAllLines("$report\lcov.info",$lcov)
     $count=($lines.Values | Measure-Object -Sum).Sum
     $pct=100*$count/$lines.Count
-    $cli=Get-Command codeint.exe -ErrorAction SilentlyContinue
-    if (!$cli) { $cli=Get-Command "$HOME\.local\bin\codeint.exe" }
-    & $cli.Source check --coverage-report artifacts/coverage/lcov.info | Out-File "$report\codeint.txt" -Encoding utf8
+    $cli="$HOME\.local\bin\codeint.exe"
+    if (!(Test-Path -LiteralPath $cli)) { $cli=(Get-Command codeint.exe).Source }
+    & $cli check --coverage-report artifacts/coverage/lcov.info | Out-File "$report\codeint.txt" -Encoding utf8
     if ($LASTEXITCODE) { throw "Codeint check failed. See $report\codeint.txt" }
     'Production line coverage {0:F2}% ({1}/{2}). Target {3}%. Suites {4}.' -f $pct,$count,$lines.Count,$target,$cases.Count
     if (!$ReportOnly -and $pct -lt $target) { throw "Coverage below $target%" }

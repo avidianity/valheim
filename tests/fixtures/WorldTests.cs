@@ -47,7 +47,8 @@ namespace ValheimQoL
             Check(Harmony.removed&&!Diagnostics.Enabled,"cleanup after patch failure");
             Harmony.fail=false;
             AccessTools.Method(typeof(Plugin),"Awake").Invoke(plugin,null);
-            Check(Plugin.EnabledSlots && Plugin.CanUseCamera(player) && Plugin.BuildRadius==10,"defaults");
+            Check(Plugin.EnabledSlots && Plugin.CanUseCamera(player) && Plugin.BuildRadius==10 &&
+                Mathf.Approximately(Plugin.ParryWindow,0.35f),"defaults");
             Movement(); BlockCancelTests(); BowAimTests(); Handshake(); Plants(); Deposits(); Refuel(); Machines(); Carts(); Boats(); CartPhysics(); ShipPhysics();
             InventoryTests(plugin);
             TestPerformance();
@@ -127,11 +128,12 @@ namespace ValheimQoL
             Call(t,"RestoreBerry",berryCrop,berryView);
             Check(berryCrop.m_respawnTimeMinutes==300,"wild berry bush keeps vanilla regrowth");
             berryView.data.owner=1;
+            int berryPlanted=Seen(DiagEvent.BerryPlanted), berryRestored=Seen(DiagEvent.BerryRestored);
             Call(t,"MarkPlaced",berryPlant,piece);
-            Check(berryCrop.m_respawnTimeMinutes==150,"planted berry bush reduces regrowth");
+            Check(berryCrop.m_respawnTimeMinutes==150 && Seen(DiagEvent.BerryPlanted)==berryPlanted+1,"planted berry bush reduces regrowth");
             berryCrop.m_respawnTimeMinutes=300;
             Call(t,"RestoreBerry",berryCrop,berryView);
-            Check(berryCrop.m_respawnTimeMinutes==150,"planted berry bush restores reduced regrowth");
+            Check(berryCrop.m_respawnTimeMinutes==150 && Seen(DiagEvent.BerryRestored)==berryRestored+1,"planted berry bush restores reduced regrowth");
             var args=new object[]{player,piece,0L};
             Check((bool)Call(t,"CheckServer",args)&&(long)args[2]>0,"enabled planting");
             Call(t,"EndPlanting",args[2],true,null);
@@ -261,7 +263,7 @@ namespace ValheimQoL
             var view=c.m_nview=go.AddComponent<ZNetView>();
             Hook("Chest",c,view);
             var hint=new object[]{c,"Open"};Hook("ChestHint",hint);
-            Check(((string)hint[1]).Contains("Stack materials"),"chest hint");
+            Check(((string)hint[1]).Contains("Stack matching items"),"chest hint");
             var bag=player.inventory;
             Add(bag,"Wood",0,1,9);Add(c.inventory,"Wood",0,0,1);
             Add(bag,"Axe",1,1,1,Kind.Utility);
@@ -289,9 +291,24 @@ namespace ValheimQoL
             Press(go);Check(player.message.Contains("No matching"),"repeat deposit");
             Add(c.inventory,"TrophyDeer",4,0,7,Kind.Trophy).m_shared.m_maxStackSize=20;
             Add(bag,"TrophyDeer",2,3,1,Kind.Trophy);
+            Add(c.inventory,"AncientSeed",5,0,2,Kind.Misc).m_shared.m_maxStackSize=20;
+            Add(bag,"AncientSeed",3,2,3,Kind.Misc);
+            // Sheathed hand items (R/swimming) and mid-equip queue items stay protected.
+            Add(c.inventory,"SwordIron",6,0,1,Kind.Utility).m_shared.m_maxStackSize=1;
+            var sheathedR=Add(bag,"SwordIron",4,0,1,Kind.Utility);
+            var sheathedL=Add(bag,"SwordIron",5,0,1,Kind.Utility);
+            var equipping=Add(bag,"SwordIron",6,0,1,Kind.Utility);
+            player.m_hiddenRightItem=sheathedR;
+            player.m_hiddenLeftItem=sheathedL;
+            player.queuedEquip=equipping;
             Press(go);
-            Check(player.message=="Deposited 1" && c.inventory.CountItems("TrophyDeer",-1,true)==8 &&
-                bag.CountItems("TrophyDeer",-1,true)==0,"F deposits one matching deer trophy");
+            Check(player.message=="Deposited 4" && c.inventory.CountItems("TrophyDeer",-1,true)==8 &&
+                c.inventory.CountItems("AncientSeed",-1,true)==5 &&
+                c.inventory.CountItems("SwordIron",-1,true)==1 &&
+                bag.CountItems("SwordIron",-1,true)==3 &&
+                bag.CountItems("TrophyDeer",-1,true)==0 && bag.CountItems("AncientSeed",-1,true)==0,
+                "F deposits matching trophy and Misc items while protecting sheathed and queued-equip gear");
+            player.m_hiddenRightItem=player.m_hiddenLeftItem=player.queuedEquip=null;
             Hook("Reset");
             foreach(string name in new[]{"Cart","Sled","Karve","VikingShip","VikingShip_Ashlands"})
                 Cargo(name);
@@ -328,7 +345,7 @@ namespace ValheimQoL
                 ship.m_shipControlls.busy=true;
                 hint[0]=c;Hook("ChestHint",hint);
             }
-            Check(((string)hint[1]).Contains("Stack materials"),"cargo hint");
+            Check(((string)hint[1]).Contains("Stack matching items"),"cargo hint");
             Hook("Chest",c,view);
             var bag=player.inventory=new Inventory();
             Add(bag,"Wood",0,1,7);Add(bag,"Stone",1,1,3);Add(c.inventory,"Wood",0,0,1);
@@ -388,6 +405,71 @@ namespace ValheimQoL
             bag.m_onChanged=null;view.data.owner=1;
             Press(input);Press(input);
             Check(machine.queue.Count==10&&bag.CountItems("Tin",-1,true)==4,"mixed ore no duplication");
+
+            // Windmill loads Consumable Oat from regular backpack rows while protecting active Dedicated Food Slots.
+            var millGo=new GameObject("windmill");
+            var mill=millGo.AddComponent<Smelter>();
+            var millView=mill.m_nview=millGo.AddComponent<ZNetView>();
+            var millIn=new GameObject("add_ore");millIn.transform.parent=millGo.transform;
+            mill.m_addOreSwitch=millIn.AddComponent<Switch>();
+            var millBag=player.inventory=new Inventory("Pack",null,8,6);
+            SlotBags.Mark(millBag);
+            var oatPack=Add(millBag,"Oat",0,2,6,Kind.Consumable);
+            Add(millBag,"Oat",0,4,5,Kind.Consumable); // active dedicated food slot
+            mill.m_conversion.Add(new Smelter.Conversion{m_from=oatPack.m_dropPrefab.GetComponent<ItemDrop>()});
+            Hook("Machine",mill,millView);
+            Press(millIn);
+            Check(mill.queue.Count==6 && millBag.CountItems("Oat",-1,true)==5,"windmill loads Consumable Oat and protects dedicated food slot");
+
+            // Haldor-expanded 6-row vanilla backpack (Dedicated Slots inactive) loads row 5 items into machines.
+            var haldorBag=player.inventory=new Inventory("Pack",null,8,6);
+            Add(haldorBag,"Oat",0,5,3,Kind.Consumable);
+            Press(millIn);
+            Check(mill.queue.Count==9 && haldorBag.CountItems("Oat",-1,true)==0,"Haldor-expanded row 5 loads into windmill");
+
+            // Tall/wide smelters (eitrrefinery, piece_FrostKiln): root > 7m away, hovered switch within reach.
+            millGo.transform.position=new Vector3(9,0,0);
+            millIn.transform.position=new Vector3(4,0,0);
+            mill.queue.Clear();
+            Add(haldorBag,"Oat",0,1,2,Kind.Consumable);
+            millView.data.owner=1;millView.grant(2);
+            Check(millView.data.owner==2,"distant smelter root with reachable ore switch allows remote handoff");
+            millView.data.owner=1;
+            Press(millIn);
+            Check(mill.queue.Count==2,"distant smelter root with reachable ore switch allows local deposit");
+            millIn.transform.position=new Vector3(9,0,0);
+            var millFuel=new GameObject("add_wood");millFuel.transform.parent=millGo.transform;
+            millFuel.transform.position=new Vector3(4,0,0);
+            mill.m_addWoodSwitch=millFuel.AddComponent<Switch>();
+            mill.m_fuelItem=Add(haldorBag,"Coal",1,1,3).m_dropPrefab.GetComponent<ItemDrop>();
+            Hook("Machine",mill,millView);
+            Press(millFuel);
+            Check(mill.fuel==3f,"distant smelter root with reachable wood switch allows fuel load");
+            millFuel.transform.position=new Vector3(9,0,0);
+            Add(haldorBag,"Coal",1,1,2);
+            Press(millFuel);
+            Check(player.message=="Storage unavailable" && mill.fuel==3f,"smelter rejects when both root and switches are out of reach");
+
+            // BatteringRam (Vagon + child Smelter sharing root ZNetView): manned ram refuses ownership theft and local deposit.
+            var ramGo=new GameObject("BatteringRam");
+            var ramView=ramGo.AddComponent<ZNetView>();
+            var ramVagon=ramGo.AddComponent<Vagon>();
+            var engineGo=new GameObject("kiln engine");engineGo.transform.parent=ramGo.transform;
+            var ramSmelter=engineGo.AddComponent<Smelter>();
+            ramSmelter.m_nview=ramView;
+            var ramIn=new GameObject("add_ore");ramIn.transform.parent=engineGo.transform;
+            ramSmelter.m_addOreSwitch=ramIn.AddComponent<Switch>();
+            var ramWood=Add(haldorBag,"Wood",2,1,4);
+            ramSmelter.m_conversion.Add(new Smelter.Conversion{m_from=ramWood.m_dropPrefab.GetComponent<ItemDrop>()});
+            Hook("Machine",ramSmelter,ramView);
+            ramVagon.attached=true;
+            ramView.grant(2);
+            Check(ramView.IsOwner(),"manned BatteringRam refuses remote ownership theft");
+            Press(ramIn);
+            Check(player.message=="Storage unavailable" && ramSmelter.queue.Count==0,"manned BatteringRam blocks quick deposit");
+            ramVagon.attached=false;
+            Press(ramIn);
+            Check(ramSmelter.queue.Count==4 && haldorBag.CountItems("Wood",-1,true)==0,"parked BatteringRam loads wood cleanly");
         }
         static void Boats(){
             var t=typeof(CartMap);
@@ -407,7 +489,7 @@ namespace ValheimQoL
             objects[2].position.x=20;
             CartMap.Tick(105);Call(t,"Render",args);
             Check(map.pins.Count==5 && map.pins[2].m_pos.x==20,"Karve moved");
-            // Newly spawned vehicles appear within 1 second via Awake hook without waiting for the 30s rescan.
+            // Newly spawned vehicles appear within 1 second via Awake hook without waiting for the 15s rescan.
             var awakeCart=new ZDO{prefab="Cart",m_uid=new ZDOID{id=50},position=new Vector3(50,0,2)};
             var awakeBoat=new ZDO{prefab="Karve",m_uid=new ZDOID{id=51},position=new Vector3(51,0,2)};
             var rock=new ZDO{prefab="Rock",m_uid=new ZDOID{id=52},position=new Vector3(52,0,2)};
@@ -426,7 +508,7 @@ namespace ValheimQoL
             Call(t,"TrackVehicle",boatView);
             CartMap.Tick(107);Call(t,"Render",args);
             Check(map.pins.Count==7,"Awake immediately registered cart and boat within 1s");
-            // Periodic full rescan waits 30 seconds after the last completed cycle (104 -> 134).
+            // Periodic full rescan waits 15 seconds after the last completed cycle (104 -> 119).
             var unhooked=new ZDO{prefab="Cart",m_uid=new ZDOID{id=53},position=new Vector3(53,0,2)};
             objects.Add(unhooked);
             CartMap.Tick(118.0);Call(t,"Render",args);

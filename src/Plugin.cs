@@ -6,9 +6,10 @@ namespace ValheimQoL
 {
     [BepInPlugin(Id, "Valheim QoL", Version)]
     [BepInIncompatibility("shudnal.ExtraSlots")]
+    [DefaultExecutionOrder(10000)]
     public sealed class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.5.6";
+        internal const string Version = "0.5.7";
         internal static bool PerformanceSamples;
         internal static bool BoatHandling;
         internal static bool RemoveActionSlowdown;
@@ -19,6 +20,7 @@ namespace ValheimQoL
         internal static KeyCode BuildKey, FirstPersonKey;
         internal static KeyCode DepositKey;
         internal static float BuildRadius;
+        internal static float ParryWindow = 0.35f;
         internal static BepInEx.Logging.ManualLogSource Log;
         internal static bool CameraDiagnostics;
         private static bool dirty;
@@ -51,13 +53,15 @@ namespace ValheimQoL
             CartHandling = Config.Bind("Carts", "ImprovedHandling", true,
                 "Stabilize vanilla carts and keep their wheels aligned. Match on all peers.").Value;
             DepositKey = Config.Bind("Interaction", "DepositKey", KeyCode.F,
-                "Stack matching materials and trophies or fill the machine input under the crosshair. None disables.").Value;
+                "Stack matching unequipped backpack items or fill the machine input under the crosshair. None disables.").Value;
             VerticalMelee = Config.Bind("Combat", "VerticalMelee", true,
                 "Aim local melee swings up and down slopes with the crosshair.").Value;
             BowAim = Config.Bind("Combat", "ExpandedBowAim", true,
                 "Tilt bow aim animation and steep ranged aim up and down to match the crosshair.").Value;
             ResponsiveBlock = Config.Bind("Combat", "ResponsiveBlock", true,
-                "Allow blocking immediately after an attack lands and cancel buffered attacks when blocking.").Value;
+                "Cancel attacks into an immediate block animation, clear buffered attacks on block, and allow instant counter-attacks after blocking.").Value;
+            ParryWindow = Mathf.Clamp(Config.Bind("Combat", "ParryWindow", 0.35f,
+                "Timed parry window in seconds (vanilla 0.25, range 0.25 to 0.60).").Value, 0.25f, 0.60f);
             RecoverableArrows = Config.Bind("Combat", "RecoverableArrows", true,
                 "Recover fired arrows and crossbow bolts based on impact surface. Match on all peers.").Value;
             CameraDiagnostics = Config.Bind("Diagnostics", "CameraSamples", true,
@@ -100,7 +104,7 @@ namespace ValheimQoL
             Diagnostics.Event(DiagEvent.Startup, Diagnostics.Features);
             Log.LogInfo("Ready " + Version + " removeActionSlowdown=" + RemoveActionSlowdown +
                 " boats=" + BoatHandling + " carts=" + CartHandling + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
-                " verticalMelee=" + VerticalMelee + " bowAim=" + BowAim + " responsiveBlock=" + ResponsiveBlock + " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
+                " verticalMelee=" + VerticalMelee + " bowAim=" + BowAim + " responsiveBlock=" + ResponsiveBlock + " parryWindow=" + ParryWindow.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
                 " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap + " chestBuilding=" + ChestBuilding + " chestCrafting=" + ChestCrafting + " chestPlanting=" + ChestPlanting + " recoverableArrows=" + RecoverableArrows);
         }
 

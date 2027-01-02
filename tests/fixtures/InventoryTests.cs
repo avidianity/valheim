@@ -104,6 +104,7 @@ namespace ValheimQoL
             Inventory.corrupt=true;
             Storage("Restore",player);Inventory.corrupt=false;
             Check(!SlotStorage.Active(restored)&&player.m_customData[key]==saved&&restored.NrOfItems()==1,"failed validation leaves inventory intact");
+            Check(!(bool)Storage("BlockRowUpgrade",new Trader.TradeItem{m_incrementKey="invrows"}),"row upgrade blocked while un-restored slot data exists");
             var parts=saved.Split(':');parts[1]="invalid";player.m_customData[key]=string.Join(":",parts);
             Storage("Restore",player);
             Check(SlotStorage.Active(restored)&&restored.NrOfItems()==3&&!player.m_customData.ContainsKey(key),"backup recovered");

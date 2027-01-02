@@ -389,9 +389,12 @@ Set-State Plugin CameraDiagnostics $true
 [Offline.ZInput]::pressed=[UnityEngine.KeyCode]::F6
 Assert-Scene (Test-Toggle FirstPerson ChooseView) 'first person shortcut'
 [Offline.ZInput]::pressed=[UnityEngine.KeyCode]::None
+$poseResets=[ref]0
+Set-State FirstPerson BeforeEyeRead ([System.Action]{ $poseResets.Value++ })
 $position=Get-Patch FirstPerson SetPosition
 $pose=[object[]]@($camera,[single]0.3,[UnityEngine.Vector3]::zero,$true)
 [void]$position.Invoke($null,$pose)
+Assert-Scene ($poseResets.Value -eq 1) 'BeforeEyeRead resets third-person pose before reading head point'
 Assert-Point $pose[2] 0 2.15 0.071
 Assert-Scene ($camera.nearClipPlane -eq [single]0.17 -and !(Invoke-Patch FirstPerson AllowVanillaClip $camera)) 'near clipping pinned'
 [Offline.Floating]::water=2.5
@@ -405,6 +408,8 @@ Assert-Scene (!(Invoke-Patch FirstPerson KeepHandsVisible $player $false)) 'own 
 Assert-Scene (Invoke-Patch FirstPerson KeepHandsVisible $other $false) 'other player unchanged'
 $player.bow=$true
 [void]$position.Invoke($null,$pose)
+Assert-Scene ($poseResets.Value -eq 2) 'BeforeEyeRead stops firing once active is true'
+Set-State FirstPerson BeforeEyeRead $null
 Assert-Point $pose[2] 0 2.2 0
 $player.bow=$false
 $camera.nearClipPlane=0.18

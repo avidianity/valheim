@@ -27,7 +27,7 @@ class ItemDrop : Component {
     }
     public ItemData m_itemData=new ItemData();
     public class ItemData {
-        public enum ItemType {Helmet,Chest,Legs,Shoulder,Utility,Trinket,Material,Consumable,Ammo,AmmoNonEquipable,Trophy}
+        public enum ItemType {Helmet,Chest,Legs,Shoulder,Utility,Trinket,Material,Consumable,Ammo,AmmoNonEquipable,Trophy,Misc,Fish}
         public class SharedData {
             public string m_name;
             public ItemType m_itemType=ItemType.Material;
@@ -105,8 +105,12 @@ class Inventory {
         }
     }
 }
+class HitData {}
 class TombStone:Component {}
 class Humanoid:Character {
+    public Attack m_currentAttack,m_previousAttack;
+    public float m_attackDrawTime;
+    public Item m_hiddenLeftItem,m_hiddenRightItem;
     public Item rightItem;
     public Item GetRightItem(){return rightItem;}
     public Vector3 GetAimDir(Vector3 fromPoint){return lookDir;}
@@ -121,25 +125,26 @@ class Player:Humanoid {
     public Inventory inventory=new Inventory();
     public Dictionary<string,string> m_customData=new Dictionary<string,string>();
     public string rows,message;
-    public bool dead,attacking;
+    public bool dead,attacking,inBed;
     public float m_maxInteractDistance=4, weight=300;
     public GameObject hover;
     public Inventory GetInventory(){return inventory;}
     public GameObject GetHoverObject(){return hover;}
     public bool TryGetUniqueKeyValue(string key,out string result){result=rows;return rows!=null;}
     public long GetPlayerID(){return 1;}
-    public bool IsDead(){return dead;}
-    public bool IsTeleporting(){return false;}
+    public override bool IsDead(){return dead;}
+    public bool InBed(){return inBed;}
     public bool InCutscene(){return false;}
     public override bool InAttack(){return attacking;}
     public bool swimming,blocking,drawing;
-    public bool IsSwimming(){return swimming;}
+    public override bool IsSwimming(){return swimming;}
     public override bool IsBlocking(){return blocking;}
     public override bool IsDrawingBow(){return drawing;}
     public override bool InDodge(){return dodging;}
     public bool TakeInput(){return !dead;}
+    public Item queuedEquip;
     public bool IsItemEquiped(Item item){return item.m_equipped;}
-    public bool IsEquipActionQueued(Item item){return false;}
+    public bool IsEquipActionQueued(Item item){return ReferenceEquals(queuedEquip,item);}
     public void UseItem(Inventory bag,Item item,bool equip){item.m_equipped=true;}
     public float GetMaxCarryWeight(){return weight;}
     public void Message(MessageHud.MessageType type,string text){message=text;}

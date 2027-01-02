@@ -16,6 +16,8 @@ namespace ValheimQoL
         private const int Period = 5, Window = 60;
         private static readonly Snapshot[] history = new Snapshot[Window / Period];
         private static readonly Distribution frames = new Distribution();
+        private static readonly Distribution updates = new Distribution();
+        private static readonly Distribution lateUpdates = new Distribution();
         private static readonly Distribution ticks = new Distribution();
         private static readonly Distribution phase = new Distribution();
         private static readonly Distribution scripts = new Distribution();
@@ -23,22 +25,34 @@ namespace ValheimQoL
         private static int generation;
         private static readonly Distribution physics = new Distribution();
         private static readonly System.Reflection.FieldInfo zones = AccessTools.Field(typeof(ZoneSystem), "m_zones");
+        private static readonly System.Reflection.FieldInfo generatedZones =
+            AccessTools.Field(typeof(ZoneSystem), "m_generatedZones");
+        private static readonly System.Reflection.PropertyInfo generatedCount =
+            generatedZones != null ? generatedZones.FieldType.GetProperty("Count") : null;
         private static ProfilerRecorder simulation;
         private static bool active, recording, dedicated;
         private static double last, nextSample, nextReport, nextSpike, lastWritten;
-        private static int cursor, previousGC, worstFrame, worstTick;
+        private static int cursor, previousGen0, previousGen1, previousGen2;
+        private static int maxGeneration = GC.MaxGeneration;
+        private static int worstFrame, worstTick, worstUpdate, worstLate, worstScripts;
 
         private struct Snapshot
         {
             internal double At;
-            internal int Managed, Allocated, Reserved, Collections;
-            internal int Characters, Instances, Objects, Zones;
-            internal int Ping, Sent, Received, Peers;
+            internal int Managed, Heap, Allocated, Reserved;
+            internal int Gen0, Gen1, Gen2;
+            internal int Characters, Instances, Objects, Zones, GeneratedZones;
+            internal int Ping, Sent, Received, Peers, LocalQuality, RemoteQuality;
 
             internal void Write()
             {
-                Diagnostics.Event(DiagEvent.RuntimeMemory, Managed, Allocated, Reserved, Collections - previousGC);
+                int g0 = Gen0 - previousGen0;
+                int g1 = Gen1 >= 0 && previousGen1 >= 0 ? Gen1 - previousGen1 : -1;
+                int g2 = Gen2 >= 0 && previousGen2 >= 0 ? Gen2 - previousGen2 : -1;
+                Diagnostics.Event(DiagEvent.RuntimeMemory, Managed, Allocated, Reserved, g0);
+                Diagnostics.Event(DiagEvent.RuntimeGc, g0, g1, g2, Heap);
                 Diagnostics.Event(DiagEvent.RuntimeWorld, Characters, Instances, Objects, Zones);
+                Diagnostics.Event(DiagEvent.RuntimeNetQuality, LocalQuality, RemoteQuality);
                 Diagnostics.Event(DiagEvent.RuntimeNetwork, Ping, Sent, Received, Peers);
             }
         }
@@ -51,6 +65,8 @@ namespace ValheimQoL
             private readonly long[] sums = new long[1001];
             private int count, peak;
             private long total;
+
+            internal bool HasSamples { get { return count > 0; } }
 
             internal void Add(int us)
             {
@@ -94,6 +110,18 @@ namespace ValheimQoL
             }
         }
 
+        private static int Collections(int gen)
+        {
+            return gen <= maxGeneration ? GC.CollectionCount(gen) : -1;
+        }
+
+        private static int CountGenerated(ZoneSystem system)
+        {
+            if (!system || generatedZones == null || generatedCount == null) return -1;
+            var set = generatedZones.GetValue(system);
+            return set == null ? -1 : (int)generatedCount.GetValue(set, null);
+        }
+
         internal static void Begin()
         {
             End(false);
@@ -101,7 +129,9 @@ namespace ValheimQoL
             dedicated = Application.isBatchMode;
             Interlocked.Increment(ref generation);
             active = true;
-            previousGC = GC.CollectionCount(0);
+            previousGen0 = GC.CollectionCount(0);
+            previousGen1 = Collections(1);
+            previousGen2 = Collections(2);
             try
             {
                 simulation = ProfilerRecorder.StartNew(ProfilerCategory.Physics, "Physics.Simulate", 1);
@@ -115,7 +145,7 @@ namespace ValheimQoL
             if (!active) return;
             active = false;
             if (flush) DrainSave();
-            if (flush && last > 0) Report();
+            if (flush && frames.HasSamples) Report();
             Interlocked.Increment(ref generation);
             Interlocked.Exchange(ref completedSave, 0);
             try { simulation.Dispose(); }
@@ -123,21 +153,71 @@ namespace ValheimQoL
             simulation = default(ProfilerRecorder);
             recording = false;
             frames.Clear();
+            updates.Clear();
+            lateUpdates.Clear();
             ticks.Clear();
             scripts.Clear();
             phase.Clear();
             scriptsEnd = tickStart = 0;
             physics.Clear();
             Array.Clear(history, 0, history.Length);
-            cursor = worstFrame = worstTick = 0;
+            cursor = worstFrame = worstTick = worstUpdate = worstLate = worstScripts = 0;
             last = nextSpike = lastWritten = 0;
         }
 
-        [HarmonyPrefix, HarmonyPatch(typeof(MonoUpdaters), "FixedUpdate")]
-        private static void BeforeTick(out long __state)
+        private static long StartWindowClock()
         {
-            __state = active && last > 0 ? Stopwatch.GetTimestamp() : 0;
+            return active && last > 0 ? Stopwatch.GetTimestamp() : 0;
         }
+
+        private static void RecordWindowSample(long start, Distribution bucket, ref int worst)
+        {
+            if (start == 0 || !active) return;
+            int us = Micros(Stopwatch.GetTimestamp() - start);
+            bucket.Add(us);
+            worst = Math.Max(worst, us);
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(MonoUpdaters), "Update")]
+        private static void BeforeUpdate(out long __state) { __state = StartWindowClock(); }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(MonoUpdaters), "Update")]
+        private static void AfterUpdate(long __state) { RecordWindowSample(__state, updates, ref worstUpdate); }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(MonoUpdaters), "LateUpdate")]
+        private static void BeforeLateUpdate(out long __state) { __state = StartWindowClock(); }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(MonoUpdaters), "LateUpdate")]
+        private static void AfterLateUpdate(long __state) { RecordWindowSample(__state, lateUpdates, ref worstLate); }
+
+        private struct ZoneSpawnClock
+        {
+            internal long Start;
+            internal int Generated;
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(ZoneSystem), "SpawnZone")]
+        private static void BeforeZoneSpawn(ZoneSystem __instance, out ZoneSpawnClock __state)
+        {
+            if (!active) { __state = default(ZoneSpawnClock); return; }
+            __state = new ZoneSpawnClock
+            {
+                Start = Diagnostics.StartTimer(),
+                Generated = CountGenerated(__instance)
+            };
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(ZoneSystem), "SpawnZone")]
+        private static void AfterZoneSpawn(ZoneSystem __instance, ZoneSpawnClock __state, bool __result)
+        {
+            if (__state.Start == 0 || !__result) return;
+            int after = CountGenerated(__instance);
+            if (__state.Generated < 0 || after > __state.Generated)
+                Diagnostics.Elapsed(DiagEvent.ZoneSpawnTiming, __state.Start);
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(MonoUpdaters), "FixedUpdate")]
+        private static void BeforeTick(out long __state) { __state = StartWindowClock(); }
 
         [HarmonyPostfix, HarmonyPatch(typeof(MonoUpdaters), "FixedUpdate")]
         private static void AfterTick(long __state)
@@ -147,7 +227,9 @@ namespace ValheimQoL
             {
                 tickStart = __state;
                 scriptsEnd = Stopwatch.GetTimestamp();
-                scripts.Add(Micros(scriptsEnd - tickStart));
+                int us = Micros(scriptsEnd - tickStart);
+                scripts.Add(us);
+                worstScripts = Math.Max(worstScripts, us);
             }
             catch (Exception)
             {
@@ -229,52 +311,62 @@ namespace ValheimQoL
             }
         }
 
-        private static void Observe(double now)
+        private static void RecordPhysicsSample()
+        {
+            if (!recording) return;
+            try
+            {
+                long ns = simulation.LastValue;
+                if (ns > 0) physics.Add((int)Math.Min(int.MaxValue, ns / 1000));
+            }
+            catch (Exception)
+            {
+                recording = false;
+                Diagnostics.Event(DiagEvent.SamplerFailure, 4);
+            }
+        }
+
+        private static void RecordFrameInterval(double now)
         {
             if (last == 0)
             {
                 nextSample = now;
                 nextReport = now + Window;
+                return;
             }
-            else if (now > last)
-            {
-                int us = (int)Math.Min(int.MaxValue, (now - last) * 1000000d);
-                frames.Add(us);
-                worstFrame = Math.Max(worstFrame, us);
-                if (recording)
-                {
-                    try
-                    {
-                        long ns = simulation.LastValue;
-                        if (ns > 0) physics.Add((int)Math.Min(int.MaxValue, ns / 1000));
-                    }
-                    catch (Exception)
-                    {
-                        recording = false;
-                        Diagnostics.Event(DiagEvent.SamplerFailure, 4);
-                    }
-                }
-            }
-            last = now;
-            if (Interlocked.Read(ref completedSave) != 0) DrainSave();
+            if (now <= last) return;
+            int us = (int)Math.Min(int.MaxValue, (now - last) * 1000000d);
+            frames.Add(us);
+            worstFrame = Math.Max(worstFrame, us);
+            RecordPhysicsSample();
+        }
+
+        private static void SampleWindow(double now)
+        {
             bool spike = (worstFrame >= 100000 || worstTick >= 20000) && now >= nextSpike;
             bool due = now >= nextSample || now >= nextReport;
-            if (spike || due)
+            if (!spike && !due) return;
+            var sample = Read(now);
+            if (spike)
             {
-                var sample = Read(now);
-                if (spike)
-                {
-                    nextSpike = now + 15;
-                    CaptureSpike(sample);
-                }
-                if (due)
-                {
-                    nextSample = now + Period;
-                    history[cursor] = sample;
-                    cursor = (cursor + 1) % history.Length;
-                }
+                nextSpike = now + 15;
+                CaptureSpike(sample);
             }
-            worstFrame = worstTick = 0;
+            if (due)
+            {
+                nextSample = now + Period;
+                history[cursor] = sample;
+                cursor = (cursor + 1) % history.Length;
+            }
+        }
+
+        private static void Observe(double now)
+        {
+            RecordFrameInterval(now);
+            last = now;
+            if (Interlocked.Read(ref completedSave) != 0) DrainSave();
+            SampleWindow(now);
+            worstFrame = worstTick = worstUpdate = worstLate = worstScripts = 0;
             if (now >= nextReport)
             {
                 nextReport = now + Window;
@@ -282,12 +374,20 @@ namespace ValheimQoL
             }
         }
 
+        private static int QualityScale(float quality)
+        {
+            if (float.IsNaN(quality) || float.IsInfinity(quality) || quality < 0f) return -1;
+            return (int)Math.Round(Mathf.Clamp(quality, 0f, 1f) * 1000f);
+        }
+
         private static Snapshot Read(double now)
         {
-            var sample = new Snapshot { At = now, Zones = -1 };
-            int gc = GC.CollectionCount(0);
-            sample.Collections = gc;
+            var sample = new Snapshot { At = now, Zones = -1, GeneratedZones = -1 };
+            sample.Gen0 = GC.CollectionCount(0);
+            sample.Gen1 = Collections(1);
+            sample.Gen2 = Collections(2);
             sample.Managed = (int)(Profiler.GetMonoUsedSizeLong() / 1024);
+            sample.Heap = (int)(Profiler.GetMonoHeapSizeLong() / 1024);
             sample.Allocated = (int)(Profiler.GetTotalAllocatedMemoryLong() / 1024);
             sample.Reserved = (int)(Profiler.GetTotalReservedMemoryLong() / 1024);
             sample.Characters = Character.GetAllCharacters().Count;
@@ -298,10 +398,21 @@ namespace ValheimQoL
                 var loaded = zones.GetValue(ZoneSystem.instance) as ICollection;
                 if (loaded != null) sample.Zones = loaded.Count;
             }
+            sample.GeneratedZones = CountGenerated(ZoneSystem.instance);
             var net = ZNet.instance;
             sample.Peers = net.GetPeers().Count;
             float local, remote, sent, received;
             net.GetNetStats(out local, out remote, out sample.Ping, out sent, out received);
+            if (sample.Peers == 0 || (local <= 0f && remote <= 0f))
+            {
+                sample.LocalQuality = -1;
+                sample.RemoteQuality = -1;
+            }
+            else
+            {
+                sample.LocalQuality = QualityScale(local);
+                sample.RemoteQuality = QualityScale(remote);
+            }
             sample.Sent = (int)sent;
             sample.Received = (int)received;
             return sample;
@@ -313,15 +424,22 @@ namespace ValheimQoL
             var first = current;
             foreach (var s in history)
                 if (s.At > 0 && s.At >= now - Window && s.At < first.At) first = s;
+            int loadedDelta = current.Zones >= 0 && first.Zones >= 0 ? current.Zones - first.Zones : 0;
+            int generatedDelta = current.GeneratedZones >= 0 && first.GeneratedZones >= 0
+                ? current.GeneratedZones - first.GeneratedZones : 0;
+            int zoneDelta = generatedDelta > 0 ? Math.Max(loadedDelta, generatedDelta) : loadedDelta;
             Diagnostics.Event(DiagEvent.RuntimeSpike, worstFrame, worstTick,
                 current.Managed - first.Managed, current.Instances - first.Instances);
             Diagnostics.Event(DiagEvent.SpikeContext, (int)((now - first.At) * 1000),
-                current.Collections - first.Collections, current.Ping, current.Characters);
+                current.Gen0 - first.Gen0, current.Ping, current.Characters);
+            Diagnostics.Event(DiagEvent.SpikePhase, worstUpdate, worstLate, worstScripts, zoneDelta);
         }
 
         private static void Report()
         {
             frames.Report(DiagEvent.FrameWindow);
+            updates.Report(DiagEvent.UpdateWindow);
+            lateUpdates.Report(DiagEvent.LateUpdateWindow);
             ticks.Report(DiagEvent.FixedWindow);
             scripts.Report(DiagEvent.ScriptWindow);
             phase.Report(DiagEvent.FixedTailWindow);
@@ -330,7 +448,9 @@ namespace ValheimQoL
             if (latest.At <= lastWritten) return;
             lastWritten = latest.At;
             latest.Write();
-            previousGC = latest.Collections;
+            previousGen0 = latest.Gen0;
+            previousGen1 = latest.Gen1;
+            previousGen2 = latest.Gen2;
         }
     }
 }

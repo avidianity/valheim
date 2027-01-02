@@ -1,34 +1,5 @@
 using UnityEngine;
 
-namespace UnityEngine
-{
-    enum HumanBodyBones { Spine, Chest, UpperChest }
-    struct AnimatorStateInfo
-    {
-        public int tagHash,shortNameHash;
-    }
-    class Animator : Component
-    {
-        public AnimatorStateInfo current,next;
-        public bool blending,bowAim;
-        public float speed=1f;
-        public Transform spine,chest,upperChest;
-        public float lastLookWeight,lastBodyWeight;
-        public int lookCalls;
-        public static int StringToHash(string name){return name.GetHashCode();}
-        public bool GetBool(int id){return bowAim;}
-        public Transform GetBoneTransform(HumanBodyBones bone){
-            if(bone==HumanBodyBones.Spine)return spine;
-            if(bone==HumanBodyBones.Chest)return chest;
-            return upperChest;
-        }
-        public void SetLookAtWeight(float w,float b,float h,float e,float c){lastLookWeight=w;lastBodyWeight=b;lookCalls++;}
-        public AnimatorStateInfo GetCurrentAnimatorStateInfo(int layer){return layer==1?current:default(AnimatorStateInfo);}
-        public bool IsInTransition(int layer){return layer==1 && blending;}
-        public AnimatorStateInfo GetNextAnimatorStateInfo(int layer){return next;}
-    }
-}
-
 namespace ValheimQoL
 {
     public static partial class WorldTests

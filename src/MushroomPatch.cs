@@ -40,14 +40,31 @@ namespace ValheimQoL
             return hash == Red || hash == Yellow || hash == Blue;
         }
 
+        internal static Pickable MarkPlantedCrop(ZNetView view, System.Func<int, bool> matches, int tag, int minutes)
+        {
+            if (!view || !view.IsValid() || !view.IsOwner() || !matches(view.GetZDO().GetPrefab())) return null;
+            var crop = view.GetComponent<Pickable>();
+            if (!crop) return null;
+            view.GetZDO().Set(tag, true);
+            crop.m_respawnTimeMinutes = minutes;
+            return crop;
+        }
+
+        internal static bool RestorePlantedCrop(Pickable crop, ZNetView view, System.Func<int, bool> matches,
+            int tag, int minutes)
+        {
+            if (!FeatureHandshake.PlantingAllowed || !crop || !view || !view.IsValid()) return false;
+            var data = view.GetZDO();
+            if (!matches(data.GetPrefab()) || !data.GetBool(tag, false)) return false;
+            crop.m_respawnTimeMinutes = minutes;
+            return true;
+        }
+
         // Only the placing player can stamp the newly created vanilla pickable.
         internal static void Mark(ZNetView view)
         {
-            if (!view || !view.IsValid() || !view.IsOwner() || !IsMushroom(view.GetZDO().GetPrefab())) return;
-            var crop = view.GetComponent<Pickable>();
+            var crop = MarkPlantedCrop(view, IsMushroom, Planted, Minutes);
             if (!crop) return;
-            view.GetZDO().Set(Planted, true);
-            crop.m_respawnTimeMinutes = Minutes;
             // A full refund plus an instant first harvest would produce free
             // mushrooms on every replant. Start the native timer only once,
             // and sync m_pickedTime so UpdateRespawn does not overwrite it.
@@ -59,10 +76,7 @@ namespace ValheimQoL
         [HarmonyPostfix, HarmonyPatch(typeof(Pickable), "Awake")]
         private static void Restore(Pickable __instance, ZNetView ___m_nview)
         {
-            if (!FeatureHandshake.PlantingAllowed || !__instance || !___m_nview || !___m_nview.IsValid()) return;
-            var data = ___m_nview.GetZDO();
-            if (!IsMushroom(data.GetPrefab()) || !data.GetBool(Planted, false)) return;
-            __instance.m_respawnTimeMinutes = Minutes;
+            if (!RestorePlantedCrop(__instance, ___m_nview, IsMushroom, Planted, Minutes)) return;
             if (__instance.GetComponent<MushroomPatch>()) return;
 
             var patch = __instance.gameObject.AddComponent<MushroomPatch>();
@@ -130,16 +144,8 @@ namespace ValheimQoL
             if (debt < 20) RemoveDebt.SetValue(player, debt + 1);
         }
 
-        private static float RemoveClick(float time, Player player, int mask)
+        private static void TryUproot(MushroomPatch target, Player player)
         {
-            if (Loaded.Count == 0 || player != Player.m_localPlayer || !HasCultivator(player) ||
-                !GameCamera.instance || !FeatureHandshake.PlantingAllowed) return time;
-            var camera = GameCamera.instance.transform;
-            RaycastHit hit;
-            if (!Physics.Raycast(camera.position, camera.forward, out hit, 50f, mask)) return time;
-
-            var target = FindPatch(hit);
-            if (!target || !target.view || !target.view.IsValid()) return time;
             if (target.view.IsOwner())
             {
                 if (target.Remove(player)) AddRemoveDebt(player);
@@ -150,6 +156,19 @@ namespace ValheimQoL
                 AddRemoveDebt(player);
             }
             else Diagnostics.Count(DiagEvent.UprootDenied);
+        }
+
+        private static float RemoveClick(float time, Player player, int mask)
+        {
+            if (Loaded.Count == 0 || player != Player.m_localPlayer || !HasCultivator(player) ||
+                !GameCamera.instance || !FeatureHandshake.PlantingAllowed) return time;
+            var camera = GameCamera.instance.transform;
+            RaycastHit hit;
+            if (!Physics.Raycast(camera.position, camera.forward, out hit, 50f, mask)) return time;
+
+            var target = FindPatch(hit);
+            if (!target || !target.view || !target.view.IsValid()) return time;
+            TryUproot(target, player);
             return -9999f;
         }
 

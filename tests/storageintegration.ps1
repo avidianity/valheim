@@ -576,7 +576,7 @@ namespace ValheimQoL {
     }
 }
 '@
-if (Get-Command Import-CoveredFixture -ErrorAction SilentlyContinue) {
+if (Test-Path Function:\Import-CoveredFixture) {
     Import-CoveredFixture -Source $source
 } else {
     Add-Type -TypeDefinition $source

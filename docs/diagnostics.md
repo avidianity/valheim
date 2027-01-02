@@ -23,8 +23,10 @@ These options are independent of the gameplay compatibility settings.
 
 Level Off disables structured logging. Normal BepInEx and game messages have
 separate controls. A successful matching feature handshake and server offer
-are required for uploads. With all nine shared features disabled there is no
-handshake. The client never backfills local history. No chat, player names,
+are required for uploads. With all nine shared features disabled the server
+still exchanges compatibility info with matching plugin peers while allowing
+vanilla and mismatched clients to join; set `Centralized = false` to disable
+uploads. The client never backfills local history. No chat, player names,
 Steam IDs, map coordinates, labels, raw packets, paths or exception text are
 fields in this diagnostic protocol. Regular game logs and save data can contain
 personal information. Treat client reports as untrusted and restrict log access.
@@ -52,7 +54,7 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 
 | Event | Values in order |
 | --- | --- |
-| Startup | Configured feature bits added together for slots 1, planting 2, map 4, chest building 8, first person 16, build camera 32, chest crafting 64, vertical melee 128, quick deposit 256, cart handling 512, boat handling 1024, action speed 2048, chest planting 4096 and recoverable arrows 8192 |
+| Startup | Configured feature bits added together for slots 1, planting 2, map 4, chest building 8, first person 16, build camera 32, chest crafting 64, vertical melee 128, quick deposit 256, cart handling 512, boat handling 1024, action speed 2048, chest planting 4096, recoverable arrows 8192, expanded bow aim 16384 and responsive block 32768 |
 | SessionStart, SessionEnd | Role (solo 0, host 1, client 2), feature bits |
 | SessionHealth | Managed heap MiB, cumulative generation-zero collections |
 | PeerJoined, PeerLeft | Connection number |
@@ -73,6 +75,7 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 | CameraClip | Near plane in millimetres, changes, hidden renderer count (Debug) |
 | PlantRecipes | Registered recipes |
 | PatchUprooted, UprootDenied | Mushroom patches removed and removal attempts denied by owner checks |
+| BerryPlanted, BerryRestored | Newly planted berry bushes tagged for 150-minute regrowth and restored on load |
 | PlantPaid | Cultivator placements charged to nearby storage |
 | BuildFailure, ChestMismatch | Failure stage (planning 1, placement 2) or requested and observed debit |
 | CraftPaid, CraftMissing, CraftWaiting | Crafts charged to storage, attempts missing materials, attempts waiting for ownership |
@@ -88,17 +91,22 @@ samples over 5 ms in c. Pin turnaround includes batching and server saves.
 | MeleeTiming | Eligible melee direction calculations, including pitch selection |
 | MeleeRaised, MeleeLowered, MeleeFallback | Upward and downward corrections, fallback to look direction when camera is missing or raycast buffer fills. These counts do not establish hits. |
 | ArrowRecovered, ArrowBroken, ArrowRecoveryFailure | Fired arrows and bolts recovered as world drops, lost on impact, and exceptions during recovery |
+| BowAimTiming, BowAimRestored, BowAimSteep, BowAimFailure | Active bow spine-pitch timing, pose restores preventing double-rotation, steep (>45°) facing-locked projectile aims, and exceptions disabling bow pitch on one character |
+| BlockRecoveryCancel, BlockUnfreeze, BlockQueueCleared | Attacks cancelled into an immediate block (once per cancelled attack), hitstop freeze frames ended by blocking, and buffered attacks or stale hold-chains cleared when blocking engages |
 | CartPopulation, BoatPopulation | Previous and new tracked counts for carts and boats respectively, including initial discovery |
 | CartScanTiming | Time per incremental server discovery step |
 | CartStabilized, CartUnsupported | Stock cart setups and skipped setups with incompatible wheel or chassis components |
 | CartHitch, CartHandoff | Owner hitch adjustments and transfers from remote simulation to local control |
+| CartCoopAssist | Previous hauler count, new hauler count and base cart mass when co-op proximity mass scaling changes (rate-limited per cart) |
 | CartWheelCorrection | Remote simulation steps that corrected wheel displacement of 10 cm or more |
 | CartRecovered | Owner recoveries following a native terrain lift |
 | BoatStabilized | Physics steps applying tilt correction beyond 35° |
 | BoatCapsized, BoatObstructed, BoatRecovered | Start of inversion, first deferred attempt per incident and successful owner recovery |
+| BoatDestroyed | Owner ship destruction: kind (Raft 1, Karve 2, Longship 3, Drakkar 4, other 0), state flags (onboard 1, inverted 2, moving 4, Ashlands boiling damage 8), depth below water in cm and hull speed in cm/s |
 | BoatPhysicsFailure | Exception during a physics update. The affected ship falls back to vanilla until reloaded. |
 | BoatRecoveryTiming | Duration of each recovery attempt, including deferred attempts. Excludes the initial wait and normal sailing. |
 | BoatQueryFull | Attempts deferred because all 128 collision query slots filled. Repeated counts can indicate a crowded dock. |
+| ZoneSpawnTiming | Duration of completed ZoneSystem.SpawnZone calls that generated a new zone |
 | ActionSpeedMaintained | Local slowdown checks bypassed during eligible actions. A single animation can produce multiple checks. |
 | CartSent, CartReceived, CartRendered | Combined cart and boat snapshots submitted per recipient, valid snapshots received, client marker list updates |
 | CartExpired, CartInvalid, CartSendFailed | Expired nonempty marker sets, invalid positions or snapshots, failed sends per peer |
@@ -134,8 +142,9 @@ substitutions within a category and level. Frame timings cannot detect visual fl
    only when the client updates markers. Host and player totals can overlap.
 
 Direct events are limited to eight per code per second. Client queues hold 128
-records, send up to 32 at a time and allow a final best-effort batch. The server
-accepts at most two packets per second per peer. The background writer holds
-4096 records and waits up to two seconds on shutdown. Use one writer per folder.
+records, send up to 32 at a time and allow up to two final best-effort batches
+when the upload link is idle. The server accepts at most two packets per second
+and 512 records per minute per peer. The background writer holds 4096 records
+and waits up to two seconds on shutdown. Use one writer per folder.
 Files rotate at roughly a quarter of the budget. The budget excludes other
 software's files. Diagnostics do not replace character and world backups.

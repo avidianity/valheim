@@ -684,7 +684,7 @@ public static class MapScenario {
 }
 }
 '@
-if (Get-Command Import-CoveredFixture -ErrorAction SilentlyContinue) { Import-CoveredFixture -Source $source }
+if (Test-Path Function:\Import-CoveredFixture) { Import-CoveredFixture -Source $source }
 else { Add-Type -TypeDefinition $source }
 $root=Join-Path $env:TEMP ('valheim-map-runtime-'+[guid]::NewGuid().ToString('N'))
 try { [Fixture.ValheimQoL.MapScenario]::Test($root) }

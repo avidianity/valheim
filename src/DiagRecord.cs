@@ -32,7 +32,11 @@ namespace ValheimQoL
         BoatRecoveryTiming, BoatQueryFull, ActionSpeedMaintained,
         FrameWindow, ClientFps, FixedWindow, PhysicsWindow, RuntimeMemory, RuntimeWorld,
         RuntimeNetwork, WorldSave, RuntimeSpike, SpikeContext, SamplerFailure, ScriptWindow, FixedTailWindow,
-        PatchUprooted, UprootDenied, PlantPaid, ArrowRecovered, ArrowBroken, ArrowRecoveryFailure
+        PatchUprooted, UprootDenied, PlantPaid, ArrowRecovered, ArrowBroken, ArrowRecoveryFailure,
+        UpdateWindow, LateUpdateWindow, RuntimeGc, RuntimeNetQuality, SpikePhase, ZoneSpawnTiming,
+        BowAimTiming, BowAimRestored, BowAimSteep, BowAimFailure,
+        BlockRecoveryCancel, BlockUnfreeze, BlockQueueCleared,
+        CartCoopAssist, BerryPlanted, BerryRestored, BoatDestroyed
     }
 
     internal struct DiagRecord
@@ -66,6 +70,7 @@ namespace ValheimQoL
                 case DiagEvent.DepositFailure:
                 case DiagEvent.CartFailure:
                 case DiagEvent.BoatPhysicsFailure:
+                case DiagEvent.BowAimFailure:
                 case DiagEvent.CraftFailure:
                 case DiagEvent.BuildFailure:
                 case DiagEvent.ArrowRecoveryFailure:

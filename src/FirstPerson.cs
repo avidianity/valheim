@@ -11,6 +11,8 @@ namespace ValheimQoL
         private static bool selected;
         private static Camera view;
         private static bool active;
+        internal static bool Active { get { return active; } }
+        internal static System.Action BeforeEyeRead;
         private static Camera clipped;
         private static float previousClip;
         private const float Near = 0.17f;
@@ -50,6 +52,7 @@ namespace ValheimQoL
         private static void SetPosition(Camera ___m_camera, float ___m_minWaterDistance, ref Vector3 pos, bool __state)
         {
             if (!__state) return;
+            if (!active && BeforeEyeRead != null) BeforeEyeRead();
             Player player = Player.m_localPlayer;
             // Keep vanilla rotation, ship tilt, camera shake and third-person zoom settings.
             // Follow the animated head. The hands share the player's skinned body mesh.

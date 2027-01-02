@@ -4,10 +4,8 @@ using HarmonyLib;
 
 namespace ValheimQoL
 {
-    [HarmonyPatch]
-    internal static class SlotStorage
+    internal static class SlotBags
     {
-        private const string Key = "avidianity.slots.v1";
         private static readonly ConditionalWeakTable<Inventory, object> Extended =
             new ConditionalWeakTable<Inventory, object>();
 
@@ -15,6 +13,22 @@ namespace ValheimQoL
         {
             object marker;
             return inv != null && inv.GetHeight() == 6 && Extended.TryGetValue(inv, out marker);
+        }
+
+        internal static void Mark(Inventory inv)
+        {
+            Extended.GetOrCreateValue(inv);
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class SlotStorage
+    {
+        private const string Key = "avidianity.slots.v1";
+
+        internal static bool Active(Inventory inv)
+        {
+            return SlotBags.Active(inv);
         }
 
         // Player.Load can put items beyond row four before OnSpawned applies
@@ -33,7 +47,7 @@ namespace ValheimQoL
 
         private static void Extend(Inventory inv)
         {
-            Extended.GetOrCreateValue(inv);
+            SlotBags.Mark(inv);
             inv.SetHeight(6);
             Plugin.MarkDirty();
         }
@@ -238,8 +252,9 @@ namespace ValheimQoL
         private static bool BlockRowUpgrade(Trader.TradeItem ___m_selectedItem)
         {
             var player = Player.m_localPlayer;
-            if (___m_selectedItem == null || ___m_selectedItem.m_incrementKey != "invrows" ||
-                !player || !Active(player.GetInventory())) return true;
+            if (___m_selectedItem == null || ___m_selectedItem.m_incrementKey != "invrows" || !player) return true;
+            if (!Active(player.GetInventory()) &&
+                (player.m_customData == null || !player.m_customData.ContainsKey(Key))) return true;
             player.Message(MessageHud.MessageType.Center,
                 "Disable and empty dedicated slots before buying backpack rows.");
             return false;

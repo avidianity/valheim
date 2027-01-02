@@ -3,12 +3,14 @@ $ErrorActionPreference='Stop'
 $index = "$Directory\plugin.lines"
 function Import-CoverageTools {
     $core = "$env:VALHEIM_DIR\BepInEx\core"
-    $refs = @('System.Core.dll','System.dll')
+    $refs = [Collections.Generic.List[string]]::new()
+    $refs.Add('System.Core.dll')
+    $refs.Add('System.dll')
     foreach ($name in 'Mono.Cecil','Mono.Cecil.Pdb','Mono.Cecil.Rocks') {
-        $refs += "$core\$name.dll"
+        $refs.Add("$core\$name.dll")
         [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$core\$name.dll"))
     }
-    Add-Type -Path "$PSScriptRoot\Instrument.cs" -ReferencedAssemblies $refs
+    Add-Type -Path "$PSScriptRoot\Instrument.cs" -ReferencedAssemblies ([string[]]$refs)
 }
 
 if ($Case -eq 'instrument') {

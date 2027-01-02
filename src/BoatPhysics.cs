@@ -47,19 +47,65 @@ namespace ValheimQoL
             internal WaterVolume Water;
         }
 
+        private static int BoatKind(string prefab)
+        {
+            switch (prefab)
+            {
+                case "Raft": return 1;
+                case "Karve": return 2;
+                case "VikingShip": return 3;
+                case "VikingShip_Ashlands": return 4;
+                default: return 0;
+            }
+        }
+
         [HarmonyPostfix, HarmonyPatch(typeof(Ship), "Awake")]
         private static void Register(Ship __instance, ZNetView ___m_nview)
         {
             if (!FeatureHandshake.BoatHandlingAllowed || !___m_nview || !___m_nview.IsValid()) return;
-            switch (Utils.GetPrefabName(__instance.gameObject))
-            {
-                case "Raft":
-                case "Karve":
-                case "VikingShip":
-                case "VikingShip_Ashlands":
-                    states.Add(__instance, new Rescue());
-                    break;
-            }
+            if (BoatKind(Utils.GetPrefabName(__instance.gameObject)) > 0) states.Add(__instance, new Rescue());
+        }
+
+        private static bool IsFinite(float value)
+        {
+            return !float.IsNaN(value) && !float.IsInfinity(value);
+        }
+
+        private static int MeasureDepthCm(Rigidbody body)
+        {
+            WaterVolume volume = null;
+            float water = Floating.GetWaterLevel(body.position, ref volume);
+            float y = body.position.y;
+            if (water <= -9000f || !IsFinite(water) || !IsFinite(y)) return 0;
+            return (int)Mathf.Clamp((water - y) * 100f, -100000f, 100000f);
+        }
+
+        private static int MeasureSpeedCm(Rigidbody body)
+        {
+            float speed = body.linearVelocity.magnitude;
+            return IsFinite(speed) ? (int)Mathf.Clamp(speed * 100f, 0f, 100000f) : 0;
+        }
+
+        private static int DestroyedFlags(Ship ship, Ship.Speed speed, bool ashlandsReady, GameObject ashEffects,
+            Rigidbody body)
+        {
+            int flags = (ship.HasPlayerOnboard() ? 1 : 0) |
+                (speed != Ship.Speed.Stop ? 4 : 0) |
+                (!ashlandsReady && ashEffects && ashEffects.activeSelf ? 8 : 0);
+            if (body && (body.rotation * Vector3.up).y < 0f) flags |= 2;
+            return flags;
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Ship), "OnDestroyed")]
+        private static void RecordDestroyed(Ship __instance, ZNetView ___m_nview, Rigidbody ___m_body,
+            Ship.Speed ___m_speed, bool ___m_ashlandsReady, GameObject ___m_ashdamageEffects)
+        {
+            if (!___m_nview || !___m_nview.IsValid() || !___m_nview.IsOwner()) return;
+            int kind = BoatKind(Utils.GetPrefabName(__instance.gameObject));
+            int flags = DestroyedFlags(__instance, ___m_speed, ___m_ashlandsReady, ___m_ashdamageEffects, ___m_body);
+            int depthCm = ___m_body ? MeasureDepthCm(___m_body) : 0;
+            int speedCm = ___m_body ? MeasureSpeedCm(___m_body) : 0;
+            Diagnostics.Event(DiagEvent.BoatDestroyed, kind, flags, depthCm, speedCm);
         }
 
         // This call runs inside the owner's fixed step before buoyancy. Skip only

@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
 using UnityEngine;
 
@@ -86,6 +88,25 @@ namespace ValheimQoL
             var axle = __instance.GetComponent<CartAxle>();
             if (axle) mass = axle.ScaleMass(mass);
         }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Container), "Load")]
+        private static void RefreshCartMassOnLoad(Container __instance, bool __result)
+        {
+            if (__result) RefreshCartMass(__instance);
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Container), "Save")]
+        private static void RefreshCartMassOnSave(Container __instance)
+        {
+            RefreshCartMass(__instance);
+        }
+
+        private static void RefreshCartMass(Container container)
+        {
+            if (!container || !container.m_wagon) return;
+            var axle = container.m_wagon.GetComponent<CartAxle>();
+            if (axle) axle.RefreshMass();
+        }
     }
 
     // Run after the network transform has applied its pose. Only loaded vanilla
@@ -93,10 +114,19 @@ namespace ValheimQoL
     [DefaultExecutionOrder(1000)]
     internal sealed class CartAxle : MonoBehaviour
     {
-        private const float MinHelperRange = 0.75f;
-        private const float MaxHelperRange = 3.0f;
+        private const float MinHelperRange = 1.15f;
+        private const float EnterHelperRange = 3.0f;
+        private const float ExitHelperRange = 3.35f;
         private const float VerticalRange = 1.8f;
+        private const double AssistLogCooldown = 2.0d;
+        private static readonly FieldInfo attachJoin = AccessTools.Field(typeof(Vagon), "m_attachJoin");
+        private static readonly FieldInfo characterAnimator = AccessTools.Field(typeof(Character), "m_animator");
+        private static readonly int EncumberedHash = Animator.StringToHash("encumbered");
+        private static readonly int AttachMastHash = Animator.StringToHash("attach_mast");
+        private static readonly int AttachDragonHash = Animator.StringToHash("attach_dragon");
 
+        private readonly HashSet<Player> helpers = new HashSet<Player>();
+        private readonly List<Player> scratch = new List<Player>();
         private Vagon wagon;
         private ZNetView view;
         private Rigidbody chassis;
@@ -104,6 +134,7 @@ namespace ValheimQoL
         private bool remote;
         private float baseMass;
         private int haulers = 1;
+        private double lastAssistLog = double.NegativeInfinity;
 
         private sealed class Wheel
         {
@@ -144,8 +175,35 @@ namespace ValheimQoL
 
         internal float ScaleMass(float mass)
         {
-            baseMass = mass;
+            if (mass > 0f) baseMass = mass;
             return FeatureHandshake.CartHandlingAllowed ? mass / haulers : mass;
+        }
+
+        internal void RefreshMass()
+        {
+            float stock = StockMass();
+            if (!(stock > 0f)) return;
+            baseMass = stock;
+            if (view && view.IsValid() && view.IsOwner() && DynamicBodies())
+            {
+                float perBody = baseMass / (3f * haulers);
+                chassis.mass = left.Body.mass = right.Body.mass = perBody;
+            }
+        }
+
+        private float StockMass()
+        {
+            if (!wagon) return 0f;
+            float cargo = wagon.m_container && wagon.m_container.GetInventory() != null
+                ? wagon.m_container.GetInventory().GetTotalWeight() : 0f;
+            return wagon.m_baseMass + cargo * wagon.m_itemWeightMassFactor;
+        }
+
+        private Rigidbody PullerBody()
+        {
+            if (!wagon || attachJoin == null) return null;
+            var joint = attachJoin.GetValue(wagon) as ConfigurableJoint;
+            return joint ? joint.connectedBody : null;
         }
 
         private bool DynamicBodies()
@@ -164,6 +222,8 @@ namespace ValheimQoL
                 if (remote)
                 {
                     Release();
+                    baseMass = 0f;
+                    RefreshMass();
                     Align(true);
                     Diagnostics.Count(DiagEvent.CartHandoff);
                 }
@@ -173,8 +233,8 @@ namespace ValheimQoL
 
             if (!remote)
             {
+                RestoreMass();
                 remote = true;
-                haulers = 1;
                 left.Follow(true);
                 right.Follow(true);
             }
@@ -183,9 +243,21 @@ namespace ValheimQoL
 
         private void UpdateHaulers()
         {
+            if (baseMass <= 0f)
+            {
+                float stock = StockMass();
+                if (stock > 0f) baseMass = stock;
+            }
             int next = CountHaulers();
             if (next == haulers) return;
+            int prev = haulers;
             haulers = next;
+            double now = Time.fixedTimeAsDouble;
+            if ((prev > 1 || next > 1) && now - lastAssistLog >= AssistLogCooldown)
+            {
+                lastAssistLog = now;
+                Diagnostics.Event(DiagEvent.CartCoopAssist, prev, next, (int)baseMass);
+            }
             if (baseMass <= 0f) return;
             float perBody = baseMass / (3f * haulers);
             chassis.mass = left.Body.mass = right.Body.mass = perBody;
@@ -193,26 +265,54 @@ namespace ValheimQoL
 
         private int CountHaulers()
         {
-            if (!FeatureHandshake.CartHandlingAllowed || !wagon || !wagon.IsAttached()) return 1;
+            var puller = FeatureHandshake.CartHandlingAllowed ? PullerBody() : null;
+            if (!puller)
+            {
+                helpers.Clear();
+                return 1;
+            }
             var players = Player.GetAllPlayers();
-            if (players == null) return 1;
-            int count = 1;
+            if (players == null)
+            {
+                helpers.Clear();
+                return 1;
+            }
+            scratch.Clear();
+            var pullerObj = puller.gameObject;
             for (int i = 0; i < players.Count; i++)
             {
-                if (IsHelper(players[i])) count++;
+                var p = players[i];
+                if (IsHelper(p, pullerObj, helpers.Contains(p))) scratch.Add(p);
             }
-            return count;
+            helpers.Clear();
+            for (int i = 0; i < scratch.Count; i++) helpers.Add(scratch[i]);
+            return 1 + helpers.Count;
         }
 
-        private bool IsHelper(Player player)
+        private static bool IsBusyRemote(Player player)
         {
-            if (!player || player.IsDead() || player.IsTeleporting() || player.IsSwimming() ||
-                player.IsAttached() || wagon.IsAttached(player)) return false;
+            if (player.IsEncumbered() || player.InBed()) return true;
+            if (characterAnimator == null) return false;
+            var anim = characterAnimator.GetValue(player) as Animator;
+            return anim && (anim.GetBool(EncumberedHash) ||
+                anim.GetBool(AttachMastHash) || anim.GetBool(AttachDragonHash));
+        }
+
+        private static bool IsUnavailable(Player player)
+        {
+            return player.IsDead() || player.IsTeleporting() || player.IsSwimming() ||
+                player.IsAttached() || player.InEmote() || player.IsSitting() || IsBusyRemote(player);
+        }
+
+        private bool IsHelper(Player player, GameObject pullerObj, bool alreadyHelping)
+        {
+            if (!player || player.gameObject == pullerObj || IsUnavailable(player)) return false;
             var delta = chassis.position - player.transform.position;
             if (Mathf.Abs(delta.y) > VerticalRange) return false;
             delta.y = 0f;
             float sq = delta.sqrMagnitude;
-            return sq >= MinHelperRange * MinHelperRange && sq <= MaxHelperRange * MaxHelperRange;
+            float maxRange = alreadyHelping ? ExitHelperRange : EnterHelperRange;
+            return sq >= MinHelperRange * MinHelperRange && sq <= maxRange * maxRange;
         }
 
         private bool Align(bool force)
@@ -232,9 +332,21 @@ namespace ValheimQoL
             Diagnostics.Count(DiagEvent.CartRecovered);
         }
 
+        private void RestoreMass()
+        {
+            helpers.Clear();
+            if (haulers <= 1) return;
+            haulers = 1;
+            if (baseMass > 0f && DynamicBodies())
+            {
+                float perBody = baseMass / 3f;
+                chassis.mass = left.Body.mass = right.Body.mass = perBody;
+            }
+        }
+
         private void Release()
         {
-            haulers = 1;
+            RestoreMass();
             if (!remote) return;
             left.Follow(false);
             right.Follow(false);

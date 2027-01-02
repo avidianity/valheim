@@ -425,13 +425,14 @@ namespace ValheimQoL
             Commit();
         }
 
-        private static void Replace(List<CodeInstruction> code, Type type, string method, Type[] args, string wrapper)
+        private static int Replace(List<CodeInstruction> code, Type type, string method, Type[] args, string wrapper)
         {
             var original = AccessTools.Method(type, method, args);
             var sites = code.FindAll(c => c.Calls(original));
             if (sites.Count != 1) throw new InvalidOperationException("Review crafting call to " + method);
             sites[0].opcode = OpCodes.Call;
             sites[0].operand = AccessTools.Method(typeof(CraftFromChests), wrapper);
+            return code.IndexOf(sites[0]);
         }
 
         [HarmonyTranspiler, HarmonyPatch(typeof(InventoryGui), "DoCrafting")]
@@ -457,9 +458,7 @@ namespace ValheimQoL
         private static IEnumerable<CodeInstruction> Display(IEnumerable<CodeInstruction> instructions)
         {
             var code = new List<CodeInstruction>(instructions);
-            var count = AccessTools.Method(typeof(Inventory), "CountItems");
-            int index = code.FindIndex(c => c.Calls(count));
-            Replace(code, typeof(Inventory), "CountItems", null, "DisplayCount");
+            int index = Replace(code, typeof(Inventory), "CountItems", null, "DisplayCount");
             code.Insert(index, new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(code[index]));
             return code;
         }

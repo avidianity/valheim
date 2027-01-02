@@ -200,20 +200,15 @@ namespace ValheimQoL
 
         private static void MarkBerry(ZNetView view)
         {
-            if (!view || !view.IsValid() || !view.IsOwner() || !IsBerry(view.GetZDO().GetPrefab())) return;
-            var crop = view.GetComponent<Pickable>();
-            if (!crop) return;
-            view.GetZDO().Set(PlantedBerry, true);
-            crop.m_respawnTimeMinutes = BerryMinutes;
+            if (MushroomPatch.MarkPlantedCrop(view, IsBerry, PlantedBerry, BerryMinutes))
+                Diagnostics.Count(DiagEvent.BerryPlanted);
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(Pickable), "Awake")]
         private static void RestoreBerry(Pickable __instance, ZNetView ___m_nview)
         {
-            if (!FeatureHandshake.PlantingAllowed || !__instance || !___m_nview || !___m_nview.IsValid()) return;
-            var data = ___m_nview.GetZDO();
-            if (!IsBerry(data.GetPrefab()) || !data.GetBool(PlantedBerry, false)) return;
-            __instance.m_respawnTimeMinutes = BerryMinutes;
+            if (MushroomPatch.RestorePlantedCrop(__instance, ___m_nview, IsBerry, PlantedBerry, BerryMinutes))
+                Diagnostics.Count(DiagEvent.BerryRestored);
         }
 
         [HarmonyTranspiler, HarmonyPatch(typeof(Player), "PlacePiece")]

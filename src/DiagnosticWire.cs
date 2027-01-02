@@ -40,7 +40,7 @@ namespace ValheimQoL
             internal bool AllowRecords(double now, int count)
             {
                 if (now >= minuteEnd) { minuteEnd = now + 60d; minuteRecords = 0; minuteWarned = false; }
-                if (minuteRecords + count <= 256) { minuteRecords += count; return true; }
+                if (minuteRecords + count <= 512) { minuteRecords += count; return true; }
                 if (!minuteWarned) { minuteWarned = true; Diagnostics.Event(DiagEvent.PacketRejected, Number, 2); }
                 return false;
             }
@@ -203,9 +203,18 @@ namespace ValheimQoL
         private static void SendBatch(bool closing)
         {
             // Keep the most recent events, including SessionEnd, on a final upload.
-            if (closing) while (pending.Count > Batch) { pending.Dequeue(); ++dropped; }
+            // Require >2.5s idle since the last send before bursting 2 shutdown packets
+            // so network jitter cannot collide with the server's 2-packets/sec limit.
+            int limit = closing && (earliestSend == 0d || Time.unscaledTimeAsDouble >= earliestSend + 1.3d)
+                ? Batch * 2 : Batch;
+            if (closing) while (pending.Count > limit) { pending.Dequeue(); ++dropped; }
+            int batches = closing ? (pending.Count + Batch - 1) / Batch : 1;
+            for (int b = 0; b < batches && pending.Count > 0; ++b) SendOne();
+        }
+
+        private static void SendOne()
+        {
             int n = Math.Min(pending.Count, Batch);
-            if (n == 0) return;
             var packet = new ZPackage();
             packet.Write(n);
             int written = 0;

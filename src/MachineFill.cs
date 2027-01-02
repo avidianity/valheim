@@ -78,7 +78,7 @@ namespace ValheimQoL
 
         private static bool Matches(Inventory bag, Item item, string prefab)
         {
-            return QuickDeposit.Material(item) && item.m_dropPrefab && item.m_dropPrefab.name == prefab &&
+            return QuickDeposit.InPack(bag, item) && item.m_dropPrefab && item.m_dropPrefab.name == prefab &&
                 bag.ContainsItem(item);
         }
 

@@ -19,16 +19,19 @@ cancels the request. The mod never refuels unattended fires.
 ## Quick deposit
 
 Aim at a chest, pot, gift box, cart, sled or boat storage hatch and tap **F**
-to transfer as many matching materials, consumables and trophies as fit. Cart and sled handles work too.
+to transfer as many matching unequipped items as fit (the same item rules as
+Valheim's native Place Stacks button, including materials, consumables, trophies,
+boss items like Ancient Seeds, fish and spare stacks). Cart and sled handles work too.
 Unhitch the cart or release the helm first. Only player-built storage is eligible.
-Put one of each desired item in empty storage first. Equipment,
-ammunition and dedicated slots (including dedicated food slots) stay with you. The chest must be closed
-and accessible. Keep looking at the target during a multiplayer handoff.
-Looking away cancels a pending deposit.
+Put one of each desired item in empty storage first. Equipped items, sheathed
+hand items, mid-equip actions and dedicated slots (gear, food and ammo slots)
+stay with you. The chest must be closed and accessible. Keep looking at the
+target during a multiplayer handoff. Looking away cancels a pending deposit.
 
-At a kiln, smelter or blast furnace, aim at the input you want to fill and tap
-**F**. Fuel and ore are separate. Machines take accepted materials in recipe
-order until full. Kilns can consume valuable wood types too.
+At a kiln, smelter, blast furnace, windmill or other processor, aim at the input
+you want to fill and tap **F**. Fuel and inputs are separate. Machines take
+accepted unequipped inputs from your regular backpack in recipe order until full.
+Kilns can consume valuable wood types too. Unhitch a battering ram before filling it.
 Away from these targets F still activates your Forsaken power. Change
 `[Interaction] DepositKey` to another Unity key or `None` to disable it.
 
@@ -43,7 +46,7 @@ angular damping. The wheels follow remote carts and inherit chassis motion
 when simulation ownership transfers. If Valheim lifts a buried cart, the
 wheels move with it. The game still decides when to recover the cart.
 Cargo mass, damage rules and hitch break force are unchanged when hauling solo.
-When teammates stay in close proximity (within 3 m) of a hitched cart, the
+When teammates stay in close proximity (1.15–3 m) of a hitched cart, the
 effective cart mass is divided by the total number of players helping
 (2 players = 50%, 3 players = 33%, 4 players = 25%).
 
@@ -80,14 +83,14 @@ Karve, Longship or Drakkar. Both icons shrink as you zoom out. These markers
 follow vehicles without saving personal pins. Tracking works in solo worlds
 and for shared map subscribers in multiplayer, including distant vehicles.
 
-The server discovers vehicles in batches, waiting five seconds between scan
+The server discovers vehicles in batches, waiting fifteen seconds between scan
 cycles. It checks movement and removals about once a second and refreshes
 stationary markers every ten seconds. Clients hide markers after 30 seconds
 without a valid update. The limits are 512 carts and 512 boats per world.
 
 ## Shared map
 
-Install 0.5.6 on the server and both clients. Match `[Map] SharedMap = true`
+Install 0.5.7 on the server and both clients. Match `[Map] SharedMap = true`
 in `BepInEx/config/avidianity.ValheimQoL.cfg`. Dedicated servers and open
 multiplayer worlds share a map. Closed solo worlds keep their normal map.
 Everyone in a shared world can edit its markers.
@@ -160,26 +163,35 @@ and [FreeAngleMelee](https://thunderstore.io/c/valheim/p/AreaZ/FreeAngleMelee/).
 Set `[Combat] ExpandedBowAim = true` (default) to let the bow-drawing torso
 animation pitch smoothly up to 80 degrees upward or downward (instead of
 stopping at Valheim's ~35–45 degree LookAt IK clamp) while holding the pose
-briefly through arrow release. Projectiles that lock to character facing with
-vertical aim also preserve up to 85 degrees of vertical elevation instead of
-capping at 45 degrees. Works for both the local player and remote teammates
-in third-person and first-person views.
+briefly through arrow release in third-person and for remote teammates.
+Projectiles that lock to character facing with vertical aim also preserve up to
+85 degrees of vertical elevation (reduced by any launch angle) instead of
+capping at 45 degrees in both third-person and first-person views.
 
-## Responsive post-attack blocking
+## Responsive blocking and parry window
 
-Set `[Combat] ResponsiveBlock = true` (default) to remove the lock-out delay
-when blocking right after an attack connects:
+Set `[Combat] ResponsiveBlock = true` (default) to remove the animation lock-out
+delay when blocking mid-swing or after an attack, and tune `[Combat] ParryWindow`
+(default `0.35` seconds, range `0.25` to `0.60`, vanilla `0.25`):
 
-- Once an attack has triggered its hit (melee, area, or single-burst
-  projectile), pressing Block engages immediately during the recovery tail—so
-  both blocking and the 250 ms timed parry window start right away, hitstop
-  freeze-frames unfreeze, and full turn speed is restored while blocking.
-- Holding Block clears previously buffered attack inputs and suppresses stale
+- Pressing Block during a non-looping melee, area, or single-burst projectile
+  attack (either wind-up or post-hit recovery, excluding bow draw and fishing
+  casts) immediately aborts the swing, turns off weapon trails, ends hitstop
+  freeze-frames, and crossfades the animator straight into the weapon's blocking
+  pose in 80 ms so your shield visually raises, movement/turn speed restore, and
+  the parry window starts right away.
+- Cancelling during wind-up suppresses the attack's hit so no damage lands;
+  cancelling after a hit suppresses any remaining multi-hit triggers and keeps
+  the remaining vanilla swing cadence before the next swing so block-cancelling
+  cannot be used to swing faster than vanilla. Blocking or parrying a real
+  incoming hit immediately unlocks your counter-attack.
+- Engaging Block clears previously buffered attack inputs and suppresses stale
   hold-chaining so an earlier click won't swing instead of raising your shield,
-  while still letting a fresh attack click counter-attack out of a block or
-  parry.
-- Wind-up cannot be cancelled and `InAttack()` stays intact, so blocking cannot
-  be used to swing faster than vanilla.
+  while preserving Toggle Block combos and fresh counter-attack clicks.
+- `[Combat] ParryWindow` widens the timed parry window (default `0.35s` vs
+  vanilla `0.25s`). When `ResponsiveBlock` is enabled or `ParryWindow` is above
+  `0.25s`, it also fixes vanilla's sub-20 ms tick boundary where a frame-perfect
+  block before `UpdateBlock` ran counted as a normal block.
 
 ## Recoverable arrows and bolts
 
@@ -295,10 +307,10 @@ Both features are implemented independently in this project.
 
 ### Dedicated server and local diagnostics
 
-Version 0.5.0 records frame and fixed-step distributions, client FPS and
-1% lows, memory, GC activity, network rates, loaded world counts and server
-save timings. The sampler keeps twelve snapshots and uses the existing
-rotating logs. Set `[Diagnostics] PerformanceSamples = false` to disable it.
+Version 0.5.7 records frame, Update, LateUpdate and fixed-step distributions,
+client FPS and 1% lows, memory, GC activity, network quality and rates, loaded
+world counts, zone generation and server save timings. The sampler keeps twelve
+snapshots and uses the existing rotating logs. Set `[Diagnostics] PerformanceSamples = false` to disable it.
 See [performance reports](docs/performance.md) for the reader and benchmarks.
 
 By default a compatible multiplayer host receives numeric mod events from
@@ -381,7 +393,7 @@ was a design reference and is incompatible with this plugin.
 ## Offline tests and coverage
 
 Use Windows PowerShell with the game and BepInEx references required by
-`build.cmd`. Install [Codeint 0.15.0](https://github.com/avidianity/codeint/releases/tag/v0.15.0)
+`build.cmd`. Install [Codeint 0.16.0](https://github.com/avidianity/codeint/releases/tag/v0.16.0)
 on PATH. The JSON configuration pins the matching schema.
 
 ```powershell
@@ -467,7 +479,9 @@ backup is loaded automatically. Rollback discards progress since the checkpoint.
    Restart with the plugin still installed, empty the extra cells, save,
    reconnect and check counts before removing the DLL. If planting, all three chest features,
    cart handling, boat handling, recoverable arrows and map sharing are also off, use a closed solo world for this step. With all nine
-   features disabled the server does not perform a compatibility handshake.
+   shared features disabled the server does not reject vanilla or mismatched clients,
+   though matching plugin peers still negotiate compatibility and centralized
+   diagnostics unless `Centralized = false`.
 
 Leave one ordinary backpack cell free before upgrading an item in a dedicated
 slot. The plugin blocks this upgrade when the backpack is full because the game

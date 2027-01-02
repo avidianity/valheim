@@ -290,32 +290,40 @@ namespace ValheimQoL
             Diagnostics.Count(activePlanting ? DiagEvent.PlantPaid : DiagEvent.BuildPlaced);
         }
 
+        private static void ApplyDraw(BuildPayment.Draw draw, bool defer, ref HashSet<Inventory> deferred)
+        {
+            if (defer) (deferred ?? (deferred = new HashSet<Inventory>())).Add(draw.Source);
+            int before = Measure(draw);
+            Remove(draw, defer);
+            if (!defer && deferred != null) deferred.Remove(draw.Source);
+            Diagnostics.Count(DiagEvent.ChestDebit);
+            if (before < 0) return;
+            int after = Measure(draw);
+            if (after >= 0 && before - after != draw.Amount)
+                Diagnostics.Event(DiagEvent.ChestMismatch, draw.Amount, before - after);
+        }
+
+        private static void FlushDeferred(HashSet<Inventory> deferred)
+        {
+            if (deferred == null) return;
+            foreach (var source in deferred)
+            {
+                try { if (source.m_onChanged != null) source.m_onChanged(); }
+                catch (Exception) { }
+            }
+        }
+
         internal static void Debit(List<BuildPayment.Draw> charges)
         {
             HashSet<Inventory> deferred = null;
             try
             {
                 for (int i = 0; i < charges.Count; i++)
-                {
-                    var draw = charges[i];
-                    bool defer = HasLaterDraw(charges, i);
-                    if (defer) (deferred ?? (deferred = new HashSet<Inventory>())).Add(draw.Source);
-                    int before = Measure(draw);
-                    Remove(draw, defer);
-                    if (!defer && deferred != null) deferred.Remove(draw.Source);
-                    Diagnostics.Count(DiagEvent.ChestDebit);
-                    if (before < 0) continue;
-                    int after = Measure(draw);
-                    if (after >= 0 && before - after != draw.Amount)
-                        Diagnostics.Event(DiagEvent.ChestMismatch, draw.Amount, before - after);
-                }
+                    ApplyDraw(charges[i], HasLaterDraw(charges, i), ref deferred);
             }
             finally
             {
-                if (deferred != null)
-                    foreach (var source in deferred)
-                        try { if (source.m_onChanged != null) source.m_onChanged(); }
-                        catch (Exception) { }
+                FlushDeferred(deferred);
                 BuildChests.InvalidateMenus();
             }
         }

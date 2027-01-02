@@ -98,5 +98,5 @@ try {
     'Diagnostic storage tests passed.'
 }
 finally {
-    Remove-Item -LiteralPath $root -Recurse -Force
+    if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
 }

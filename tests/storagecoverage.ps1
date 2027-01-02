@@ -28,14 +28,14 @@ $enabled.SetValue($null,$true)
 foreach ($start in 6,9) {
     foreach ($mask in 0..7) {
         $inv=[Inventory]::new('Pack',$null,8,6)
-        $free=@()
+        $free=[Collections.Generic.List[Vector2i]]::new()
         foreach ($i in 0..2) {
             $position=Get-PanelCell ($start+$i)
             if ($mask -band (1 -shl $i)) {
                 $existing=New-Stack Used 1
                 $existing.m_gridPos=$position
                 $inv.GetAllItems().Add($existing)
-            } else { $free+=$position }
+            } else { $free.Add($position) }
         }
         $candidate=New-Stack Arrow 4 1 Ammo
         if ($start -eq 6) {

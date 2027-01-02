@@ -159,6 +159,30 @@ namespace ValheimQoL {
             Patch("BeforeStop",ZNet.instance);
             var last = (ZPackage)rpc.sent[3];
             Check(last.Size()==772 && last.data[187]==(int)DiagEvent.SessionEnd,"shutdown flush");
+            // When idle (no prior send or >2.5s since last send), shutdown flushes up to 2 batches (64 newest records).
+            var twoBatch = Connect(false);
+            twoBatch.Deliver(1);
+            Time.unscaledTime = 10f;
+            for (int i = 0; i < 70; i++) Diagnostics.Event(DiagEvent.CameraFrames, i);
+            Patch("BeforeStop", ZNet.instance);
+            Check(twoBatch.sent.Count == 2 && ((ZPackage)twoBatch.sent[0]).Size() == 772 &&
+                ((ZPackage)twoBatch.sent[1]).Size() == 772 &&
+                ((ZPackage)twoBatch.sent[1]).data[187] == (int)DiagEvent.SessionEnd,
+                "idle shutdown flushes two batches");
+            // Within 2.5s of a prior send (e.g. 1.21s later), shutdown caps to 1 batch so >200ms jitter
+            // cannot collide with the server's 2-packets/sec limit and drop SessionEnd.
+            var jitterClient = Connect(false);
+            jitterClient.Deliver(1);
+            Diagnostics.Event(DiagEvent.CameraFrames, 1);
+            DiagnosticWire.Tick(10.0); // earliestSend = 11.2
+            Time.unscaledTime = 11.21f;
+            for (int i = 0; i < 40; i++) Diagnostics.Event(DiagEvent.CameraFrames, i);
+            Patch("BeforeStop", ZNet.instance);
+            Check(jitterClient.sent.Count == 2, "recent upload limits shutdown to one batch");
+            var jitterPkt0 = (ZPackage)jitterClient.sent[0];
+            var jitterShut = (ZPackage)jitterClient.sent[1];
+            Check(jitterShut.data[187] == (int)DiagEvent.SessionEnd, "single shutdown batch retains SessionEnd");
+            Time.unscaledTime = 0f;
             var next = Connect(false);
             rpc.Deliver(1);
             next.Deliver(1);
@@ -227,13 +251,25 @@ namespace ValheimQoL {
             Check(Diagnostics.received.Count==69 && Diagnostics.received[66].Count==int.MaxValue &&
                 Diagnostics.received[67].Count==int.MaxValue && Diagnostics.received[68].Count==1000000,
                 "map and non-map count limits");
-            // Sustained 60s per-peer record cap (256 records/min).
+            // Deliver jitterPkt0 (at t=10.25) then jitterShut (at t=11.24) into a real server peer: both accepted, SessionEnd preserved.
+            var skewPeer = AddPeer();
+            Patch("Joined", ZNet.instance, skewPeer);
+            int beforeSkew = Diagnostics.received.Count;
+            Time.unscaledTime = 1000.25f;
+            skewPeer.Deliver(new ZPackage { data = new List<int>(jitterPkt0.data) });
+            Time.unscaledTime = 1001.24f;
+            skewPeer.Deliver(new ZPackage { data = new List<int>(jitterShut.data) });
+            Check(Diagnostics.received.Count == beforeSkew + 34 &&
+                Diagnostics.received[Diagnostics.received.Count - 1].Code == DiagEvent.SessionEnd,
+                "skewed shutdown delivery preserves SessionEnd without rate-limit drop");
+            Patch("Leaving", ZNet.instance, ZNet.instance.peers[ZNet.instance.peers.Count - 1]);
+            // Sustained 60s per-peer record cap (512 records/min).
             int beforeCap = Diagnostics.sources.Count;
-            for (int b = 0; b < 10; b++) {
+            for (int b = 0; b < 18; b++) {
                 Time.unscaledTime += 2;
                 peer.Deliver(new ZPackage { data = new List<int>(last.data) });
             }
-            Check(Diagnostics.sources.Count < beforeCap + 320, "sustained minute cap enforced");
+            Check(Diagnostics.sources.Count < beforeCap + 576, "sustained minute cap enforced");
             Time.unscaledTime += 61;
             int afterCap = Diagnostics.sources.Count;
             peer.Deliver(new ZPackage { data = new List<int>(last.data) });

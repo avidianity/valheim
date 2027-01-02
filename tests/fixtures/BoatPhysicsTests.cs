@@ -1,69 +1,9 @@
 using System;
 using UnityEngine;
 
-namespace UnityEngine
-{
-    partial struct Vector3
-    {
-        public static Vector3 right=new Vector3(1,0,0),up=new Vector3(0,1,0),forward=new Vector3(0,0,1);
-        public float magnitude {get{return (float)Math.Sqrt(sqrMagnitude);}}
-        public Vector3 normalized {get{return this*(1f/magnitude);}}
-        public static Vector3 Cross(Vector3 a,Vector3 b){return new Vector3(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x);}
-        public static float Dot(Vector3 a,Vector3 b){return a.x*b.x+a.y*b.y+a.z*b.z;}
-        public static Vector3 ProjectOnPlane(Vector3 v,Vector3 n){return v-n*Dot(v,n);}
-        public static Vector3 operator *(Vector3 v,float f){return new Vector3(v.x*f,v.y*f,v.z*f);}
-        public static Vector3 Lerp(Vector3 a,Vector3 b,float t){return a+(b-a)*t;}
-    }
-    // Only the roll axis is needed by the deterministic clearance tests.
-    partial struct Quaternion
-    {
-        public static Quaternion identity;
-        public static Quaternion LookRotation(Vector3 heading,Vector3 up){return new Quaternion();}
-        public static Quaternion AngleAxis(float angle,Vector3 axis){return new Quaternion{bank=angle};}
-        public static Quaternion operator *(Quaternion a,Quaternion b){return new Quaternion{bank=a.bank+b.bank};}
-        public void ToAngleAxis(out float angle,out Vector3 axis){angle=bank<0?360+bank:bank;axis=Vector3.forward;}
-    }
-    enum ForceMode {Acceleration}
-    enum QueryTriggerInteraction {Ignore}
-    struct Bounds {public Vector3 center,extents;}
-    class Collider:Component
-    {
-        public bool enabled=true,isTrigger;
-        public Rigidbody attachedRigidbody;
-        public Bounds bounds=new Bounds{extents=Vector3.right};
-    }
-    partial class Rigidbody
-    {
-        public Vector3 torque;
-        public void AddTorque(Vector3 t,ForceMode mode){torque=t;}
-        public void GetComponentsInChildren<T>(bool inactive,System.Collections.Generic.List<T> result) where T:class {
-            result.Clear();result.Add(gameObject.GetComponent<T>());
-        }
-    }
-    struct RaycastHit { public Collider collider; public Vector3 point; }
-    static class Physics
-    {
-        public static RaycastHit aim;
-        public static bool Raycast(Vector3 p,Vector3 d,out RaycastHit hit,float range,int mask){hit=aim;return hit.collider;}
-        public static Collider obstacle;
-        public static bool saturated,fail;
-        public static int OverlapSphereNonAlloc(Vector3 p,float r,Collider[] dst,int layers,QueryTriggerInteraction mode){
-            if(fail){dst[0]=new GameObject("partial").AddComponent<Collider>();throw new InvalidOperationException();}
-            if(saturated)return dst.Length;
-            if(!obstacle)return 0;
-            dst[0]=obstacle;return 1;
-        }
-        public static bool GetIgnoreLayerCollision(int a,int b){return false;}
-        public static bool ComputePenetration(Collider a,Vector3 p,Quaternion r,Collider b,Vector3 p2,Quaternion r2,
-            out Vector3 v,out float d){
-            v=Vector3.up;d=1;
-            return b.name=="dock" || (b.name=="starboard" && r.bank>70 && r.bank<110);
-        }
-    }
-}
 static class Utils {public static string GetPrefabName(GameObject go){return go.name;}}
 class WaterVolume {}
-partial class Floating
+class Floating : Component
 {
     public static float level;
     public static float GetWaterLevel(Vector3 p,ref WaterVolume v){return level;}
@@ -76,7 +16,8 @@ class Ship:Component
 {
     public ShipControlls m_shipControlls;
     public enum Speed {Stop,Full}
-    public bool occupied;
+    public bool occupied,m_ashlandsReady;
+    public GameObject m_ashdamageEffects;
     public bool HasPlayerOnboard(){return occupied;}
 }
 
@@ -162,6 +103,38 @@ namespace ValheimQoL
                 Check(Diagnostics.events.Contains(DiagEvent.BoatQueryFull) &&
                     Diagnostics.events.Contains(DiagEvent.BoatRecoveryTiming),"recovery metrics");
             }
+            // BoatDestroyed forensic telemetry: kind, flags, depth, speed, Ashlands boiling flag, dry land & NaN guards.
+            var doomedGo=new GameObject("Karve");
+            var doomed=doomedGo.AddComponent<Ship>();
+            var doomedBody=doomedGo.AddComponent<Rigidbody>();
+            var doomedView=doomedGo.AddComponent<ZNetView>();
+            var ashFx=new GameObject("AshFx");
+            doomed.occupied=true;
+            doomed.m_ashdamageEffects=ashFx;
+            doomedBody.rotation.bank=180;
+            doomedBody.position=new Vector3(0,-1.5f,0);
+            doomedBody.linearVelocity=new Vector3(3f,0,0);
+            Floating.level=0f;
+            int destroyedBefore=Seen(DiagEvent.BoatDestroyed);
+            doomedView.data.owner=2;
+            Call(typeof(BoatPhysics),"RecordDestroyed",doomed,doomedView,doomedBody,Ship.Speed.Full,false,ashFx);
+            Check(Seen(DiagEvent.BoatDestroyed)==destroyedBefore,"remote ship destruction ignored");
+            doomedView.data.owner=1;
+            Call(typeof(BoatPhysics),"RecordDestroyed",doomed,doomedView,doomedBody,Ship.Speed.Full,false,ashFx);
+            var destroyedSample=Diagnostics.samples[DiagEvent.BoatDestroyed];
+            Check(Seen(DiagEvent.BoatDestroyed)==destroyedBefore+1 && destroyedSample[0]==2 &&
+                destroyedSample[1]==15 && destroyedSample[2]==150 && destroyedSample[3]==300,"owner ship destruction recorded");
+            // Ashlands-ready Drakkar or inactive ash FX does not set bit 8; dry land (-10000) & NaN speed stay 0.
+            Floating.level=-10000f;
+            doomedBody.linearVelocity=new Vector3(float.NaN,0,0);
+            Call(typeof(BoatPhysics),"RecordDestroyed",doomed,doomedView,doomedBody,Ship.Speed.Stop,true,ashFx);
+            Check(Diagnostics.samples[DiagEvent.BoatDestroyed][1]==3 &&
+                Diagnostics.samples[DiagEvent.BoatDestroyed][2]==0 &&
+                Diagnostics.samples[DiagEvent.BoatDestroyed][3]==0,"Ashlands-ready, dry-land sentinel and NaN guarded");
+            Floating.level=0f;
+            var unknownShip=new GameObject("CustomBoat").AddComponent<Ship>();
+            Call(typeof(BoatPhysics),"RecordDestroyed",unknownShip,doomedView,(Rigidbody)null,Ship.Speed.Stop,false,(GameObject)null);
+            Check(Diagnostics.samples[DiagEvent.BoatDestroyed][0]==0 && Diagnostics.samples[DiagEvent.BoatDestroyed][1]==0,"unknown ship kind and zero flags");
         }
     }
 }

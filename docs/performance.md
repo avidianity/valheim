@@ -1,4 +1,4 @@
-# Performance reports in 0.5.0
+# Performance reports in 0.5.7
 
 Use matching versions on the server and both clients. With `PerformanceSamples = true`
 and `Level = Info` or `Debug` in the Diagnostics section, sampling starts in a
@@ -51,17 +51,23 @@ disk writes, stack traces or world-wide object searches.
 | --- | --- |
 | FrameWindow | Mean, estimated p99, maximum in microseconds, number of LateUpdate intervals |
 | ClientFps | Mean FPS and 1% low FPS, both in tenths. Absent on dedicated servers |
+| UpdateWindow | Same timing fields as FrameWindow for MonoUpdaters.Update |
+| LateUpdateWindow | Same timing fields as FrameWindow for MonoUpdaters.LateUpdate |
 | FixedWindow | Same timing fields as FrameWindow, from Valheim's MonoUpdaters.FixedUpdate entry through the post-physics coroutine |
 | ScriptWindow | Same timing fields for MonoUpdaters.FixedUpdate alone |
 | FixedTailWindow | Same timing fields for the interval after MonoUpdaters up to the coroutine. Includes physics and other callbacks |
 | PhysicsWindow | Same timing fields for positive native Physics.Simulate marker samples per frame, when exposed by Unity |
 | RuntimeMemory | Mono used KiB, Unity allocated KiB, Unity reserved KiB, generation-zero collections since the previous snapshot report |
+| RuntimeGc | Generation-zero, generation-one and generation-two collection deltas since the previous report, and total Mono heap KiB. Unsupported generations on Boehm GC report -1 |
 | RuntimeWorld | Registered characters including players, instantiated network objects, known ZDOs, loaded zones. Unavailable counts use -1 |
+| RuntimeNetQuality | Game-reported local and remote connection quality in tenths of percent (0 to 1000, or -1 when no peers are connected or the transport does not expose quality stats) |
 | RuntimeNetwork | Game-reported ping in ms, outgoing and incoming bytes/s, peers. Host rates are totals and host ping is averaged over ready peers. Zero can mean unavailable |
 | WorldSave | Combined preparation and worker ms, preparation ms, worker ms. Completion is not a success signal |
+| ZoneSpawnTiming | Mean, peak and >5 ms counts for completed ZoneSystem.SpawnZone calls that generated a new zone |
 | RuntimeSpike | Frame and longest observed fixed interval in microseconds, change in Mono KiB and instance count since the oldest available snapshot |
 | SpikeContext | Actual lookback in ms, collection delta, ping ms, current character count |
-| SamplerFailure | Stage 1 for recorder setup, 2 for release, 3 for a session-ending sampler fault or 4 for a physics marker read failure. Stage 4 disables only native physics timing for that session. |
+| SpikePhase | Worst MonoUpdaters.Update, MonoUpdaters.LateUpdate and MonoUpdaters.FixedUpdate durations in microseconds on the spike frame, plus loaded or newly generated zone delta over the lookback |
+| SamplerFailure | Stage 1 for recorder setup, 2 for release, 3 for a LateUpdate sampler fault, 4 for a physics marker read failure, 5 for a post-physics coroutine fault or 6 for a FixedUpdate timing fault. Stage 4 disables only native physics timing for that session. |
 
 FPS uses the reciprocal of mean frame duration. The 1% low uses the reciprocal
 of the mean duration of the slowest 1% of intervals, rounded up to a whole
@@ -71,8 +77,8 @@ separately. Do not add percentiles. Unity allocator totals describe engine
 allocations and may overlap other counters. They do not measure total OS memory
 or GPU memory.
 
-A 100 ms frame or 20 ms fixed interval records a pair of spike events at most
-once per 15 seconds. The history contains numeric values only. The existing
+A 100 ms frame or 20 ms fixed interval records three spike events
+(`RuntimeSpike`, `SpikeContext` and `SpikePhase`) at most once per 15 seconds. The history contains numeric values only. The existing
 feature timers remain available in the same files, including map, chest, slot,
 camera, combat, planting, crafting and boat recovery work.
 

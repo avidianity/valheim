@@ -1,55 +1,15 @@
-using System;
 using UnityEngine;
 using HarmonyLib;
 
-namespace UnityEngine
-{
-    class MonoBehaviour : Component {}
-    class DefaultExecutionOrder : Attribute { public DefaultExecutionOrder(int order){} }
-    partial struct Vector3
-    {
-        public static Vector3 zero;
-        public static Vector3 operator +(Vector3 a,Vector3 b){return new Vector3(a.x+b.x,a.y+b.y,a.z+b.z);}
-        public static Vector3 operator -(Vector3 a,Vector3 b){return new Vector3(a.x-b.x,a.y-b.y,a.z-b.z);}
-    }
-    partial struct Quaternion
-    {
-        public bool reversed;
-        public float bank;
-        public static Quaternion Inverse(Quaternion q){q.bank=-q.bank;return q;}
-        public static Vector3 operator *(Quaternion q,Vector3 v){
-            if(q.reversed)return new Vector3(-v.x,v.y,-v.z);
-            double a=q.bank*Math.PI/180;
-            return new Vector3((float)(v.x*Math.Cos(a)-v.y*Math.Sin(a)),(float)(v.x*Math.Sin(a)+v.y*Math.Cos(a)),v.z);
-        }
-    }
-    partial class Rigidbody : Component
-    {
-        public bool useGravity=true,isKinematic;
-        public Vector3 centerOfMass,position,linearVelocity,angularVelocity;
-        public Quaternion rotation;
-        public float angularDamping,mass;
-        public Vector3 GetPointVelocity(Vector3 target){return linearVelocity;}
-    }
-    struct SoftJointLimitSpring { public float spring,damper; }
-    class ConfigurableJoint : Component
-    {
-        public Rigidbody connectedBody;
-        public SoftJointLimitSpring linearLimitSpring;
-    }
-}
 class Vagon : Component,Interactable
 {
     public Container m_container;
+    public ConfigurableJoint m_attachJoin;
     public bool attached;
-    public Player puller;
-    public bool InUse(){return attached||m_container.busy;}
-    public bool IsAttached(){return puller!=null;}
-    public bool IsAttached(Player character){return puller==character;}
-    public float m_spring=100,m_springDamping=10;
+    public bool InUse(){return attached||(m_container&&m_container.busy);}
+    public float m_spring=100,m_springDamping=10,m_baseMass=50,m_itemWeightMassFactor=2;
     public Rigidbody[] m_wheels;
 }
-partial class Floating : Component {}
 
 namespace ValheimQoL
 {
@@ -112,7 +72,9 @@ namespace ValheimQoL
             view.data.owner=1;
             tick.Invoke(axle,null);
             Check(a.position.x==11 && a.useGravity && !b.useGravity &&
-                a.linearVelocity.z==2 && b.linearVelocity.z==2,"handoff momentum and gravity");
+                a.linearVelocity.z==2 && b.linearVelocity.z==2 &&
+                Mathf.Approximately(root.mass,50f/3f) && Mathf.Approximately(a.mass,50f/3f) &&
+                Mathf.Approximately(b.mass,50f/3f),"handoff momentum, gravity and solo stock mass");
             view.data.owner=0;
             tick.Invoke(axle,null);
             b.isKinematic=true;
@@ -139,6 +101,7 @@ namespace ValheimQoL
 
             // Proximity co-op mass scaling: 2 players = 50%, 3 = 33%, 4 = 25%.
             root.position=new Vector3(10,0,0);
+            var pullerBody=player.GetComponent<Rigidbody>()??player.gameObject.AddComponent<Rigidbody>();
             var h1=new GameObject("H1").AddComponent<Player>();
             var h2=new GameObject("H2").AddComponent<Player>();
             var h3=new GameObject("H3").AddComponent<Player>();
@@ -149,44 +112,124 @@ namespace ValheimQoL
             Player.allPlayers.Add(player);
             Player.allPlayers.Add(h1);
 
-            // Unhitched cart stays at 100% mass.
+            // Unhitched cart (and broken joint with null connectedBody) stays at 100% mass with no NRE.
             var massArgs=new object[]{cart,300f};
             Call(t,"ScaleMass",massArgs);
             Check(Mathf.Approximately((float)massArgs[1],300f),"solo or unhitched mass unchanged");
+            cart.m_attachJoin=hitch;
+            hitch.connectedBody=null;
             tick.Invoke(axle,null);
-            Check(root.mass==0,"unhitched cart does not lighten");
+            Check(Mathf.Approximately(root.mass,50f/3f),"broken attach joint does not NRE or lighten");
 
             // Hitch puller: 2 players -> 50% (150 total = 50 per body).
-            cart.puller=player;
+            Time.fixedTimeAsDouble=100d;
+            hitch.connectedBody=pullerBody;
+            int assists=Seen(DiagEvent.CartCoopAssist);
             tick.Invoke(axle,null);
             Check(Mathf.Approximately(root.mass,50f) && Mathf.Approximately(a.mass,50f) && Mathf.Approximately(b.mass,50f),"2 players = 50% mass");
+            Check(Seen(DiagEvent.CartCoopAssist)==assists+1 &&
+                Diagnostics.samples[DiagEvent.CartCoopAssist][0]==1 &&
+                Diagnostics.samples[DiagEvent.CartCoopAssist][1]==2 &&
+                Diagnostics.samples[DiagEvent.CartCoopAssist][2]==300,"co-op cart assist telemetry recorded");
             massArgs[1]=300f;
             Call(t,"ScaleMass",massArgs);
             Check(Mathf.Approximately((float)massArgs[1],150f),"SetMass prefix divides by 2");
 
-            // 3 players -> 33.3% (100 total = 33.33 per body).
+            // Rapid transitions within 2s cooldown do not spam CartCoopAssist events.
             Player.allPlayers.Add(h2);
             tick.Invoke(axle,null);
-            Check(Mathf.Approximately(root.mass,300f/9f),"3 players = 33% mass");
+            Check(Mathf.Approximately(root.mass,300f/9f) && Seen(DiagEvent.CartCoopAssist)==assists+1,"3 players = 33% mass and telemetry rate-limited");
 
-            // 4 players -> 25% (75 total = 25 per body).
+            // 4 players -> 25% (75 total = 25 per body) after cooldown elapses.
+            Time.fixedTimeAsDouble+=2.5d;
             Player.allPlayers.Add(h3);
             tick.Invoke(axle,null);
-            Check(Mathf.Approximately(root.mass,25f),"4 players = 25% mass");
+            Check(Mathf.Approximately(root.mass,25f) && Seen(DiagEvent.CartCoopAssist)==assists+2,"4 players = 25% mass");
 
-            // Exclusions: dead, swimming, attached, too close (inside bed), too far, too high.
+            // Hysteresis band (enter <= 3.0m, exit > 3.35m) prevents boundary oscillation.
+            h2.transform.position=new Vector3(13.2f,0,0); // 3.2m: stays helping since already helping
+            tick.Invoke(axle,null);
+            Check(Mathf.Approximately(root.mass,25f),"hysteresis keeps active helper at 3.2m");
+            h2.transform.position=new Vector3(13.5f,0,0); // 3.5m: exits
+            tick.Invoke(axle,null);
+            Check(Mathf.Approximately(root.mass,300f/9f),"helper exits beyond 3.35m");
+            h2.transform.position=new Vector3(13.2f,0,0); // 3.2m: does not re-enter until <= 3.0m
+            tick.Invoke(axle,null);
+            Check(Mathf.Approximately(root.mass,300f/9f),"hysteresis prevents re-entry at 3.2m");
+
+            // Exclusions: dead, swimming, attached, encumbered, emoting, sitting, teleporting, cart bed (<1.15m), too high.
             h1.dead=true;
-            h2.transform.position=new Vector3(10.2f,0,0);
+            h2.transform.position=new Vector3(10.9f,0,0); // inside cart bed (< 1.15m)
             h3.transform.position=new Vector3(10,3,0);
             tick.Invoke(axle,null);
             Check(Mathf.Approximately(root.mass,100f),"excluded helpers restore 100% mass");
 
-            h1.dead=false;
-            h2.transform.position=new Vector3(12,0,0);
-            h2.swimming=true;
-            h3.transform.position=new Vector3(20,0,0);
+            h1.dead=false;h1.m_animator=h1.gameObject.AddComponent<Animator>();h1.m_animator.encumbered=true;
+            h2.transform.position=new Vector3(12,0,0);h2.emoting=true;
+            h3.transform.position=new Vector3(10,0,-2);h3.inBed=true;
+            tick.Invoke(axle,null);
+            Check(Mathf.Approximately(root.mass,100f),"remote animator encumbered, emoting and sleeping helpers excluded");
+
+            h1.m_animator.encumbered=false;h1.m_animator.attachMast=true;
+            h2.emoting=false;h2.m_animator=h2.gameObject.AddComponent<Animator>();h2.m_animator.attachDragon=true;
+            h3.inBed=false;h3.sitting=true;
+            tick.Invoke(axle,null);
+            Check(Mathf.Approximately(root.mass,100f),"remote ship steersmen (attach_mast/attach_dragon) and sitting helpers excluded");
+            h1.m_animator.attachMast=false;h2.m_animator.attachDragon=false;
+
+            h1.encumbered=true;
+            tick.Invoke(axle,null);
+            Check(Mathf.Approximately(root.mass,50f),"local encumbered helper excluded while valid h2 counts");
+
+            h1.encumbered=false;h2.swimming=true;h3.sitting=false;h3.teleporting=true;
             tick.Invoke(axle,null);
             Check(Mathf.Approximately(root.mass,50f),"only valid close helper counts");
+            h2.swimming=false;h3.teleporting=false;
+
+            // Losing ownership or Release() restores full unscaled mass; regaining ownership, Container.Load() and Container.Save() refresh stock mass.
+            view.data.owner=2;
+            tick.Invoke(axle,null);
+            Check(Mathf.Approximately(root.mass,100f) && Mathf.Approximately(a.mass,100f),"losing ownership restores full mass");
+            var cargo=go.AddComponent<Container>();
+            cargo.m_wagon=cart;
+            cart.m_container=cargo;
+            cart.m_baseMass=90f;
+            view.data.owner=1;
+            h2.transform.position=new Vector3(20,0,0);
+            h3.transform.position=new Vector3(20,0,0);
+            tick.Invoke(axle,null);
+            Check(Mathf.Approximately(root.mass,15f),"handoff refreshes base mass from Vagon and applies 2-player assist");
+            // When Container.Load populates cargo after handoff, RefreshCartMassOnLoad immediately updates scaled mass.
+            for(int k=0;k<15;k++) cargo.inventory.AddItem(new ItemDrop.ItemData()); // +15 weight * 2 = +30 -> 120 total -> 120/(3*2)=20 per body
+            Call(t,"RefreshCartMassOnLoad",cargo,true);
+            Check(Mathf.Approximately(root.mass,20f) && Mathf.Approximately(a.mass,20f),"Container.Load refreshes stale handoff cart mass");
+            // When local owner saves edited cargo, RefreshCartMassOnSave immediately updates scaled mass without 5s lag.
+            for(int k=0;k<15;k++) cargo.inventory.AddItem(new ItemDrop.ItemData()); // +15 weight * 2 = +30 -> 150 total -> 150/(3*2)=25 per body
+            Call(t,"RefreshCartMassOnSave",cargo);
+            Check(Mathf.Approximately(root.mass,25f) && Mathf.Approximately(a.mass,25f),"Container.Save refreshes local owner cart mass immediately");
+            // Solo ownership handoff (haulers stays 1) immediately refreshes cargo Rigidbody mass without waiting 5s for Vagon.UpdateMass.
+            h1.transform.position=new Vector3(20,0,0);
+            tick.Invoke(axle,null); // now solo at 150/3 = 50
+            view.data.owner=2;
+            tick.Invoke(axle,null); // remote while another peer empties cargo
+            cargo.inventory.GetAllItems().Clear(); // back to empty base mass 90 -> 90/3 = 30
+            root.mass=a.mass=b.mass=50f;
+            view.data.owner=1;
+            tick.Invoke(axle,null);
+            Check(Mathf.Approximately(root.mass,30f) && Mathf.Approximately(a.mass,30f) && Mathf.Approximately(b.mass,30f),
+                "solo ownership handoff refreshes stale Rigidbody mass immediately");
+            // Solo handoff onto a newly loaded cart (empty prefab mass -> loaded cargo mass) also refreshes immediately.
+            view.data.owner=2;
+            tick.Invoke(axle,null);
+            for(int k=0;k<30;k++) cargo.inventory.AddItem(new ItemDrop.ItemData()); // +30*2 = +60 -> 150 total -> 50 per body
+            root.mass=a.mass=b.mass=10f;
+            view.data.owner=1;
+            tick.Invoke(axle,null);
+            Check(Mathf.Approximately(root.mass,50f) && Mathf.Approximately(a.mass,50f) && Mathf.Approximately(b.mass,50f),
+                "solo ownership handoff onto loaded cart applies cargo mass immediately");
+            h1.transform.position=new Vector3(8,0,0);
+            tick.Invoke(axle,null);
+            cart.m_container=null;
 
             // Disabled cart handling restores vanilla mass.
             Plugin.CartHandling=false;
@@ -196,6 +239,7 @@ namespace ValheimQoL
             tick.Invoke(axle,null);
             Check(Mathf.Approximately(root.mass,100f),"disabled cart handling restores full mass");
             Plugin.CartHandling=true;
+            cart.m_attachJoin=null;
             Player.allPlayers.Clear();
 
             view.data=null;

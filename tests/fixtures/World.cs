@@ -37,9 +37,11 @@ class ZNet : Component {
     public static ZNet instance=new ZNet();
     public bool host=true,dedicated;
     public float SaveStartTime=10,SaveThreadStartTime=11,SaveDoneTime=13;
-    public List<ZNetPeer> GetPeers(){return new List<ZNetPeer>();}
+    public List<ZNetPeer> peers=new List<ZNetPeer>();
+    public List<ZNetPeer> GetPeers(){return peers;}
+    public float localQuality=1f,remoteQuality=1f;
     public void GetNetStats(out float l,out float r,out int ping,out float sent,out float received){
-        l=r=1;ping=22;sent=42;received=81;
+        l=localQuality;r=remoteQuality;ping=22;sent=42;received=81;
     }
     public ZRpc upstream;
     public bool IsDedicated(){return dedicated;}

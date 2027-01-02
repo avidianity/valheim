@@ -1,0 +1,262 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using HarmonyLib;
+using UnityEngine;
+
+namespace ValheimQoL
+{
+    [HarmonyPatch]
+    internal static class MassHarvest
+    {
+        private const float MaxVertical = 3f;
+        private const float DebounceSeconds = 0.25f;
+        private const int MaxHarvest = 64;
+        private const int PruneBase = 512;
+
+        private static readonly FieldInfo ViewField = AccessTools.Field(typeof(Pickable), "m_nview");
+        private static readonly FieldInfo PickedLocalField = AccessTools.Field(typeof(Pickable), "m_pickedLocal");
+        private static readonly FieldInfo FloatingField = AccessTools.Field(typeof(Pickable), "m_floating");
+
+        private static readonly HashSet<Pickable> Tracked = new HashSet<Pickable>();
+        private static readonly Predicate<Pickable> IsDead = DeadPickable;
+        private static readonly List<Candidate> Candidates = new List<Candidate>(MaxHarvest);
+        private static readonly IComparer<Candidate> ByDistance = new DistanceComparer();
+
+        private static int pruneAt = PruneBase;
+        private static int consumedFrame = -1;
+        private static float nextHarvestAt;
+        private static KeyCode cachedHintKey = KeyCode.None;
+        private static string cachedHint;
+
+        private struct Candidate
+        {
+            internal Pickable Pickable;
+            internal float DistSq;
+        }
+
+        private struct ScanQuery
+        {
+            internal Player Player;
+            internal Vector3 Origin;
+            internal float RangeSq;
+            internal bool SameType;
+            internal string TargetItem;
+            internal string TargetPrefab;
+        }
+
+        private sealed class DistanceComparer : IComparer<Candidate>
+        {
+            public int Compare(Candidate a, Candidate b) { return a.DistSq.CompareTo(b.DistSq); }
+        }
+
+        private static bool DeadPickable(Pickable pickable) { return !pickable; }
+
+        private static void PruneDead()
+        {
+            Tracked.RemoveWhere(IsDead);
+            pruneAt = Math.Max(PruneBase, Tracked.Count * 2);
+        }
+
+        private static void ResetState()
+        {
+            Tracked.Clear();
+            Candidates.Clear();
+            pruneAt = PruneBase;
+            nextHarvestAt = 0f;
+            consumedFrame = -1;
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Pickable), "Awake")]
+        private static void Track(Pickable __instance, ZNetView ___m_nview)
+        {
+            if (!__instance || !___m_nview || !___m_nview.IsValid()) return;
+            if (Tracked.Count >= pruneAt) PruneDead();
+            Tracked.Add(__instance);
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "Shutdown")]
+        private static void ShutdownWorld(ZNetScene __instance) { ClearWorld(__instance); }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(ZNetScene), "OnDestroy")]
+        private static void ClearWorld(ZNetScene __instance)
+        {
+            if (__instance && ZNetScene.instance && !ReferenceEquals(ZNetScene.instance, __instance)) return;
+            ResetState();
+        }
+
+        private static string CachedHint()
+        {
+            if (cachedHintKey != Plugin.DepositKey)
+            {
+                cachedHintKey = Plugin.DepositKey;
+                cachedHint = "\n[<color=yellow><b>" + cachedHintKey + "</b></color>] Harvest nearby";
+            }
+            return cachedHint;
+        }
+
+        private static bool CanPrompt(Pickable pickable, ZNetView view, bool picked, bool pickedLocal, int enabled)
+        {
+            return pickable && !picked && !pickedLocal && enabled != 0 &&
+                view && view.IsValid() && pickable.m_aggravateRange <= 0f;
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Pickable), "GetHoverText")]
+        private static void HoverHint(Pickable __instance, ZNetView ___m_nview, bool ___m_picked,
+            bool ___m_pickedLocal, int ___m_enabled, ref string __result)
+        {
+            if (!Plugin.MassHarvest || Plugin.DepositKey == KeyCode.None || string.IsNullOrEmpty(__result)) return;
+            if (!CanPrompt(__instance, ___m_nview, ___m_picked, ___m_pickedLocal, ___m_enabled)) return;
+            __result += CachedHint();
+        }
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Player), "StartGuardianPower")]
+        private static bool SuppressGuardianPower(Player __instance)
+        {
+            return __instance != Player.m_localPlayer || consumedFrame != Time.frameCount;
+        }
+
+        private static bool CanAct(Player player)
+        {
+            return !InventoryGui.IsVisible() && !BuildCamera.Active && Plugin.CameraInputAllowed() &&
+                !player.InAttack() && !player.InDodge() && !player.IsDead();
+        }
+
+        private static ZNetView ReadyView(Pickable pickable)
+        {
+            if (!pickable || pickable.GetPicked() || pickable.GetEnabled == 0 || pickable.m_aggravateRange > 0f)
+                return null;
+            if ((bool)PickedLocalField.GetValue(pickable)) return null;
+            var view = (ZNetView)ViewField.GetValue(pickable);
+            return view && view.IsValid() ? view : null;
+        }
+
+        private static bool InTar(Pickable pickable)
+        {
+            if (!pickable.m_tarPreventsPicking) return false;
+            var floating = (Floating)FloatingField.GetValue(pickable);
+            if (!floating) floating = pickable.GetComponent<Floating>();
+            return floating && floating.IsInTar();
+        }
+
+        private static string ItemIdentity(Pickable pickable)
+        {
+            return pickable.m_itemPrefab ? pickable.m_itemPrefab.name : null;
+        }
+
+        private static bool SameType(Pickable candidate, string targetItem, string targetPrefab)
+        {
+            string item = ItemIdentity(candidate);
+            if (targetItem != null && item != null)
+                return string.Equals(item, targetItem, StringComparison.Ordinal);
+            return string.Equals(Utils.GetPrefabName(candidate.gameObject), targetPrefab, StringComparison.Ordinal);
+        }
+
+        private static bool TriggerPressed(Player player)
+        {
+            return Plugin.MassHarvest && Plugin.DepositKey != KeyCode.None &&
+                player == Player.m_localPlayer && ZInput.GetKeyDown(Plugin.DepositKey, false);
+        }
+
+        private static Pickable EligibleTarget(Player player, out ZNetView view)
+        {
+            view = null;
+            var hover = player.GetHoverObject();
+            var target = hover ? hover.GetComponentInParent<Pickable>() : null;
+            if (!target) return null;
+            var ready = ReadyView(target);
+            if (!ready || InTar(target) || !BuildChests.WardAccess(player, target.transform.position)) return null;
+            view = ready;
+            return target;
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Player), "UpdateHover")]
+        private static void Hover(Player __instance)
+        {
+            if (!TriggerPressed(__instance) || !CanAct(__instance)) return;
+            ZNetView targetView;
+            var target = EligibleTarget(__instance, out targetView);
+            if (!target) return;
+            consumedFrame = Time.frameCount;
+            if (Time.unscaledTime < nextHarvestAt) return;
+            Harvest(__instance, target, targetView);
+        }
+
+        private static int CollectCandidates(Player player, Pickable target, float range)
+        {
+            Candidates.Clear();
+            Candidates.Add(new Candidate { Pickable = target, DistSq = 0f });
+            bool sameType = Plugin.MassHarvestSameTypeOnly;
+            var query = new ScanQuery
+            {
+                Player = player,
+                Origin = target.transform.position,
+                RangeSq = range * range,
+                SameType = sameType,
+                TargetItem = sameType ? ItemIdentity(target) : null,
+                TargetPrefab = sameType ? Utils.GetPrefabName(target.gameObject) : null
+            };
+            bool hasDead = false;
+            int skipped = 0;
+            foreach (var candidate in Tracked)
+            {
+                if (!candidate) { hasDead = true; continue; }
+                if (ReferenceEquals(candidate, target)) continue;
+                EvaluateCandidate(candidate, ref query, ref skipped);
+            }
+            if (hasDead) PruneDead();
+            if (Candidates.Count > 2) Candidates.Sort(1, Candidates.Count - 1, ByDistance);
+            return skipped;
+        }
+
+        private static void EvaluateCandidate(Pickable candidate, ref ScanQuery query, ref int skipped)
+        {
+            Vector3 pos = candidate.transform.position;
+            float dx = pos.x - query.Origin.x;
+            float dz = pos.z - query.Origin.z;
+            float dy = pos.y - query.Origin.y;
+            float horizSq = dx * dx + dz * dz;
+            if (horizSq > query.RangeSq || Math.Abs(dy) > MaxVertical) return;
+            if (!ReadyView(candidate)) return;
+            if (query.SameType && !SameType(candidate, query.TargetItem, query.TargetPrefab)) return;
+            if (InTar(candidate) || !BuildChests.WardAccess(query.Player, pos))
+            {
+                skipped++;
+                return;
+            }
+            Candidates.Add(new Candidate { Pickable = candidate, DistSq = horizSq + dy * dy });
+        }
+
+        private static bool TryPick(Pickable candidate, Player player)
+        {
+            if (!ReadyView(candidate)) return false;
+            try
+            {
+                candidate.Interact(player, false, false);
+                return true;
+            }
+            catch (Exception error)
+            {
+                Plugin.Log.LogError(error);
+                return false;
+            }
+        }
+
+        private static void Harvest(Player player, Pickable target, ZNetView targetView)
+        {
+            int prefabHash = targetView.GetZDO().GetPrefab();
+            float range = Plugin.MassHarvestRange;
+            int skipped = CollectCandidates(player, target, range);
+            int limit = Math.Min(Candidates.Count, MaxHarvest);
+            int harvested = 0;
+            for (int i = 0; i < limit; i++)
+                if (TryPick(Candidates[i].Pickable, player)) harvested++;
+            Candidates.Clear();
+            nextHarvestAt = Time.unscaledTime + DebounceSeconds;
+            if (harvested > 1)
+                player.Message(MessageHud.MessageType.TopLeft, "Harvested " + harvested + " items");
+            Diagnostics.Event(DiagEvent.MassHarvest, prefabHash, harvested,
+                (int)Math.Round(range * 10f), skipped);
+        }
+    }
+}

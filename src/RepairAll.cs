@@ -95,12 +95,22 @@ namespace ValheimQoL
             button.onClick = new Button.ButtonClickedEvent();
             button.onClick.AddListener(Clicked);
             button.navigation = new Navigation { mode = Navigation.Mode.None };
+            DisableGamePadHints();
+            ConfigureClone(selection, light);
+        }
+
+        private static void DisableGamePadHints()
+        {
             foreach (var input in root.GetComponentsInChildren<UIGamePad>(true))
             {
                 input.enabled = false;
                 if (input.m_hint && input.m_hint.transform.IsChildOf(root))
                     input.m_hint.SetActive(false);
             }
+        }
+
+        private static void ConfigureClone(Transform selection, Image light)
+        {
             foreach (var tip in root.GetComponentsInChildren<UITooltip>(true))
             {
                 tip.m_gamepadFocusObject = null;

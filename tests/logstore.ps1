@@ -36,6 +36,32 @@ namespace ValheimQoL {
             store.Dispose();
             store.Write(0, new DiagRecord());
         }
+        public static void WorkerFault(string root) {
+            var saved = DiagnosticStore.StartWorker;
+            DiagnosticStore.StartWorker = t => { throw new OutOfMemoryException("simulated thread failure"); };
+            try {
+                using (var store = new DiagnosticStore(root, 14, 1)) {
+                    store.Write(0, new DiagRecord(DiagEvent.Startup, 0, 0, 0, 0, 1));
+                    if (store.Dropped != 1) throw new Exception("Worker fault did not count dropped record");
+                }
+            } finally { DiagnosticStore.StartWorker = saved; }
+        }
+        public static void GuardFaults(string root, string lockedExpired, string roExpired, string deniedDir, string roDir) {
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var getFiles = typeof(DiagnosticStore).GetMethod("TryGetFiles", flags);
+            var delEmpty = typeof(DiagnosticStore).GetMethod("TryDeleteEmptyDir", flags);
+            if (getFiles.Invoke(null, new object[] { new DirectoryInfo(Path.Combine(root, "missing-dir")) }) != null)
+                throw new Exception("Missing directory did not return null");
+            if (getFiles.Invoke(null, new object[] { new DirectoryInfo(deniedDir) }) != null)
+                throw new Exception("Denied directory did not return null");
+            delEmpty.Invoke(null, new object[] { new DirectoryInfo(roDir) });
+            delEmpty.Invoke(null, new object[] { new DirectoryInfo(deniedDir) });
+            using (var lockA = new FileStream(lockedExpired, FileMode.Open, FileAccess.Read, FileShare.None)) {
+                Emit(root, 1);
+            }
+            if (!File.Exists(lockedExpired) || !File.Exists(roExpired))
+                throw new Exception("Protected expired files should remain intact when deletion fails");
+        }
     }
 }
 "@
@@ -43,10 +69,7 @@ $source = "#line 1 `"$PSScriptRoot\..\src\DiagnosticStore.cs`"`n$source`n#line 1
     $records.Replace('using System;', '') + "`n#line default`n" + $runner
 if (Test-Path Function:\Import-CoveredFixture) { Import-CoveredFixture $source }
 else { Add-Type $source }
-$root = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
-try {
-    $now = [DateTime]::UtcNow
-    $today = Join-Path $root $now.ToString('yyyy-MM-dd')
+function Test-LogStoreRetentionAndSummary([string]$root, [DateTime]$now, [string]$today) {
     $old = [IO.Directory]::CreateDirectory((Join-Path $root $now.AddDays(-14).ToString('yyyy-MM-dd'))).FullName
     $keep = [IO.Directory]::CreateDirectory((Join-Path $root $now.AddDays(-13).ToString('yyyy-MM-dd'))).FullName
     $foreign = [IO.Directory]::CreateDirectory((Join-Path $root 'archive')).FullName
@@ -61,12 +84,26 @@ try {
     $server = Get-Content "$today\server.jsonl" | ConvertFrom-Json
     $local = Get-Content "$today\local.jsonl" | ConvertFrom-Json
     $player = Get-Content "$today\player-01.jsonl" | ConvertFrom-Json
-    if ($server.peer -ne 0 -or $server.d -ne -4 -or $local.peer -ne -1 -or
-        $player.Count -ne 2 -or $player[1].a -ne 1 -or $player[1].level -ne 'error' -or
-        $player[1].session -ne $summary.session -or $summary.records -ne 4 -or
+    Assert-InitialLogSummary $summary $server $local $player
+    return @{ Old=$old; Foreign=$foreign }
+}
+
+function Assert-InitialLogSummary($summary, $server, $local, $player) {
+    Assert-InitialStreamRows $server $local $player
+    if ($player[1].session -ne $summary.session -or $summary.records -ne 4 -or
         $summary.errors -ne 2 -or $summary.warnings -ne 1 -or $summary.events.BuildFailure -ne 6) {
         throw 'Routing, JSON or summary failure'
     }
+}
+
+function Assert-InitialStreamRows($server, $local, $player) {
+    if ($server.peer -ne 0 -or $server.d -ne -4 -or $local.peer -ne -1 -or
+        $player.Count -ne 2 -or $player[1].a -ne 1 -or $player[1].level -ne 'error') {
+        throw 'Routing, JSON or summary failure'
+    }
+}
+
+function Test-LogStoreRotationAndOverflow([string]$root, [string]$today) {
     [ValheimQoL.StoreProbe]::Emit($root, 2)
     $lines = Get-Content "$today\server.jsonl" | ConvertFrom-Json
     if ($lines.Count -ne 2 -or $lines[0].session -eq $lines[1].session) { throw 'Session collision' }
@@ -81,6 +118,9 @@ try {
     [ValheimQoL.StoreProbe]::Overflow($root)
     $summary = Get-Content "$today\summary.json" -Raw | ConvertFrom-Json
     if ($summary.records -ne 4096 -or $summary.dropped -ne 904) { throw 'Queue overflow accounting' }
+}
+
+function Test-LogStoreLockedFiles([string]$root, [string]$today, [string]$old, [string]$foreign) {
     $handle = [IO.File]::Open("$today\server.jsonl",'Open','Read','None')
     try { [ValheimQoL.StoreProbe]::Emit($root, 1) }
     finally { $handle.Dispose() }
@@ -95,8 +135,51 @@ try {
     [ValheimQoL.StoreProbe]::Emit("$old\player-note.jsonl", 10)
     if ([IO.File]::ReadAllText("$old\player-note.jsonl") -ne 'foreign') { throw 'Invalid path overwritten' }
     if ([IO.File]::ReadAllText("$foreign\server.jsonl") -ne 'untouched') { throw 'Managed file outside UTC date folder changed' }
-    'Diagnostic storage tests passed.'
 }
-finally {
+
+function Test-LogStoreGuardFaults([string]$root, [DateTime]$now) {
+    [ValheimQoL.StoreProbe]::WorkerFault($root)
+    $guardRoot = [IO.Directory]::CreateDirectory((Join-Path $root 'guards')).FullName
+    $expDir = [IO.Directory]::CreateDirectory((Join-Path $guardRoot $now.AddDays(-15).ToString('yyyy-MM-dd'))).FullName
+    $roDir = [IO.Directory]::CreateDirectory((Join-Path $guardRoot $now.AddDays(-3).ToString('yyyy-MM-dd'))).FullName
+    $deniedDir = [IO.Directory]::CreateDirectory((Join-Path $guardRoot $now.AddDays(-4).ToString('yyyy-MM-dd'))).FullName
+    $lockedExp = Join-Path $expDir 'player-01.jsonl'
+    $roExp = Join-Path $expDir 'player-02.jsonl'
+    [IO.File]::WriteAllText($lockedExp, 'locked')
+    [IO.File]::WriteAllText($roExp, 'readonly')
+    [IO.File]::SetAttributes($roExp, [IO.FileAttributes]::ReadOnly)
+    ([IO.DirectoryInfo]$roDir).Attributes = ([IO.DirectoryInfo]$roDir).Attributes -bor [IO.FileAttributes]::ReadOnly
+    $acl = Get-Acl $deniedDir
+    $denyRule = [Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.WindowsIdentity]::GetCurrent().Name, 'ListDirectory', 'Deny')
+    $acl.AddAccessRule($denyRule)
+    Set-Acl $deniedDir $acl
+    $resDir = [IO.Directory]::CreateDirectory((Join-Path $guardRoot $now.ToString('yyyy-MM-dd'))).FullName
+    $resLocked = Join-Path $resDir 'player-01.jsonl'
+    $resRo = Join-Path $resDir 'player-02.jsonl'
+    [IO.File]::WriteAllBytes($resLocked, [byte[]]::new(600000))
+    [IO.File]::WriteAllBytes($resRo, [byte[]]::new(600000))
+    [IO.File]::SetAttributes($resRo, [IO.FileAttributes]::ReadOnly)
+    $resHandle = [IO.File]::Open($resLocked, 'Open', 'Read', 'None')
+    try {
+        [ValheimQoL.StoreProbe]::GuardFaults($guardRoot, $lockedExp, $roExp, $deniedDir, $roDir)
+    } finally {
+        $resHandle.Dispose()
+        $acl.RemoveAccessRule($denyRule) | Out-Null
+        Set-Acl $deniedDir $acl
+        ([IO.DirectoryInfo]$roDir).Attributes = [IO.FileAttributes]::Directory
+        foreach ($f in $roExp, $resRo) { if (Test-Path $f) { [IO.File]::SetAttributes($f, [IO.FileAttributes]::Normal) } }
+    }
+}
+
+$root = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+try {
+    $now = [DateTime]::UtcNow
+    $today = Join-Path $root $now.ToString('yyyy-MM-dd')
+    $dirs = Test-LogStoreRetentionAndSummary $root $now $today
+    Test-LogStoreRotationAndOverflow $root $today
+    Test-LogStoreLockedFiles $root $today $dirs.Old $dirs.Foreign
+    Test-LogStoreGuardFaults $root $now
+    'Diagnostic storage tests passed.'
+} finally {
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
 }

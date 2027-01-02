@@ -120,18 +120,26 @@ namespace ValheimQoL
             return text != null && (text.IndexOf('<') >= 0 || text.IndexOf('>') >= 0);
         }
 
+        private static bool CancelPressed(GUIFramework.GuiInputField input)
+        {
+            return input.wasCanceled || ZInput.GetKey(KeyCode.Escape, false) ||
+                ZInput.GetKeyDown(KeyCode.Escape, false) || ZInput.GetButton("JoyButtonB");
+        }
+
+        private static bool EnterPressed()
+        {
+            return ZInput.GetKey(KeyCode.Return, false) || ZInput.GetKey(KeyCode.KeypadEnter, false) ||
+                ZInput.GetKeyDown(KeyCode.Return, false) || ZInput.GetKeyDown(KeyCode.KeypadEnter, false) ||
+                ZInput.IsGamepadActive();
+        }
+
         [HarmonyPrefix, HarmonyPatch(typeof(Minimap), "OnPinTextEntered")]
         private static void Submitting(Pin ___m_namePin, GUIFramework.GuiInputField ___m_nameInput)
         {
             submitting = null;
             if (!ProtectPrivatePins || ___m_namePin == null) return;
             string raw = ___m_nameInput.text;
-            bool cancel = ___m_nameInput.wasCanceled || ZInput.GetKey(KeyCode.Escape, false) ||
-                ZInput.GetKeyDown(KeyCode.Escape, false) || ZInput.GetButton("JoyButtonB");
-            bool enter = ZInput.GetKey(KeyCode.Return, false) || ZInput.GetKey(KeyCode.KeypadEnter, false) ||
-                ZInput.GetKeyDown(KeyCode.Return, false) || ZInput.GetKeyDown(KeyCode.KeypadEnter, false) ||
-                ZInput.IsGamepadActive();
-            if (!Confirmed(raw, cancel, enter)) return;
+            if (!Confirmed(raw, CancelPressed(___m_nameInput), EnterPressed())) return;
             submitting = ___m_namePin;
             protectLabel = NeedsProtection(raw);
         }

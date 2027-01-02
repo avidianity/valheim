@@ -190,15 +190,19 @@ namespace ValheimQoL
             else Diagnostics.Count(DiagEvent.UprootDenied);
         }
 
+        private bool CanRemove(Player player, out ZDO data)
+        {
+            data = view.GetZDO();
+            if (data.GetBool(Planted, false) && IsMushroom(data.GetPrefab()) && Allowed(player)) return true;
+            Diagnostics.Count(DiagEvent.UprootDenied);
+            return false;
+        }
+
         private bool Remove(Player player)
         {
             if (removed || !view || !view.IsValid() || !view.IsOwner()) return false;
-            var data = view.GetZDO();
-            if (!data.GetBool(Planted, false) || !IsMushroom(data.GetPrefab()) || !Allowed(player))
-            {
-                Diagnostics.Count(DiagEvent.UprootDenied);
-                return false;
-            }
+            ZDO data;
+            if (!CanRemove(player, out data)) return false;
             var prefab = GetComponent<Pickable>().m_itemPrefab;
             var item = prefab ? prefab.GetComponent<ItemDrop>() : null;
             if (!item || !ZNetScene.instance) return false;

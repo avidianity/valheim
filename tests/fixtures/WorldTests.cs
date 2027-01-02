@@ -74,32 +74,25 @@ namespace ValheimQoL
             ZNet.instance=server;
             a.m_rpc.callbacks[b.m_rpc.last](a.m_rpc,(string)b.m_rpc.payload);
             Check((bool)Call(t,"CheckVersion",server,a.m_rpc),"matched client");
-            var mismatch=new ZNetPeer();
-            Call(t,"Register",server,mismatch);
             Check(protocol.EndsWith(":True:True:True:True"),"cart, boat, chest planting and recoverable arrows enabled");
-            mismatch.m_rpc.callbacks[b.m_rpc.last](mismatch.m_rpc,protocol.Substring(0,protocol.Length-4)+"False");
-            Check(!(bool)Call(t,"CheckVersion",server,mismatch.m_rpc),"recoverable arrows mismatch rejected");
-            var chestPlant=new ZNetPeer();
-            Call(t,"Register",server,chestPlant);
-            chestPlant.m_rpc.callbacks[b.m_rpc.last](chestPlant.m_rpc,protocol.Substring(0,protocol.Length-9)+"False:True");
-            Check(!(bool)Call(t,"CheckVersion",server,chestPlant.m_rpc),"chest planting mismatch rejected");
-            var boats=new ZNetPeer();
-            Call(t,"Register",server,boats);
-            boats.m_rpc.callbacks[b.m_rpc.last](boats.m_rpc,protocol.Substring(0,protocol.Length-14)+"False:True:True");
-            Check(!(bool)Call(t,"CheckVersion",server,boats.m_rpc),"boat handling mismatch rejected");
-            var carts=new ZNetPeer();
-            Call(t,"Register",server,carts);
-            carts.m_rpc.callbacks[b.m_rpc.last](carts.m_rpc,protocol.Substring(0,protocol.Length-19)+"False:True:True:True");
-            Check(!(bool)Call(t,"CheckVersion",server,carts.m_rpc),"cart handling mismatch rejected");
+            CheckMismatch(t,server,b.m_rpc,protocol,4,"False","recoverable arrows mismatch rejected");
+            CheckMismatch(t,server,b.m_rpc,protocol,9,"False:True","chest planting mismatch rejected");
+            CheckMismatch(t,server,b.m_rpc,protocol,14,"False:True:True","boat handling mismatch rejected");
+            CheckMismatch(t,server,b.m_rpc,protocol,19,"False:True:True:True","cart handling mismatch rejected");
             var vanilla=new ZRpc();
             Check(!(bool)Call(t,"CheckVersion",server,vanilla)&&vanilla.last=="Error","version rejection");
         }
-        static void Plants(){
-            var t=typeof(Planting);
-            var scene=ZNetScene.instance=new GameObject().AddComponent<ZNetScene>();
+        static void CheckMismatch(Type t,ZNet server,ZRpc bRpc,string protocol,int tail,string replacement,string message){
+            var peer=new ZNetPeer();
+            Call(t,"Register",server,peer);
+            peer.m_rpc.callbacks[bRpc.last](peer.m_rpc,protocol.Substring(0,protocol.Length-tail)+replacement);
+            Check(!(bool)Call(t,"CheckVersion",server,peer.m_rpc),message);
+        }
+        static void SetupPlantScene(out ZNetScene scene,out PieceTable table,out GameObject wood){
+            scene=ZNetScene.instance=new GameObject().AddComponent<ZNetScene>();
             var cultivator=scene.prefabs["Cultivator"]=new GameObject();
-            var table=cultivator.AddComponent<ItemDrop>().m_itemData.m_shared.m_buildPieces=new PieceTable();
-            var wood=scene.prefabs["Wood"]=new GameObject();
+            table=cultivator.AddComponent<ItemDrop>().m_itemData.m_shared.m_buildPieces=new PieceTable();
+            wood=scene.prefabs["Wood"]=new GameObject();
             wood.AddComponent<ItemDrop>();
             foreach(string id in new[]{"RaspberryBush","Bush01","vines","Bush02_en","Pickable_Mushroom","Pickable_Mushroom_blue","Pickable_Mushroom_yellow"}){
                 var prefab=scene.prefabs[id]=new GameObject(id);
@@ -109,12 +102,14 @@ namespace ValheimQoL
                     crop.m_itemPrefab=wood;crop.m_respawnTimeMinutes=120;
                 }
             }
+        }
+        static void TestBerryPlanting(Type t,ZNetScene scene,PieceTable table,out Piece piece){
             Call(t,"BeginScene");Call(t,"BeforeSpawn");Call(t,"BeforeSpawn");
             Check(table.m_pieces.Count==6,"unique persistent recipes");
             Check(table.m_pieces[5].GetComponent<Piece>().m_notOnFloor,"wall vines");
             var template=table.m_pieces[0];
             Check(Call(t,"Resolve",template)==scene.prefabs["RaspberryBush"],"original spawn prefab");
-            var piece=template.GetComponent<Piece>();
+            piece=template.GetComponent<Piece>();
             Check(piece.m_resources[0].m_amount==5&&!piece.m_resources[0].m_recover,"seed cost");
             Check(piece.m_description.Contains("150"),"planted berry bush regrowth tooltip");
             foreach(var berryId in new[]{"RaspberryBush","BlueberryBush","CloudberryBush","LingonberryBush"})
@@ -134,7 +129,9 @@ namespace ValheimQoL
             berryCrop.m_respawnTimeMinutes=300;
             Call(t,"RestoreBerry",berryCrop,berryView);
             Check(berryCrop.m_respawnTimeMinutes==150 && Seen(DiagEvent.BerryRestored)==berryRestored+1,"planted berry bush restores reduced regrowth");
-            var args=new object[]{player,piece,0L};
+        }
+        static void TestPlantTranspilers(Type t,Piece piece,out object[] args,out Item tool,out ZNetView playerView){
+            args=new object[]{player,piece,0L};
             Check((bool)Call(t,"CheckServer",args)&&(long)args[2]>0,"enabled planting");
             Call(t,"EndPlanting",args[2],true,null);
             Call(t,"EndPlanting",args[2],false,new Exception());
@@ -144,90 +141,104 @@ namespace ValheimQoL
             };
             var il=((IEnumerable<CodeInstruction>)Call(t,"PlaceOriginal",(object)code)).ToArray();
             Check(il.Length==6&&il[1].Calls(AccessTools.Method(t,"Resolve"))&&il[3].opcode==OpCodes.Dup&&il[5].Calls(AccessTools.Method(t,"MarkPlaced")),"plant replacement and stamp IL");
-            var playerView=player.GetComponent<ZNetView>()??player.gameObject.AddComponent<ZNetView>();
+            playerView=player.GetComponent<ZNetView>()??player.gameObject.AddComponent<ZNetView>();
             GameCamera.instance=new GameObject().AddComponent<GameCamera>();
             var ground=new GameObject();
             ground.AddComponent<Heightmap>();
             Physics.aim.collider=ground.AddComponent<Collider>();
-            var tool=new Item{m_dropPrefab=new GameObject("Cultivator")};
+            tool=new Item{m_dropPrefab=new GameObject("Cultivator")};
             player.rightItem=tool;
             var storeTime=new CodeInstruction(OpCodes.Stfld,AccessTools.Field(typeof(Player),"m_removePressedTime"));
             var input=((IEnumerable<CodeInstruction>)Call(typeof(MushroomPatch),"RemoveInput",(object)new[]{storeTime,storeTime})).ToArray();
             Check(input.Length==6&&input[3].Calls(AccessTools.Method(typeof(MushroomPatch),"RemoveClick")),"one remove hook");
-            foreach(var ghost in table.m_pieces.Skip(1).Take(3)){
-                var recipe=ghost.GetComponent<Piece>();
-                Check(recipe.m_resources[0].m_amount==3&&recipe.m_description.Contains("60"),"patch cost and timing");
-                var plant=new GameObject();
-                var crop=plant.AddComponent<Pickable>();
-                crop.m_respawnTimeMinutes=240;
-                var view=plant.AddComponent<ZNetView>();
-                view.data.prefab=((GameObject)Call(t,"Resolve",ghost)).name;
-                var patch=typeof(MushroomPatch);
-                Call(patch,"Restore",crop,view);
-                Check(crop.m_respawnTimeMinutes==240&&!plant.GetComponent<MushroomPatch>(),"wild unchanged");
-                view.data.owner=2;
-                Call(t,"MarkPlaced",plant,recipe);
-                Check(crop.m_respawnTimeMinutes==240,"remote owner");
-                view.data.owner=1;
-                Application.isBatchMode=true;
-                Call(t,"MarkPlaced",plant,recipe);
-                Check(crop.picked&&crop.m_pickedTime==123456L&&crop.m_respawnTimeMinutes==60&&plant.GetComponent<MushroomPatch>()&&view.grant!=null,"server listens");
-                var data=view.data;
-                plant=new GameObject();
-                crop=plant.AddComponent<Pickable>();
-                crop.m_itemPrefab=wood;
-                view=plant.AddComponent<ZNetView>();
-                view.data=data;
-                Application.isBatchMode=false;
-                crop.m_respawnTimeMinutes=240;
-                Call(patch,"Restore",crop,view);
-                var ring=LineRenderer.last;
-                Check(!crop.picked&&crop.m_respawnTimeMinutes==60&&ring.loop&&ring.transform.parent==plant.transform,"restore marker");
-                var placement=new object[]{ghost,Player.PlacementStatus.Valid};
-                ghost.transform.position=new Vector3(0.49f,0,0);
-                Call(patch,"CheckSpacing",placement);
-                Check(recipe.invalid&&(Player.PlacementStatus)placement[1]==Player.PlacementStatus.MoreSpace,"occupied");
-                ghost.transform.position=new Vector3(0.5f,0,0);
-                placement[1]=Player.PlacementStatus.Valid;
-                Call(patch,"CheckSpacing",placement);
-                Check((Player.PlacementStatus)placement[1]==Player.PlacementStatus.Valid,"next patch");
-                ItemDrop.refunded=0;
-                player.rightItem=tool;
-                Physics.aim.point=new Vector3(0.3f,0,0);
-                Check((float)Call(patch,"RemoveClick",2f,player,1)==2f,"outside ring");
-                Physics.aim.point=new Vector3();
-                player.rightItem=new Item{m_dropPrefab=wood};
-                Check((float)Call(patch,"RemoveClick",2f,player,1)==2f,"wrong tool");
-                player.rightItem=tool;
-                Location.blocked=true;
-                Call(patch,"RemoveClick",2f,player,1);
-                Location.blocked=false;
-                Check(ItemDrop.refunded==0,"protected location");
-                view.data.owner=2;
-                Location.blocked=true;
-                int denied=Seen(DiagEvent.UprootDenied);
-                Call(patch,"RemoveClick",2f,player,1);
-                Location.blocked=false;
-                Check(view.requests==0&&Seen(DiagEvent.UprootDenied)==denied+1,"remote denied counted");
-                Call(patch,"RemoveClick",2f,player,1);
-                Check(view.requests==1&&ItemDrop.refunded==0,"request owner only");
-                view.data.owner=1;
-                playerView.data.rightItem=0;
-                view.grant(2);
-                Check(ItemDrop.refunded==0,"remote needs cultivator");
-                playerView.data.rightItem="Cultivator".GetStableHashCode();
-                int uprooted=Seen(DiagEvent.PatchUprooted);
-                if(view.data.prefab=="Pickable_Mushroom")Call(patch,"RemoveClick",2f,player,1);
-                view.grant(2);view.grant(2);
-                Check(scene.removed==plant&&ItemDrop.refunded==3&&ItemDrop.refund==wood&&Seen(DiagEvent.PatchUprooted)==uprooted+1,"one refund across duplicate requests");
-                AccessTools.Method(patch,"OnDestroy").Invoke(plant.GetComponent<MushroomPatch>(),null);
-                Check(!ring.sharedMaterial,"release ring material");
-            }
+        }
+        static void TestMushroomRestoreAndSpacing(Type t,GameObject wood,GameObject ghost,out GameObject plant,out ZNetView view,out LineRenderer ring){
+            var recipe=ghost.GetComponent<Piece>();
+            Check(recipe.m_resources[0].m_amount==3&&recipe.m_description.Contains("60"),"patch cost and timing");
+            plant=new GameObject();
+            var crop=plant.AddComponent<Pickable>();
+            crop.m_respawnTimeMinutes=240;
+            view=plant.AddComponent<ZNetView>();
+            view.data.prefab=((GameObject)Call(t,"Resolve",ghost)).name;
+            var patch=typeof(MushroomPatch);
+            Call(patch,"Restore",crop,view);
+            Check(crop.m_respawnTimeMinutes==240&&!plant.GetComponent<MushroomPatch>(),"wild unchanged");
+            view.data.owner=2;
+            Call(t,"MarkPlaced",plant,recipe);
+            Check(crop.m_respawnTimeMinutes==240,"remote owner");
+            view.data.owner=1;
+            Application.isBatchMode=true;
+            Call(t,"MarkPlaced",plant,recipe);
+            Check(crop.picked&&crop.m_pickedTime==123456L&&crop.m_respawnTimeMinutes==60&&plant.GetComponent<MushroomPatch>()&&view.grant!=null,"server listens");
+            var data=view.data;
+            plant=new GameObject();
+            crop=plant.AddComponent<Pickable>();
+            crop.m_itemPrefab=wood;
+            view=plant.AddComponent<ZNetView>();
+            view.data=data;
+            Application.isBatchMode=false;
+            crop.m_respawnTimeMinutes=240;
+            Call(patch,"Restore",crop,view);
+            ring=LineRenderer.last;
+            Check(!crop.picked&&crop.m_respawnTimeMinutes==60&&ring.loop&&ring.transform.parent==plant.transform,"restore marker");
+            TestMushroomSpacing(patch,ghost,recipe);
+        }
+        static void TestMushroomSpacing(Type patch,GameObject ghost,Piece recipe){
+            var placement=new object[]{ghost,Player.PlacementStatus.Valid};
+            ghost.transform.position=new Vector3(0.49f,0,0);
+            Call(patch,"CheckSpacing",placement);
+            Check(recipe.invalid&&(Player.PlacementStatus)placement[1]==Player.PlacementStatus.MoreSpace,"occupied");
+            ghost.transform.position=new Vector3(0.5f,0,0);
+            placement[1]=Player.PlacementStatus.Valid;
+            Call(patch,"CheckSpacing",placement);
+            Check((Player.PlacementStatus)placement[1]==Player.PlacementStatus.Valid,"next patch");
+            var nonMushroom=new object[]{new GameObject("Other"),Player.PlacementStatus.Valid};
+            Call(patch,"CheckSpacing",nonMushroom);
+            Check((Player.PlacementStatus)nonMushroom[1]==Player.PlacementStatus.Valid,"non-mushroom ghost skips spacing check");
+        }
+        static void TestMushroomRemoveAndRefund(ZNetScene scene,GameObject wood,Item tool,ZNetView playerView,GameObject plant,ZNetView view,LineRenderer ring){
+            var patch=typeof(MushroomPatch);
+            ItemDrop.refunded=0;
+            player.rightItem=tool;
+            Physics.aim.point=new Vector3(0.3f,0,0);
+            Check((float)Call(patch,"RemoveClick",2f,player,1)==2f,"outside ring");
+            Physics.aim.point=new Vector3();
+            player.rightItem=new Item{m_dropPrefab=wood};
+            Check((float)Call(patch,"RemoveClick",2f,player,1)==2f,"wrong tool");
+            player.rightItem=tool;
+            Location.blocked=true;
+            Call(patch,"RemoveClick",2f,player,1);
+            Location.blocked=false;
+            Check(ItemDrop.refunded==0,"protected location");
+            view.data.owner=2;
+            Location.blocked=true;
+            int denied=Seen(DiagEvent.UprootDenied);
+            Call(patch,"RemoveClick",2f,player,1);
+            Location.blocked=false;
+            Check(view.requests==0&&Seen(DiagEvent.UprootDenied)==denied+1,"remote denied counted");
+            Call(patch,"RemoveClick",2f,player,1);
+            Check(view.requests==1&&ItemDrop.refunded==0,"request owner only");
+            view.data.owner=1;
+            playerView.data.rightItem=0;
+            view.grant(2);
+            Check(ItemDrop.refunded==0,"remote needs cultivator");
+            playerView.data.rightItem="Cultivator".GetStableHashCode();
+            int uprooted=Seen(DiagEvent.PatchUprooted);
+            ZoneSystem.instance.minGroundHeight=1.5f;
+            if(view.data.prefab=="Pickable_Mushroom")Call(patch,"RemoveClick",2f,player,1);
+            view.grant(2);view.grant(2);
+            ZoneSystem.instance.minGroundHeight=float.NegativeInfinity;
+            Check(scene.removed==plant&&ItemDrop.refunded==3&&ItemDrop.refund==wood&&
+                Mathf.Approximately(ItemDrop.lastDropPos.y,1.85f)&&Seen(DiagEvent.PatchUprooted)==uprooted+1,"one refund across duplicate requests");
+            AccessTools.Method(patch,"OnDestroy").Invoke(plant.GetComponent<MushroomPatch>(),null);
+            Check(!ring.sharedMaterial,"release ring material");
+        }
+        static void TestMushroomFreeBuildAndCleanup(Type t,ZNetScene scene,PieceTable table,GameObject wood,object[] args){
             Plugin.PlantingEnabled=false;
             Check(!(bool)Call(t,"CheckServer",args),"disabled planting");
             Plugin.PlantingEnabled=true;
             var lingering=new GameObject();
-            var lingeringCrop=lingering.AddComponent<Pickable>();
+            lingering.AddComponent<Pickable>();
             var lingeringView=lingering.AddComponent<ZNetView>();
             lingeringView.data.prefab="Pickable_Mushroom";
             Call(t,"MarkPlaced",lingering,table.m_pieces[1].GetComponent<Piece>());
@@ -253,18 +264,28 @@ namespace ValheimQoL
             Call(t,"ClearScene",scene);
             Check(table.m_pieces.Count==0 && !scene.prefabs["RaspberryBush"].GetComponent<Piece>(),"scene cleanup");
         }
+        static void Plants(){
+            var t=typeof(Planting);
+            ZNetScene scene;PieceTable table;GameObject wood;Piece piece;
+            object[] args;Item tool;ZNetView playerView;
+            SetupPlantScene(out scene,out table,out wood);
+            TestBerryPlanting(t,scene,table,out piece);
+            TestPlantTranspilers(t,piece,out args,out tool,out playerView);
+            foreach(var ghost in table.m_pieces.Skip(1).Take(3)){
+                GameObject plant;ZNetView view;LineRenderer ring;
+                TestMushroomRestoreAndSpacing(t,wood,ghost,out plant,out view,out ring);
+                TestMushroomRemoveAndRefund(scene,wood,tool,playerView,plant,view,ring);
+            }
+            TestMushroomFreeBuildAndCleanup(t,scene,table,wood,args);
+        }
         static void Press(GameObject target,bool key=true){
             player.hover=target;ZInput.key=key;Time.frameCount++;
             Hook("Hover",player);
         }
-        static void Deposits(){
-            var go=new GameObject("Chest");go.AddComponent<Piece>();
-            var c=go.AddComponent<Container>();
-            var view=c.m_nview=go.AddComponent<ZNetView>();
+        static void TestChestDepositGuards(GameObject go,Container c,ZNetView view,Inventory bag){
             Hook("Chest",c,view);
             var hint=new object[]{c,"Open"};Hook("ChestHint",hint);
             Check(((string)hint[1]).Contains("Stack matching items"),"chest hint");
-            var bag=player.inventory;
             Add(bag,"Wood",0,1,9);Add(c.inventory,"Wood",0,0,1);
             Add(bag,"Axe",1,1,1,Kind.Utility);
             c.accessError=true;Press(go);c.accessError=false;
@@ -289,6 +310,8 @@ namespace ValheimQoL
             Press(go);view.data.owner=1;Press(go,false);
             Check(c.inventory.CountItems("Wood",-1,true)==10 && bag.NrOfItems()==1,"deferred deposit exactly once");
             Press(go);Check(player.message.Contains("No matching"),"repeat deposit");
+        }
+        static void TestChestDepositProtection(GameObject go,Container c,Inventory bag){
             Add(c.inventory,"TrophyDeer",4,0,7,Kind.Trophy).m_shared.m_maxStackSize=20;
             Add(bag,"TrophyDeer",2,3,1,Kind.Trophy);
             Add(c.inventory,"AncientSeed",5,0,2,Kind.Misc).m_shared.m_maxStackSize=20;
@@ -310,8 +333,8 @@ namespace ValheimQoL
                 "F deposits matching trophy and Misc items while protecting sheathed and queued-equip gear");
             player.m_hiddenRightItem=player.m_hiddenLeftItem=player.queuedEquip=null;
             Hook("Reset");
-            foreach(string name in new[]{"Cart","Sled","Karve","VikingShip","VikingShip_Ashlands"})
-                Cargo(name);
+        }
+        static void TestDepositPotsAndLoot(){
             foreach(string name in new[]{"piece_pot1","piece_pot2_cracked","piece_pot3_red","piece_gift1"}){
                 var store=new GameObject(name);
                 store.AddComponent<Piece>();
@@ -327,13 +350,42 @@ namespace ValheimQoL
             loot.AddComponent<Container>();Press(loot);
             Check((bool)Hook("Power",player),"loot keeps normal power key");
         }
+        static void Deposits(){
+            var go=new GameObject("Chest");go.AddComponent<Piece>();
+            var c=go.AddComponent<Container>();
+            var view=c.m_nview=go.AddComponent<ZNetView>();
+            TestChestDepositGuards(go,c,view,player.inventory);
+            TestChestDepositProtection(go,c,player.inventory);
+            foreach(string name in new[]{"Cart","Sled","Karve","VikingShip","VikingShip_Ashlands"})
+                Cargo(name);
+            TestDepositPotsAndLoot();
+            TestQuickDepositEdgeGuards();
+        }
+        static void TestQuickDepositEdgeGuards(){
+            var uncachedGo=new GameObject("UncachedSmelter");
+            var uncached=uncachedGo.AddComponent<Smelter>();
+            var swGo=new GameObject("add_ore");swGo.transform.parent=uncachedGo.transform;
+            var sw=uncached.m_addOreSwitch=swGo.AddComponent<Switch>();
+            var hint=new object[]{sw,""};Hook("InputHint",hint);
+            Check(((string)hint[1]).Contains("Fill input"),"uncached smelter switch falls back to parent lookup");
+            var otherSw=new GameObject("other").AddComponent<Switch>();otherSw.transform.parent=uncachedGo.transform;
+            var otherHint=new object[]{otherSw,""};Hook("InputHint",otherHint);
+            Check((string)otherHint[1]=="","unrelated child switch ignored by fallback lookup");
+            var scene=ZNetScene.instance??(ZNetScene.instance=new GameObject().AddComponent<ZNetScene>());
+            var pendingField=AccessTools.Field(typeof(QuickDeposit),"pending");
+            pendingField.SetValue(null,sw);
+            Hook("OnSceneDestroy",new GameObject().AddComponent<ZNetScene>());
+            Check(pendingField.GetValue(null)==sw,"foreign scene destroy keeps quick deposit state");
+            Hook("OnSceneDestroy",scene);
+            Check(pendingField.GetValue(null)==null,"active scene destroy resets quick deposit state");
+        }
 
-        static void Cargo(string name){
-            var root=new GameObject(name);
-            var view=root.AddComponent<ZNetView>();root.AddComponent<Piece>();
-            var hold=new GameObject("Container");hold.transform.parent=root.transform;
-            var c=hold.AddComponent<Container>();c.m_rootObjectOverride=c.m_nview=view;
-            var wagon=name=="Cart"||name=="Sled";
+        static void SetupCargoVehicle(string name,out GameObject root,out ZNetView view,out GameObject hold,out Container c,out bool wagon){
+            root=new GameObject(name);
+            view=root.AddComponent<ZNetView>();root.AddComponent<Piece>();
+            hold=new GameObject("Container");hold.transform.parent=root.transform;
+            c=hold.AddComponent<Container>();c.m_rootObjectOverride=c.m_nview=view;
+            wagon=name=="Cart"||name=="Sled";
             var hint=new object[]{null,"Use"};
             if(wagon){
                 var cart=c.m_wagon=root.AddComponent<Vagon>();
@@ -347,8 +399,8 @@ namespace ValheimQoL
             }
             Check(((string)hint[1]).Contains("Stack matching items"),"cargo hint");
             Hook("Chest",c,view);
-            var bag=player.inventory=new Inventory();
-            Add(bag,"Wood",0,1,7);Add(bag,"Stone",1,1,3);Add(c.inventory,"Wood",0,0,1);
+        }
+        static void TestCargoGuards(GameObject root,ZNetView view,GameObject hold,Container c,bool wagon,Inventory bag){
             view.grant(2);Press(hold);
             Check(view.IsOwner() && bag.NrOfItems()==2 && !(bool)Hook("Power",player),"busy vehicle");
             if(wagon)c.m_wagon.attached=false;else root.GetComponent<Ship>().m_shipControlls.busy=false;
@@ -361,6 +413,8 @@ namespace ValheimQoL
             Press(hold);
             Check(player.message=="Storage unavailable" && Seen(DiagEvent.DepositFailure)==failures,"unloaded view");
             view.data=saved;
+        }
+        static void TestCargoHandoff(string name,GameObject root,ZNetView view,GameObject hold,Container c,bool wagon,Inventory bag){
             view.grant(2);Press(hold);
             Check(view.requests==1 && view.data.owner==2,"request cargo");
             view.data.owner=1;view.data.DataRevision=3;c.loading=true;
@@ -375,7 +429,15 @@ namespace ValheimQoL
             c.m_rootObjectOverride=unsafeRoot.AddComponent<ZNetView>();
             Check(Hook("Target",hold)==null,"unrelated shared view");
         }
-        static void Machines(){
+        static void Cargo(string name){
+            GameObject root,hold;ZNetView view;Container c;bool wagon;
+            SetupCargoVehicle(name,out root,out view,out hold,out c,out wagon);
+            var bag=player.inventory=new Inventory();
+            Add(bag,"Wood",0,1,7);Add(bag,"Stone",1,1,3);Add(c.inventory,"Wood",0,0,1);
+            TestCargoGuards(root,view,hold,c,wagon,bag);
+            TestCargoHandoff(name,root,view,hold,c,wagon,bag);
+        }
+        static void TestFurnaceMachines(){
             var go=new GameObject("Furnace");
             var machine=go.AddComponent<Smelter>();
             var view=machine.m_nview=go.AddComponent<ZNetView>();
@@ -405,7 +467,8 @@ namespace ValheimQoL
             bag.m_onChanged=null;view.data.owner=1;
             Press(input);Press(input);
             Check(machine.queue.Count==10&&bag.CountItems("Tin",-1,true)==4,"mixed ore no duplication");
-
+        }
+        static Inventory TestWindmillAndReach(){
             // Windmill loads Consumable Oat from regular backpack rows while protecting active Dedicated Food Slots.
             var millGo=new GameObject("windmill");
             var mill=millGo.AddComponent<Smelter>();
@@ -449,7 +512,9 @@ namespace ValheimQoL
             Add(haldorBag,"Coal",1,1,2);
             Press(millFuel);
             Check(player.message=="Storage unavailable" && mill.fuel==3f,"smelter rejects when both root and switches are out of reach");
-
+            return haldorBag;
+        }
+        static void TestBatteringRamMachine(Inventory haldorBag){
             // BatteringRam (Vagon + child Smelter sharing root ZNetView): manned ram refuses ownership theft and local deposit.
             var ramGo=new GameObject("BatteringRam");
             var ramView=ramGo.AddComponent<ZNetView>();
@@ -471,21 +536,22 @@ namespace ValheimQoL
             Press(ramIn);
             Check(ramSmelter.queue.Count==4 && haldorBag.CountItems("Wood",-1,true)==0,"parked BatteringRam loads wood cleanly");
         }
-        static void Boats(){
-            var t=typeof(CartMap);
-            var objects=ZDOMan.instance.carts;
-            MapSync.packets.Clear();
+        static void Machines(){
+            TestFurnaceMachines();
+            var haldorBag=TestWindmillAndReach();
+            TestBatteringRamMachine(haldorBag);
+        }
+        static void TestBoatTrackingAndAwake(Type t,List<ZDO> objects,Minimap map,object[] args,out Sprite boat,out byte[] snapshot){
             int n=0;
             foreach(var name in new[]{"Cart","Raft","Karve","VikingShip","VikingShip_Ashlands","Rock"})
                 objects.Add(new ZDO{prefab=name,m_uid=new ZDOID{id=++n},position=new Vector3(n,0,2)});
-            var map=new Minimap();
-            var args=new object[]{map,map.pins,false};
             for(int step=0;step<5;step++) CartMap.Tick(100+step);
             Call(t,"Render",args);
-            var boat=map.pins[1].m_icon;
+            var icon=map.pins[1].m_icon;
+            boat=icon;
             Check(map.pins.Count==5 && !map.pins.Any(p=>p.m_save) &&
-                map.pins[0].m_icon!=boat && map.pins.Skip(1).All(p=>p.m_icon==boat),"four boat types and one cart");
-            byte[] snapshot=MapSync.packets.Last();
+                map.pins[0].m_icon!=icon && map.pins.Skip(1).All(p=>p.m_icon==icon),"four boat types and one cart");
+            snapshot=MapSync.packets.Last();
             objects[2].position.x=20;
             CartMap.Tick(105);Call(t,"Render",args);
             Check(map.pins.Count==5 && map.pins[2].m_pos.x==20,"Karve moved");
@@ -508,6 +574,8 @@ namespace ValheimQoL
             Call(t,"TrackVehicle",boatView);
             CartMap.Tick(107);Call(t,"Render",args);
             Check(map.pins.Count==7,"Awake immediately registered cart and boat within 1s");
+        }
+        static void TestBoatRescanAndSnapshots(Type t,List<ZDO> objects,Minimap map,object[] args,Sprite boat,byte[] snapshot){
             // Periodic full rescan waits 15 seconds after the last completed cycle (104 -> 119).
             var unhooked=new ZDO{prefab="Cart",m_uid=new ZDOID{id=53},position=new Vector3(53,0,2)};
             objects.Add(unhooked);
@@ -532,16 +600,17 @@ namespace ValheimQoL
             Check(map.pins.Count==0,"boat disconnect cleanup");
             Call(t,"Reset",new object[]{null});
         }
-        static void Carts(){
+        static void Boats(){
             var t=typeof(CartMap);
-            Call(t,"Reset",new object[]{null});MapSync.packets.Clear();
-            var zdo=new ZDO{position=new Vector3(6,7,8)};
-            ZDOMan.instance.carts.Add(zdo);CartMap.SubscriberJoined();CartMap.Tick(10);
-            var map=new Minimap();var args=new object[]{map,map.pins,false};
-            Call(t,"Render",args);
-            Check(map.pins.Count==1 && !map.pins[0].m_save && (bool)args[2],"transient cart");
-            var pixels=map.pins[0].m_icon.texture.pixels;
-            Check(pixels.Length==256&&pixels.Any(p=>p.alpha==255)&&pixels.Any(p=>p.alpha==0),"sprite pixels");
+            var objects=ZDOMan.instance.carts;
+            MapSync.packets.Clear();
+            var map=new Minimap();
+            var args=new object[]{map,map.pins,false};
+            Sprite boat;byte[] snapshot;
+            TestBoatTrackingAndAwake(t,objects,map,args,out boat,out snapshot);
+            TestBoatRescanAndSnapshots(t,objects,map,args,boat,snapshot);
+        }
+        static void TestCartMarkerSizing(Type t,Minimap map){
             Call(t,"SizeMarkers",map); // off-screen
             var cart=map.pins[0].m_uiElement=new RectTransform();
             var other=new Minimap.PinData{m_uiElement=new RectTransform{localScale=new Vector3(1,1,1)}};
@@ -557,6 +626,8 @@ namespace ValheimQoL
             map.m_mode=Minimap.MapMode.Small;Call(t,"SizeMarkers",map);
             Check(cart.localScale.x==0.6f && other.m_uiElement.localScale.x==1,"only cart shrinks");
             map.pins.Remove(other);
+        }
+        static void TestCartLifecycleAndFaults(Type t,ZDO zdo,Minimap map,object[] args){
             CartMap.Tick(11);Check(MapSync.packets.Count==1,"stationary silence");
             zdo.position.x=9;CartMap.Tick(12);Call(t,"Render",args);
             Check(map.pins[0].m_pos.x==9 && MapSync.packets.Count==2,"moving marker");
@@ -572,6 +643,19 @@ namespace ValheimQoL
             ZDOMan.instance.fail=true;CartMap.Tick(52);
             Check(Diagnostics.events.Contains(DiagEvent.CartFailure),"failed scan isolated");
             ZDOMan.instance.fail=false;Call(t,"Reset",new object[]{null});
+        }
+        static void Carts(){
+            var t=typeof(CartMap);
+            Call(t,"Reset",new object[]{null});MapSync.packets.Clear();
+            var zdo=new ZDO{position=new Vector3(6,7,8)};
+            ZDOMan.instance.carts.Add(zdo);CartMap.SubscriberJoined();CartMap.Tick(10);
+            var map=new Minimap();var args=new object[]{map,map.pins,false};
+            Call(t,"Render",args);
+            Check(map.pins.Count==1 && !map.pins[0].m_save && (bool)args[2],"transient cart");
+            var pixels=map.pins[0].m_icon.texture.pixels;
+            Check(pixels.Length==256&&pixels.Any(p=>p.alpha==255)&&pixels.Any(p=>p.alpha==0),"sprite pixels");
+            TestCartMarkerSizing(t,map);
+            TestCartLifecycleAndFaults(t,zdo,map,args);
         }
     }
 }

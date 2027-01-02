@@ -22,8 +22,9 @@ class ObjectDB {
 class ItemDrop : Component {
     public static int refunded;
     public static GameObject refund;
+    public static Vector3 lastDropPos;
     public static ItemDrop DropItem(ItemData item,int count,Vector3 p,Quaternion r){
-        refunded+=count;refund=item.m_dropPrefab;return refund.GetComponent<ItemDrop>();
+        refunded+=count;refund=item.m_dropPrefab;lastDropPos=p;return refund.GetComponent<ItemDrop>();
     }
     public ItemData m_itemData=new ItemData();
     public class ItemData {

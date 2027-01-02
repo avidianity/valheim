@@ -136,8 +136,8 @@ namespace ValheimQoL
             }
         }
 
-        static void TestToggleAndWindupCancel(System.Type t,Attack swing,Attack prevSwing,Attack nextSwing,
-            Animator anim,ZNetView view,int attackTag)
+        static void TestToggleBlockPreservesMultiHit(System.Type t,Attack swing,Attack prevSwing,
+            Animator anim,ZNetView view,out object[] blkArgs)
         {
             object st;
             bool hitState;
@@ -149,7 +149,7 @@ namespace ValheimQoL
             Check(TryStart(t,false,true,true,false,(Attack)null,out st),"fresh attack starts under Toggle Block");
             Call(t,"OnAttackStarted",player,true,swing,st);
             FireTrigger(t,swing);
-            var blkArgs=new object[]{player,false,true,swing,anim,view};
+            blkArgs=new object[]{player,false,true,swing,anim,view};
             Call(t,"AllowRecoveryBlock",blkArgs);
             Check(!(bool)blkArgs[1] && TryHit(t,swing,out hitState),"Toggle Block does not auto-cancel multi-hit Hit 2");
             var cancelArgs=new object[]{player,true,swing,prevSwing,anim,view};
@@ -157,7 +157,12 @@ namespace ValheimQoL
             Check(cancelArgs[2]==swing && cancelArgs[3]==prevSwing && anim.crossFades.Count==0,"Toggle Block does not crossfade-cancel attack");
             Call(t,"TrackBlockInput",player,false);
             Call(t,"ClearOnStop",swing);
+        }
 
+        static void TestWindupCancelCrossfade(System.Type t,Attack swing,Attack prevSwing,
+            Animator anim,ZNetView view,int attackTag,object[] blkArgs)
+        {
+            bool hitState;
             // Wind-up cancel: pressing Block BEFORE OnAttackTrigger immediately allows block, suppresses hit & TrailOn,
             // stops attack, clears m_previousAttack, resets chain triggers, crossfades Layer 0, and keeps stale held LMB suppressed.
             Time.time=10f;
@@ -167,7 +172,7 @@ namespace ValheimQoL
             int cancels=Seen(DiagEvent.BlockRecoveryCancel);
             AssertCancelBlocksHit(t,swing,blkArgs,cancels+1,"wind-up allows immediate block and counts once",
                 "cancelled wind-up hit suppressed before animation exits");
-            cancelArgs=new object[]{player,true,swing,prevSwing,anim,view};
+            var cancelArgs=new object[]{player,true,swing,prevSwing,anim,view};
             Call(t,"CancelIntoBlock",cancelArgs);
             Check(cancelArgs[2]==null && cancelArgs[3]==null && swing.stops==1 && swing.done,"CancelIntoBlock stops/nulls current attack and clears m_previousAttack");
             Check(Seen(DiagEvent.BlockRecoveryCancel)==cancels+1,"CancelIntoBlock does not double-count after AllowRecoveryBlock");
@@ -179,6 +184,11 @@ namespace ValheimQoL
             Call(t,"CancelIntoBlock",cancelArgs);
             Check(anim.crossFades.Count==1,"CancelIntoBlock does not double-crossfade on same block");
             player.attacking=false;
+        }
+
+        static void TestWindupCancelHoldSuppression(System.Type t,Attack nextSwing)
+        {
+            object st;
             Check(!TryStart(t,false,true,false,false,(Attack)null,out st),"wind-up cancel enforces 0.08s cooldown");
             Time.time=10.09f;
             int holdSuppressed=Seen(DiagEvent.BlockQueueCleared);
@@ -192,6 +202,15 @@ namespace ValheimQoL
             Check(TryStart(t,false,false,true,false,(Attack)null,out st),"wind-up cancel unlocks on fresh press after 0.08s");
             Call(t,"OnAttackStarted",player,true,nextSwing,st);
             Check((bool)Call(t,"SuppressCancelledTrail",player),"new attack immediately re-enables TrailOn");
+        }
+
+        static void TestToggleAndWindupCancel(System.Type t,Attack swing,Attack prevSwing,Attack nextSwing,
+            Animator anim,ZNetView view,int attackTag)
+        {
+            object[] blkArgs;
+            TestToggleBlockPreservesMultiHit(t,swing,prevSwing,anim,view,out blkArgs);
+            TestWindupCancelCrossfade(t,swing,prevSwing,anim,view,attackTag,blkArgs);
+            TestWindupCancelHoldSuppression(t,nextSwing);
         }
 
         static void TestPostHitCadenceAndCounter(System.Type t,Attack singleSwing,Attack nextSwing,Attack bowShot,

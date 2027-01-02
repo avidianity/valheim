@@ -374,6 +374,17 @@ namespace ValheimQoL {
             Check(saves==1&&otherSaves==1&&chest.bag.m_onChanged!=null&&
                 chest.bag.CountItems("Wood")==0&&otherBag.CountItems("Flint")==0&&chest.bag.CountItems("Stone")==0,
                 "multi-material debit did not coalesce container saves");
+            // When a final draw's change callback throws, FlushDeferred swallows secondary callback errors cleanly.
+            chest.bag.Put("Wood",1);chest.bag.Put("Stone",1);
+            int faultCalls=0;
+            chest.bag.m_onChanged=()=>{ faultCalls++; throw new InvalidOperationException("save fault"); };
+            try {
+                BuildFromChests.Debit(new List<BuildPayment.Draw>{
+                    new BuildPayment.Draw{Source=chest.bag,Name="Wood",Amount=1,Quality=-1},
+                    new BuildPayment.Draw{Source=chest.bag,Name="Stone",Amount=1,Quality=-1}
+                });
+                throw new Exception("expected debit callback fault");
+            } catch (InvalidOperationException) { Check(faultCalls==2,"deferred flush did not run after draw callback fault"); }
             chest.bag.m_onChanged=null;
             // A concurrent removal after planning must surface a mismatch.
             BuildFromChests.Debit(new List<BuildPayment.Draw>{
@@ -540,7 +551,11 @@ namespace ValheimQoL {
             Check(p.selection==fish&&TryCraft(alternate,1,true)&&fish.m_stack==3&&lower.m_stack==3,"graded ingredient");
             p.bag.Put("Bronze",5);
             Check(TryCraft(recipe,1,false),"carried material ignored");
-            Call(craft,"CancelCraft");Call(craft,"HideMenu");Call(craft,"ClearTips");Call(craft,"Close");
+            Call(craft,"CancelCraft");Call(craft,"HideMenu");Call(craft,"ClearTips");
+            ZNetScene.instance=new ZNetScene();
+            Call(craft,"OnSceneDestroy",new ZNetScene());
+            Call(craft,"OnSceneDestroy",ZNetScene.instance);
+            Call(craft,"Close");
         }
         static void PaymentHooks(){
             var code=new List<CodeInstruction>{

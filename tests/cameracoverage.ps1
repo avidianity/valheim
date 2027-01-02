@@ -255,11 +255,20 @@ namespace Offline {
         public Vector2 anchoredPosition {get;set;}
         public RectTransform CloneTree(Transform container) {
             var copy=new RectTransform {parent=container,rect=rect};
+            copy.gameObject.transform=copy;
+            var map=new Dictionary<Transform,Transform>();
+            foreach(var child in children.Cast<RectTransform>()) {
+                var clonedChild=child.CloneTree(copy);
+                copy.children.Add(clonedChild);
+                map[child]=clonedChild;
+            }
             foreach(var part in parts) {
                 var clone=(Component)Activator.CreateInstance(part.GetType());
                 clone.transform=copy;copy.parts.Add(clone);
+                var pad=part as UIGamePad;
+                if(pad!=null && pad.m_hint!=null && map.ContainsKey(pad.m_hint.transform))
+                    ((UIGamePad)clone).m_hint=map[pad.m_hint.transform].gameObject;
             }
-            foreach(var child in children.Cast<RectTransform>()) copy.children.Add(child.CloneTree(copy));
             return copy;
         }
     }
@@ -267,25 +276,24 @@ namespace Offline {
 '@
 
 
-Add-Type -TypeDefinition $scene -ReferencedAssemblies ($refs + 'System.Core.dll')
-$fixture = [Offline.Player].Assembly
-$assembly = [Mono.Cecil.AssemblyDefinition]::ReadAssembly("$PSScriptRoot\..\artifacts\ValheimQoL.dll")
-$stream=[IO.MemoryStream]::new()
-try {
-    $module=$assembly.MainModule
-    $scope=$module.ImportReference([Offline.Player]).Scope
-    foreach ($type in $module.GetTypeReferences()) {
-        if ($type.DeclaringType -or $type.Namespace -like 'System*') {continue}
-        if ($fixture.GetType("Offline.$($type.Name)")) {
-            $type.Namespace='Offline'
-            $type.Scope=$scope
+function Import-OfflineCameraMod([string]$Path, $fixture) {
+    $assembly = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($Path)
+    $stream=[IO.MemoryStream]::new()
+    try {
+        $module=$assembly.MainModule
+        $scope=$module.ImportReference([Offline.Player]).Scope
+        foreach ($type in $module.GetTypeReferences()) {
+            if ($type.DeclaringType -or $type.Namespace -like 'System*') {continue}
+            if ($fixture.GetType("Offline.$($type.Name)")) {
+                $type.Namespace='Offline'
+                $type.Scope=$scope
+            }
         }
-    }
-    $assembly.Write($stream)
-    $mod=[Reflection.Assembly]::Load($stream.ToArray())
-} finally { $assembly.Dispose();$stream.Dispose() }
+        $assembly.Write($stream)
+        return [Reflection.Assembly]::Load($stream.ToArray())
+    } finally { $assembly.Dispose();$stream.Dispose() }
+}
 
-$flags=[Reflection.BindingFlags]'Static,NonPublic'
 function Get-Patch($type,$name) { $mod.GetType("ValheimQoL.$type",$true).GetMethod($name,$flags) }
 function Get-State($type,$name) { $mod.GetType("ValheimQoL.$type",$true).GetField($name,$flags).GetValue($null) }
 function Set-State($type,$name,$value) { $mod.GetType("ValheimQoL.$type",$true).GetField($name,$flags).SetValue($null,$value) }
@@ -300,6 +308,283 @@ function Assert-Point($actual,$x,$y,$z) {
     $expected=[UnityEngine.Vector3]::new($x,$y,$z)
     Assert-Scene ([UnityEngine.Vector3]::Distance($expected,$actual) -lt 0.0001) "position $actual vs $expected"
 }
+
+function Test-BuildCameraScene($player, $other) {
+    $player.acceptInput=$true
+    $player.building=$true
+    Assert-Scene (!(Test-Toggle BuildCamera Toggle)) 'camera on by default'
+    [Offline.ZInput]::pressed=[UnityEngine.KeyCode]::B
+    Assert-Scene (Test-Toggle BuildCamera Toggle) 'build camera start'
+    $rig=[Offline.GameCamera]::new()
+    $buildCam=[Offline.Camera]::new()
+    $buildCam.nearClipPlane=0.3
+    $move=[UnityEngine.Vector3]::forward
+    $player.m_autoRun=$true
+    $controls=[object[]]@($player,$move,$true,$true,$true,$true,$true)
+    $route=Get-Patch BuildCamera RouteMovement
+    [void]$route.Invoke($null,$controls)
+    Assert-Point $controls[1] 0 0 0
+    Assert-Scene (!$player.m_autoRun -and $controls[2..6] -notcontains $true) 'avatar input blocked while building'
+    $controls=[object[]]@($other,$move,$true,$true,$true,$true,$true)
+    [void]$route.Invoke($null,$controls)
+    Assert-Point $controls[1] 0 0 1
+    Assert-Scene ($controls[2..6] -notcontains $false) 'remote input preserved'
+    Test-BuildCameraFlightAndGates $player $rig $buildCam $route
+}
+
+function Test-BuildCameraFlightAndGates($player, $rig, $buildCam, $route) {
+    $rig.transform.eulerAngles=[UnityEngine.Vector3]::new(0,90,0)
+    Invoke-Patch BuildCamera Move $rig $buildCam ([single]1) $true
+    Assert-Point $rig.transform.position 4 0 0
+    Assert-Scene ($buildCam.nearClipPlane -eq [single]0.5) 'open air widens build camera near clip'
+    [Offline.Physics]::blocked=$true
+    [Offline.ZInput]::buttons=@('Run')
+    Invoke-Patch BuildCamera Move $rig $buildCam ([single]1) $false
+    Assert-Point $rig.transform.position 5 0 0
+    Assert-Scene ($buildCam.nearClipPlane -eq [single]0.1) 'nearby wall tightens build camera near clip'
+    [Offline.Physics]::blocked=$false
+    [void]$route.Invoke($null,([object[]]@($player,[UnityEngine.Vector3]::zero,$false,$false,$false,$false,$false)))
+    $rig.transform.position=[UnityEngine.Vector3]::zero
+    [Offline.ZInput]::buttons=@('JoyJump','JoyRun')
+    Invoke-Patch BuildCamera Move $rig $buildCam ([single]0.25) $true
+    Assert-Point $rig.transform.position 0 2.5 0
+    [Offline.ZInput]::buttons=@('Crouch')
+    Invoke-Patch BuildCamera Move $rig $buildCam ([single]0.5) $false
+    Assert-Point $rig.transform.position 0 0.5 0
+    [Offline.Hud]::radial=$true
+    Invoke-Patch BuildCamera Move $rig $buildCam ([single]1) $false
+    Assert-Point $rig.transform.position 0 0.5 0
+    [Offline.Hud]::radial=$false
+    Assert-Scene (!(Test-Toggle BuildCamera Toggle) -and !(Invoke-Patch BuildCamera get_Active)) 'shortcut releases camera'
+    [Offline.Player]::m_debugMode=$true
+    Assert-Scene (!(Test-Toggle BuildCamera Toggle)) 'debug key reserved'
+    [Offline.Player]::m_debugMode=$false
+    foreach ($state in 'dead','teleport','cutscene','attached') {
+        Assert-Scene (Test-Toggle BuildCamera Toggle) "enter before $state"
+        $player.$state=$true
+        Assert-Scene (!(Test-Toggle BuildCamera Toggle) -and !(Invoke-Patch BuildCamera get_Active)) "release during $state"
+        $player.$state=$false
+    }
+    $player.building=$false
+    Assert-Scene (!(Test-Toggle BuildCamera Toggle)) 'must have hammer selected'
+    Invoke-Patch BuildCamera Move $rig $buildCam ([single]1) $false
+    Assert-Point $rig.transform.position 0 0.5 0
+}
+
+function Test-FirstPersonScene($player, $other, $logger) {
+    $camera=[Offline.Camera]::new()
+    $camera.nearClipPlane=0.3
+    $gear=[Offline.VisEquipment]::new()
+    $gear.m_helmet=[Offline.Transform]::new()
+    $player.parts.Add($gear)
+    $helmet=[Offline.Renderer]::new(); $helmet.shadowCastingMode='On'
+    $shadow=[Offline.Renderer]::new(); $shadow.shadowCastingMode='ShadowsOnly'
+    $gear.m_helmet.parts.Add($helmet); $gear.m_helmet.parts.Add($shadow)
+    $player.parts.Add([Offline.Renderer]::new())
+    [void](Invoke-Patch FirstPerson BeginFrame)
+    Assert-Scene (!(Invoke-Patch FirstPerson get_Active)) 'first person inactive initially'
+    Assert-Scene (!(Test-Toggle FirstPerson ChooseView)) 'disabled first person'
+    Set-State Plugin FirstPersonEnabled $true
+    Set-State Plugin CameraDiagnostics $true
+    [Offline.ZInput]::pressed=[UnityEngine.KeyCode]::F6
+    Assert-Scene (Test-Toggle FirstPerson ChooseView) 'first person shortcut'
+    [Offline.ZInput]::pressed=[UnityEngine.KeyCode]::None
+    $poseResets=[ref]0
+    Set-State FirstPerson BeforeEyeRead ([System.Action]{ $poseResets.Value++ })
+    $position=Get-Patch FirstPerson SetPosition
+    $pose=[object[]]@($camera,[single]0.3,[UnityEngine.Vector3]::zero,$true)
+    [void]$position.Invoke($null,$pose)
+    Assert-Scene ($poseResets.Value -eq 1) 'BeforeEyeRead resets third-person pose before reading head point'
+    Assert-Point $pose[2] 0 2.15 0.071
+    Assert-Scene ($camera.nearClipPlane -eq [single]0.17 -and !(Invoke-Patch FirstPerson AllowVanillaClip $camera)) 'near clipping pinned'
+    [Offline.Floating]::water=2.5
+    [void]$position.Invoke($null,$pose)
+    Assert-Point $pose[2] 0 2.8 0.071
+    [Offline.Floating]::water=-10000
+    [Offline.Time]::unscaledDeltaTime=0.016
+    [void](Invoke-Patch FirstPerson FinishFrame)
+    Assert-Scene (Invoke-Patch FirstPerson get_Active) 'first person active after frame'
+    Assert-Scene ($helmet.shadowCastingMode -eq 'ShadowsOnly' -and $player.parts[1].shadowCastingMode -eq 'Off') 'hide helmet only'
+    Assert-Scene (!(Invoke-Patch FirstPerson KeepHandsVisible $player $false)) 'own hands cannot disappear'
+    Assert-Scene (Invoke-Patch FirstPerson KeepHandsVisible $other $false) 'other player unchanged'
+    [void](Test-FirstPersonOutfitAndTeardown $player $camera $gear $helmet $shadow $position $pose $poseResets $logger)
+    return $camera
+}
+
+function Test-FirstPersonOutfitAndTeardown($player, $camera, $gear, $helmet, $shadow, $position, $pose, $poseResets, $logger) {
+    $player.bow=$true
+    [void]$position.Invoke($null,$pose)
+    Assert-Scene ($poseResets.Value -eq 2) 'BeforeEyeRead stops firing once active is true'
+    Set-State FirstPerson BeforeEyeRead $null
+    Assert-Point $pose[2] 0 2.2 0
+    $player.bow=$false
+    $camera.nearClipPlane=0.18
+    [Offline.Time]::unscaledDeltaTime=0.06
+    $helmet.shadowCastingMode='Off'
+    Invoke-Patch FirstPerson FinishFrame
+    Assert-Scene ($helmet.shadowCastingMode -eq 'ShadowsOnly') 'EnforceHidden re-hides reset renderer'
+    Assert-Scene ((Get-State CameraStats frames) -eq 2 -and (Get-State CameraStats slow) -eq 1 -and
+        (Get-State CameraStats changes) -eq 1) 'camera diagnostic frame sampling'
+    $gear.m_helmet.parts.Clear()
+    Invoke-Patch FirstPerson OutfitChanged ([Offline.VisEquipment]::new())
+    Invoke-Patch FirstPerson FinishFrame
+    Assert-Scene ($helmet.shadowCastingMode -eq 'ShadowsOnly') 'other outfit cannot invalidate cache'
+    Invoke-Patch FirstPerson OutfitChanged $gear
+    Invoke-Patch FirstPerson FinishFrame
+    Assert-Scene ($helmet.shadowCastingMode -eq 'On' -and $shadow.shadowCastingMode -eq 'ShadowsOnly') 'removed gear restored'
+    $gear.m_helmet.parts.Add($helmet)
+    [Offline.Time]::unscaledTime=2
+    [Offline.Time]::unscaledDeltaTime=10
+    Invoke-Patch FirstPerson FinishFrame
+    Assert-Scene ((Get-State CameraStats frames) -eq 0 -and $helmet.shadowCastingMode -eq 'ShadowsOnly') 'refresh period and diagnostics reset'
+    Assert-Scene ([bool]($logger.lines -match 'frames=5 .*clipChanges=1 hidden=1')) 'camera stats emitted'
+    [Offline.ZInput]::pressed=[UnityEngine.KeyCode]::F6
+    Assert-Scene (!(Test-Toggle FirstPerson ChooseView)) 'toggle off'
+    Assert-Scene ($camera.nearClipPlane -eq [single]0.3 -and (Invoke-Patch FirstPerson AllowVanillaClip $camera)) 'restore vanilla clipping'
+    [void](Invoke-Patch FirstPerson BeginFrame)
+    Invoke-Patch FirstPerson FinishFrame
+    Assert-Scene ($helmet.shadowCastingMode -eq 'On' -and (Invoke-Patch FirstPerson KeepHandsVisible $player $false)) 'release renderer and hands'
+    Assert-Scene (Test-Toggle FirstPerson ChooseView) 'toggle on after release'
+    [void]$position.Invoke($null,$pose)
+    $player.visual=$null
+    Invoke-Patch FirstPerson FinishFrame
+    Assert-Scene ($camera.nearClipPlane -eq [single]0.3) 'missing visual restores clipping'
+    Invoke-Patch FirstPerson Detach
+    Assert-Scene (!(Get-State FirstPerson selected)) 'scene unload clears preference'
+    Set-State Plugin CameraDiagnostics $false
+    Invoke-Patch CameraStats Sample $camera 0
+    Assert-Scene ((Get-State CameraStats frames) -eq 0) 'disabled frame tracking'
+}
+
+function New-Hit($height,$distance,$parent) {
+    $hit=[Offline.RaycastHit]::new()
+    $hit.point=[UnityEngine.Vector3]::new(0,$height,1)
+    $hit.distance=$distance
+    $hit.collider=[Offline.Collider]::new()
+    $hit.collider.transform.parent=$parent
+    return $hit
+}
+
+function Get-Swing($aim, $attack, $player, $weapon) {
+    $call=[object[]]@($attack,$player.transform,[UnityEngine.Vector3]::forward,$player,$weapon,1)
+    [void]$aim.Invoke($null,$call)
+    return $call[2]
+}
+
+function Test-MeleeAimScene($player, $camera) {
+    $attack=[Offline.Attack]::new()
+    $attack.m_attackHeight=1; $attack.m_attackRange=2; $attack.m_attackAngle=75
+    $weapon=[Offline.ItemDrop+ItemData]::new()
+    $weapon.m_shared.m_skillType='Swords'
+    $aim=Get-Patch MeleeAim Aim
+    $move=[UnityEngine.Vector3]::forward
+    $player.look=[UnityEngine.Vector3]::new(0,-0.6,0.8)
+    Assert-Point (Get-Swing $aim $attack $player $weapon) 0 -0.6 0.8
+    [Offline.Utils]::camera=$camera
+    [Offline.Physics]::scene=@((New-Hit 0.25 3 $null),(New-Hit 0 1 $player.transform),(New-Hit 1.75 2 $null),(New-Hit 1 4 $null))
+    Assert-Point (Get-Swing $aim $attack $player $weapon) 0 0.6 0.8
+    foreach ($sign in -1,1) {
+        $steep=New-Hit (1+1.5*$sign) 2 $null
+        $steep.point=[UnityEngine.Vector3]::new(0,(1+1.5*$sign),0.5)
+        [Offline.Physics]::scene=@($steep)
+        Assert-Point (Get-Swing $aim $attack $player $weapon) 0 ($sign*0.9486833) 0.3162278
+        $steep.point=[UnityEngine.Vector3]::new(0,(1+1.5*$sign),0.25)
+        [Offline.Physics]::scene=@($steep)
+        Assert-Point (Get-Swing $aim $attack $player $weapon) 0 ($sign*0.9659258) 0.258819
+    }
+    [Offline.Physics]::scene=[Offline.RaycastHit[]]::new(24)
+    Assert-Point (Get-Swing $aim $attack $player $weapon) 0 -0.6 0.8
+    $attack.m_attackAngle=360; Assert-Point (Get-Swing $aim $attack $player $weapon) 0 0 1
+    $attack.m_attackAngle=75; $attack.m_pickaxeSpecial=$true; Assert-Point (Get-Swing $aim $attack $player $weapon) 0 0 1
+    $attack.m_pickaxeSpecial=$false; $weapon.m_shared.m_skillType='Bows'; Assert-Point (Get-Swing $aim $attack $player $weapon) 0 0 1
+    $weapon.m_shared.m_skillType='Swords'; [Offline.GameCamera]::free=$true; Assert-Point (Get-Swing $aim $attack $player $weapon) 0 0 1
+    [Offline.GameCamera]::free=$false
+    foreach ($bad in [single]::NaN,[single]::NegativeInfinity,[single]::PositiveInfinity) {
+        Assert-Point (Invoke-Patch MeleeAim Tilt $move $bad) 0 0 1
+    }
+    Assert-Point (Invoke-Patch MeleeAim Tilt ([UnityEngine.Vector3]::up) ([single]0.25)) 0 1 0
+}
+
+function Test-RepairAllSetup($player, $logger) {
+    $gui=[Offline.InventoryGui]::new()
+    $station=[Offline.CraftingStation]::new()
+    $station.m_canRepair=$station.usable=$station.near=$true
+    $stock=[Offline.Button]::new()
+    $panel=[Offline.RectTransform]::new()
+    $panel.rect=[UnityEngine.Rect]::new(0,0,50,40)
+    $panel.anchoredPosition=[UnityEngine.Vector2]::new(20,80)
+    $light=[Offline.Image]::new()
+    $selection=[Offline.RectTransform]::new()
+    foreach ($part in $stock,$light) {
+        $t=[Offline.RectTransform]::new()
+        $t.parent=$panel; $t.parts.Add($part); $part.transform=$t; $panel.children.Add($t)
+    }
+    $selection.parent=$panel; $panel.children.Add($selection)
+    $hint=[Offline.RectTransform]::new(); $hint.parent=$panel; $hint.gameObject.transform=$hint; $panel.children.Add($hint)
+    $pad=[Offline.UIGamePad]::new(); $pad.m_hint=$hint.gameObject
+    $panel.parts.Add($pad); $panel.parts.Add([Offline.UITooltip]::new())
+    $stock.interactable=$true
+    [void](Invoke-Patch RepairAll Sync $gui $stock $panel $light $selection)
+    Assert-Scene ($null -eq (Get-State RepairAll root)) 'station required'
+    $player.station=$station
+    [void](Invoke-Patch RepairAll Sync $gui $stock $panel $light $selection)
+    if (Get-State RepairAll failed) {throw ($logger.lines -join "`n")}
+    $root=Get-State RepairAll root
+    $button=Get-State RepairAll button
+    Assert-Scene ($root.anchoredPosition.x -eq 20 -and $root.anchoredPosition.y -eq 36) 'button below stock frame'
+    Assert-Scene ($button.interactable -and !$root.GetChild(2).gameObject.activeSelf -and !$root.GetChild(3).gameObject.activeSelf -and
+        !$root.parts[0].enabled -and $root.parts[1].m_topic -eq 'Repair all') 'clone bindings, hint and tooltip'
+    return @{ Gui=$gui; Station=$station; Stock=$stock; Panel=$panel; Light=$light; Selection=$selection; Root=$root; Button=$button }
+}
+
+function Test-RepairAllClicks($player, $logger, $ui) {
+    $ui.Light.gameObject.SetActive($false)
+    $ui.Stock.interactable=$false
+    Invoke-Patch RepairAll Sync $ui.Gui $ui.Stock $ui.Panel $ui.Light $ui.Selection
+    Assert-Scene (!$ui.Button.interactable -and !(Get-State RepairAll glow).gameObject.activeSelf) 'match vanilla disabled glow'
+    $wood=[Offline.ItemDrop+ItemData]::new()
+    $metal=[Offline.ItemDrop+ItemData]::new()
+    $wood.eligible=$true; $wood.m_durability=25
+    $player.bag.items.Add($wood); $player.bag.items.Add($metal)
+    $ui.Button.onClick.Invoke()
+    $ui.Stock.interactable=$true
+    Invoke-Patch RepairAll Sync $ui.Gui $ui.Stock $ui.Panel $ui.Light $ui.Selection
+    foreach ($flag in 'near','usable','m_canRepair') {
+        $ui.Station.$flag=$false; $ui.Button.onClick.Invoke(); $ui.Station.$flag=$true
+    }
+    Assert-Scene ($player.skill -eq 0 -and $wood.m_durability -eq 25) 'repair requires enabled button and usable station'
+    $ui.Button.onClick.Invoke()
+    Assert-Scene ($wood.m_durability -eq 100 -and $metal.m_durability -eq 0 -and $player.skill -eq 0.75) 'repair durability and skill'
+    Assert-Scene ($ui.Gui.refresh -eq 1 -and $ui.Gui.craft -eq 1 -and $player.lastMessage -eq 'Repaired 1 item') 'repair click'
+    $ui.Button.onClick.Invoke()
+    Assert-Scene ($ui.Station.m_repairItemDoneEffects.runs -eq 1 -and $player.skill -eq 0.75) 'no repeated awards'
+    $metal.eligible=$true; $wood.m_durability=0
+    $ui.Button.onClick.Invoke()
+    Assert-Scene ($player.lastMessage -eq 'Repaired 2 items' -and $player.skill -eq 2.75) 'multi-item repair'
+    $ui.Gui.fail=$true; $ui.Button.onClick.Invoke()
+    Assert-Scene ($logger.lines[-1] -like 'error *') 'repair listener logs exceptions'
+}
+
+function Test-RepairAllHideAndDestroy($player, $logger, $ui) {
+    $player.station=$null; Invoke-Patch RepairAll Sync $ui.Gui $ui.Stock $ui.Panel $ui.Light $ui.Selection
+    Assert-Scene (!$ui.Root.gameObject.activeSelf) 'hidden on leaving station'
+    $player.station=$ui.Station; Invoke-Patch RepairAll Sync $ui.Gui $ui.Stock $ui.Panel $ui.Light $ui.Selection
+    Assert-Scene ($ui.Root.gameObject.activeSelf -and (Get-State RepairAll root) -eq $ui.Root) 'same button when returning'
+    Invoke-Patch RepairAll Destroy $ui.Gui
+    Assert-Scene (!(Get-State RepairAll root) -and !$ui.Root.gameObject.activeSelf) 'panel cleaned up'
+    $ui.Stock.transform=[Offline.Transform]::new(); Invoke-Patch RepairAll Sync $ui.Gui $ui.Stock $ui.Panel $ui.Light $ui.Selection
+    Assert-Scene ((Get-State RepairAll failed) -and $logger.lines[-1] -like 'warning *') 'invalid panel fails closed'
+    Invoke-Patch RepairAll Destroy $ui.Gui
+}
+
+function Test-RepairAllClicksAndCleanup($player, $logger, $ui) {
+    Test-RepairAllClicks $player $logger $ui
+    Test-RepairAllHideAndDestroy $player $logger $ui
+}
+
+Add-Type -TypeDefinition $scene -ReferencedAssemblies ($refs + 'System.Core.dll')
+$mod = Import-OfflineCameraMod "$PSScriptRoot\..\artifacts\ValheimQoL.dll" ([Offline.Player].Assembly)
+$flags=[Reflection.BindingFlags]'Static,NonPublic'
 $logger=[Offline.ManualLogSource]::new()
 Set-State Plugin Log $logger
 Set-State Plugin BuildToggleAllowed $true
@@ -312,270 +597,9 @@ $other=[Offline.Player]::new()
 [Offline.Player]::m_localPlayer=$player
 [Offline.Hud]::instance=[Offline.Hud]::new()
 [Offline.ZNet]::instance=[Offline.ZNet]::new()
-$player.acceptInput=$true
-$player.building=$true
-Assert-Scene (!(Test-Toggle BuildCamera Toggle)) 'camera on by default'
-[Offline.ZInput]::pressed=[UnityEngine.KeyCode]::B
-Assert-Scene (Test-Toggle BuildCamera Toggle) 'build camera start'
-
-$rig=[Offline.GameCamera]::new()
-$buildCam=[Offline.Camera]::new()
-$buildCam.nearClipPlane=0.3
-$move=[UnityEngine.Vector3]::forward
-$player.m_autoRun=$true
-$controls=[object[]]@($player,$move,$true,$true,$true,$true,$true)
-$route=Get-Patch BuildCamera RouteMovement
-[void]$route.Invoke($null,$controls)
-Assert-Point $controls[1] 0 0 0
-Assert-Scene (!$player.m_autoRun -and $controls[2..6] -notcontains $true) 'avatar input blocked while building'
-$controls=[object[]]@($other,$move,$true,$true,$true,$true,$true)
-[void]$route.Invoke($null,$controls)
-Assert-Point $controls[1] 0 0 1
-Assert-Scene ($controls[2..6] -notcontains $false) 'remote input preserved'
-$rig.transform.eulerAngles=[UnityEngine.Vector3]::new(0,90,0)
-Invoke-Patch BuildCamera Move $rig $buildCam ([single]1) $true
-Assert-Point $rig.transform.position 4 0 0
-Assert-Scene ($buildCam.nearClipPlane -eq [single]0.5) 'open air widens build camera near clip'
-[Offline.Physics]::blocked=$true
-[Offline.ZInput]::buttons=@('Run')
-Invoke-Patch BuildCamera Move $rig $buildCam ([single]1) $false
-Assert-Point $rig.transform.position 5 0 0
-Assert-Scene ($buildCam.nearClipPlane -eq [single]0.1) 'nearby wall tightens build camera near clip'
-[Offline.Physics]::blocked=$false
-[void]$route.Invoke($null,([object[]]@($player,[UnityEngine.Vector3]::zero,$false,$false,$false,$false,$false)))
-$rig.transform.position=[UnityEngine.Vector3]::zero
-[Offline.ZInput]::buttons=@('JoyJump','JoyRun')
-Invoke-Patch BuildCamera Move $rig $buildCam ([single]0.25) $true
-Assert-Point $rig.transform.position 0 2.5 0
-[Offline.ZInput]::buttons=@('Crouch')
-Invoke-Patch BuildCamera Move $rig $buildCam ([single]0.5) $false
-Assert-Point $rig.transform.position 0 0.5 0
-[Offline.Hud]::radial=$true
-Invoke-Patch BuildCamera Move $rig $buildCam ([single]1) $false
-Assert-Point $rig.transform.position 0 0.5 0
-[Offline.Hud]::radial=$false
-Assert-Scene (!(Test-Toggle BuildCamera Toggle) -and !(Invoke-Patch BuildCamera get_Active)) 'shortcut releases camera'
-[Offline.Player]::m_debugMode=$true
-Assert-Scene (!(Test-Toggle BuildCamera Toggle)) 'debug key reserved'
-[Offline.Player]::m_debugMode=$false
-foreach ($state in 'dead','teleport','cutscene','attached') {
-    Assert-Scene (Test-Toggle BuildCamera Toggle) "enter before $state"
-    $player.$state=$true
-    Assert-Scene (!(Test-Toggle BuildCamera Toggle) -and !(Invoke-Patch BuildCamera get_Active)) "release during $state"
-    $player.$state=$false
-}
-$player.building=$false
-Assert-Scene (!(Test-Toggle BuildCamera Toggle)) 'must have hammer selected'
-Invoke-Patch BuildCamera Move $rig $buildCam ([single]1) $false
-Assert-Point $rig.transform.position 0 0.5 0
-
-# The helmet changes shadow mode, but the body and hands remain visible.
-$camera=[Offline.Camera]::new()
-$camera.nearClipPlane=0.3
-$gear=[Offline.VisEquipment]::new()
-$gear.m_helmet=[Offline.Transform]::new()
-$player.parts.Add($gear)
-$helmet=[Offline.Renderer]::new()
-$helmet.shadowCastingMode='On'
-$shadow=[Offline.Renderer]::new()
-$shadow.shadowCastingMode='ShadowsOnly'
-$gear.m_helmet.parts.Add($helmet)
-$gear.m_helmet.parts.Add($shadow)
-$player.parts.Add([Offline.Renderer]::new())
-Invoke-Patch FirstPerson BeginFrame
-Assert-Scene (!(Test-Toggle FirstPerson ChooseView)) 'disabled first person'
-Set-State Plugin FirstPersonEnabled $true
-Set-State Plugin CameraDiagnostics $true
-[Offline.ZInput]::pressed=[UnityEngine.KeyCode]::F6
-Assert-Scene (Test-Toggle FirstPerson ChooseView) 'first person shortcut'
-[Offline.ZInput]::pressed=[UnityEngine.KeyCode]::None
-$poseResets=[ref]0
-Set-State FirstPerson BeforeEyeRead ([System.Action]{ $poseResets.Value++ })
-$position=Get-Patch FirstPerson SetPosition
-$pose=[object[]]@($camera,[single]0.3,[UnityEngine.Vector3]::zero,$true)
-[void]$position.Invoke($null,$pose)
-Assert-Scene ($poseResets.Value -eq 1) 'BeforeEyeRead resets third-person pose before reading head point'
-Assert-Point $pose[2] 0 2.15 0.071
-Assert-Scene ($camera.nearClipPlane -eq [single]0.17 -and !(Invoke-Patch FirstPerson AllowVanillaClip $camera)) 'near clipping pinned'
-[Offline.Floating]::water=2.5
-[void]$position.Invoke($null,$pose)
-Assert-Point $pose[2] 0 2.8 0.071
-[Offline.Floating]::water=-10000
-[Offline.Time]::unscaledDeltaTime=0.016
-Invoke-Patch FirstPerson FinishFrame
-Assert-Scene ($helmet.shadowCastingMode -eq 'ShadowsOnly' -and $player.parts[1].shadowCastingMode -eq 'Off') 'hide helmet only'
-Assert-Scene (!(Invoke-Patch FirstPerson KeepHandsVisible $player $false)) 'own hands cannot disappear'
-Assert-Scene (Invoke-Patch FirstPerson KeepHandsVisible $other $false) 'other player unchanged'
-$player.bow=$true
-[void]$position.Invoke($null,$pose)
-Assert-Scene ($poseResets.Value -eq 2) 'BeforeEyeRead stops firing once active is true'
-Set-State FirstPerson BeforeEyeRead $null
-Assert-Point $pose[2] 0 2.2 0
-$player.bow=$false
-$camera.nearClipPlane=0.18
-[Offline.Time]::unscaledDeltaTime=0.06
-Invoke-Patch FirstPerson FinishFrame
-Assert-Scene ((Get-State CameraStats frames) -eq 2 -and (Get-State CameraStats slow) -eq 1 -and
-    (Get-State CameraStats changes) -eq 1) 'camera diagnostic frame sampling'
-$gear.m_helmet.parts.Clear()
-Invoke-Patch FirstPerson OutfitChanged ([Offline.VisEquipment]::new())
-Invoke-Patch FirstPerson FinishFrame
-Assert-Scene ($helmet.shadowCastingMode -eq 'ShadowsOnly') 'other outfit cannot invalidate cache'
-Invoke-Patch FirstPerson OutfitChanged $gear
-Invoke-Patch FirstPerson FinishFrame
-Assert-Scene ($helmet.shadowCastingMode -eq 'On' -and $shadow.shadowCastingMode -eq 'ShadowsOnly') 'removed gear restored'
-$gear.m_helmet.parts.Add($helmet)
-[Offline.Time]::unscaledTime=2
-[Offline.Time]::unscaledDeltaTime=10
-Invoke-Patch FirstPerson FinishFrame
-Assert-Scene ((Get-State CameraStats frames) -eq 0 -and $helmet.shadowCastingMode -eq 'ShadowsOnly') 'refresh period and diagnostics reset'
-Assert-Scene ([bool]($logger.lines -match 'frames=5 .*clipChanges=1 hidden=1')) 'camera stats emitted'
-[Offline.ZInput]::pressed=[UnityEngine.KeyCode]::F6
-Assert-Scene (!(Test-Toggle FirstPerson ChooseView)) 'toggle off'
-Assert-Scene ($camera.nearClipPlane -eq [single]0.3 -and (Invoke-Patch FirstPerson AllowVanillaClip $camera)) 'restore vanilla clipping'
-Invoke-Patch FirstPerson BeginFrame
-Invoke-Patch FirstPerson FinishFrame
-Assert-Scene ($helmet.shadowCastingMode -eq 'On' -and (Invoke-Patch FirstPerson KeepHandsVisible $player $false)) 'release renderer and hands'
-Assert-Scene (Test-Toggle FirstPerson ChooseView) 'toggle on after release'
-[void]$position.Invoke($null,$pose)
-$player.visual=$null
-Invoke-Patch FirstPerson FinishFrame
-Assert-Scene ($camera.nearClipPlane -eq [single]0.3) 'missing visual restores clipping'
-Invoke-Patch FirstPerson Detach
-Assert-Scene (!(Get-State FirstPerson selected)) 'scene unload clears preference'
-Set-State Plugin CameraDiagnostics $false
-Invoke-Patch CameraStats Sample $camera 0
-Assert-Scene ((Get-State CameraStats frames) -eq 0) 'disabled frame tracking'
-
-# Run the attack patch end to end, including unordered hits and blocked rays.
-$attack=[Offline.Attack]::new()
-$attack.m_attackHeight=1
-$attack.m_attackRange=2
-$attack.m_attackAngle=75
-$weapon=[Offline.ItemDrop+ItemData]::new()
-$weapon.m_shared.m_skillType='Swords'
-$aim=Get-Patch MeleeAim Aim
-function Get-Swing {
-    $call=[object[]]@($attack,$player.transform,[UnityEngine.Vector3]::forward,$player,$weapon,1)
-    [void]$aim.Invoke($null,$call)
-    return $call[2]
-}
-function New-Hit($height,$distance,$parent) {
-    $hit=[Offline.RaycastHit]::new()
-    $hit.point=[UnityEngine.Vector3]::new(0,$height,1)
-    $hit.distance=$distance
-    $hit.collider=[Offline.Collider]::new()
-    $hit.collider.transform.parent=$parent
-    return $hit
-}
-$player.look=[UnityEngine.Vector3]::new(0,-0.6,0.8)
-Assert-Point (Get-Swing) 0 -0.6 0.8
-[Offline.Utils]::camera=$camera
-[Offline.Physics]::scene=@((New-Hit 0.25 3 $null),(New-Hit 0 1 $player.transform),(New-Hit 1.75 2 $null),(New-Hit 1 4 $null))
-Assert-Point (Get-Swing) 0 0.6 0.8
-# Steep crosshair targets above and below the swing origin, within 2 m.
-foreach ($sign in -1,1) {
-    $steep=New-Hit (1+1.5*$sign) 2 $null
-    $steep.point=[UnityEngine.Vector3]::new(0,(1+1.5*$sign),0.5)
-    [Offline.Physics]::scene=@($steep)
-    Assert-Point (Get-Swing) 0 ($sign*0.9486833) 0.3162278
-    $steep.point=[UnityEngine.Vector3]::new(0,(1+1.5*$sign),0.25)
-    [Offline.Physics]::scene=@($steep)
-    Assert-Point (Get-Swing) 0 ($sign*0.9659258) 0.258819
-}
-[Offline.Physics]::scene=[Offline.RaycastHit[]]::new(24)
-Assert-Point (Get-Swing) 0 -0.6 0.8
-$attack.m_attackAngle=360
-Assert-Point (Get-Swing) 0 0 1
-$attack.m_attackAngle=75
-$attack.m_pickaxeSpecial=$true
-Assert-Point (Get-Swing) 0 0 1
-$attack.m_pickaxeSpecial=$false
-$weapon.m_shared.m_skillType='Bows'
-Assert-Point (Get-Swing) 0 0 1
-$weapon.m_shared.m_skillType='Swords'
-[Offline.GameCamera]::free=$true
-Assert-Point (Get-Swing) 0 0 1
-[Offline.GameCamera]::free=$false
-foreach ($bad in [single]::NaN,[single]::NegativeInfinity,[single]::PositiveInfinity) {
-    Assert-Point (Invoke-Patch MeleeAim Tilt $move $bad) 0 0 1
-}
-Assert-Point (Invoke-Patch MeleeAim Tilt ([UnityEngine.Vector3]::up) ([single]0.25)) 0 1 0
-
-# Clone a stock repair control and follow the listener through to the real repair loop.
-$gui=[Offline.InventoryGui]::new()
-$station=[Offline.CraftingStation]::new()
-$station.m_canRepair=$station.usable=$station.near=$true
-$stock=[Offline.Button]::new()
-$panel=[Offline.RectTransform]::new()
-$panel.rect=[UnityEngine.Rect]::new(0,0,50,40)
-$panel.anchoredPosition=[UnityEngine.Vector2]::new(20,80)
-$light=[Offline.Image]::new()
-$selection=[Offline.RectTransform]::new()
-foreach ($part in $stock,$light) {
-    $t=[Offline.RectTransform]::new()
-    $t.parent=$panel
-    $t.parts.Add($part)
-    $part.transform=$t
-    $panel.children.Add($t)
-}
-$selection.parent=$panel
-$panel.children.Add($selection)
-$panel.parts.Add([Offline.UIGamePad]::new())
-$panel.parts.Add([Offline.UITooltip]::new())
-$stock.interactable=$true
-function Sync-Station {Invoke-Patch RepairAll Sync $gui $stock $panel $light $selection}
-Sync-Station
-Assert-Scene ($null -eq (Get-State RepairAll root)) 'station required'
-$player.station=$station
-Sync-Station
-if (Get-State RepairAll failed) {throw ($logger.lines -join "`n")}
-$root=Get-State RepairAll root
-$button=Get-State RepairAll button
-Assert-Scene ($root.anchoredPosition.x -eq 20 -and $root.anchoredPosition.y -eq 36) 'button below stock frame'
-Assert-Scene ($button.interactable -and !$root.GetChild(2).gameObject.activeSelf -and
-    !$root.parts[0].enabled -and $root.parts[1].m_topic -eq 'Repair all') 'clone bindings and tooltip'
-$light.gameObject.SetActive($false)
-$stock.interactable=$false
-Sync-Station
-Assert-Scene (!$button.interactable -and !(Get-State RepairAll glow).gameObject.activeSelf) 'match vanilla disabled glow'
-$wood=[Offline.ItemDrop+ItemData]::new()
-$metal=[Offline.ItemDrop+ItemData]::new()
-$wood.eligible=$true
-$wood.m_durability=25
-$player.bag.items.Add($wood)
-$player.bag.items.Add($metal)
-$button.onClick.Invoke()
-$stock.interactable=$true
-Sync-Station
-foreach ($flag in 'near','usable','m_canRepair') {
-    $station.$flag=$false
-    $button.onClick.Invoke()
-    $station.$flag=$true
-}
-Assert-Scene ($player.skill -eq 0 -and $wood.m_durability -eq 25) 'repair requires enabled button and usable station'
-$button.onClick.Invoke()
-Assert-Scene ($wood.m_durability -eq 100 -and $metal.m_durability -eq 0 -and $player.skill -eq 0.75 -and
-    $gui.refresh -eq 1 -and $gui.craft -eq 1 -and $player.lastMessage -eq 'Repaired 1 item') 'repair click'
-$button.onClick.Invoke()
-Assert-Scene ($station.m_repairItemDoneEffects.runs -eq 1 -and $player.skill -eq 0.75) 'no repeated awards'
-$metal.eligible=$true
-$wood.m_durability=0
-$button.onClick.Invoke()
-Assert-Scene ($player.lastMessage -eq 'Repaired 2 items' -and $player.skill -eq 2.75) 'multi-item repair'
-$gui.fail=$true
-$button.onClick.Invoke()
-Assert-Scene ($logger.lines[-1] -like 'error *') 'repair listener logs exceptions'
-$player.station=$null
-Sync-Station
-Assert-Scene (!$root.gameObject.activeSelf) 'hidden on leaving station'
-$player.station=$station
-Sync-Station
-Assert-Scene ($root.gameObject.activeSelf -and (Get-State RepairAll root) -eq $root) 'same button when returning'
-Invoke-Patch RepairAll Destroy $gui
-Assert-Scene (!(Get-State RepairAll root) -and !$root.gameObject.activeSelf) 'panel cleaned up'
-$stock.transform=[Offline.Transform]::new()
-Sync-Station
-Assert-Scene ((Get-State RepairAll failed) -and $logger.lines[-1] -like 'warning *') 'invalid panel fails closed'
-Invoke-Patch RepairAll Destroy $gui
+Test-BuildCameraScene $player $other
+$camera=Test-FirstPersonScene $player $other $logger
+Test-MeleeAimScene $player $camera
+$ui=Test-RepairAllSetup $player $logger
+Test-RepairAllClicksAndCleanup $player $logger $ui
 'Passed build and first-person cameras, renderer restoration, frame sampling, melee and station button behavior.'

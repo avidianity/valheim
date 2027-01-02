@@ -60,10 +60,15 @@ namespace ValheimQoL
 
         internal static void SubscriberJoined() { heartbeat = 0; }
 
+        private static bool CanTrackServerView(ZNetView view)
+        {
+            return !failed && ZNet.instance && ZNet.instance.IsServer() && view && view.IsValid();
+        }
+
         [HarmonyPostfix, HarmonyPatch(typeof(Vagon), "Awake"), HarmonyPatch(typeof(Ship), "Awake")]
         private static void TrackVehicle(ZNetView ___m_nview)
         {
-            if (failed || !ZNet.instance || !ZNet.instance.IsServer() || !___m_nview || !___m_nview.IsValid()) return;
+            if (!CanTrackServerView(___m_nview)) return;
             var zdo = ___m_nview.GetZDO();
             int prefab = zdo.GetPrefab();
             for (int i = 0; i < vehicles.Length; ++i)

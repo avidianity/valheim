@@ -61,7 +61,7 @@ function Test-PackEligibility($eligible,$markSlots) {
     }
 }
 
-function Test-WoodStackAndGates($stack,$markSlots,$writable) {
+function Test-WoodStackTransfers($stack,$markSlots,$writable) {
     $bag=[Inventory]::new('Pack',$null,8,6)
     $markSlots.Invoke($null,@($bag))
     $box=[Inventory]::new('Chest',$null,1,1)
@@ -78,6 +78,9 @@ function Test-WoodStackAndGates($stack,$markSlots,$writable) {
     $box.GetAllItems().Add((New-Stack Wood 47 0))
     if ($stack.Invoke($null,@($bag,$box,$writable)) -ne 7 -or $box.CountItems('Wood',-1,$true) -ne 54 -or
         $bag.CountItems('Coal',-1,$true) -ne 4) {throw 'Spill into free chest slot failed'}
+}
+
+function Test-WoodStackAccessGates($stack) {
     foreach ($scenario in 'AccessLost','StackRemoved') {
         $bag=[Inventory]::new('Pack',$null,8,4)
         $box=[Inventory]::new('Chest',$null,4,1)
@@ -96,6 +99,11 @@ function Test-WoodStackAndGates($stack,$markSlots,$writable) {
             throw "Unsafe second transfer on $scenario"
         }
     }
+}
+
+function Test-WoodStackAndGates($stack,$markSlots,$writable) {
+    Test-WoodStackTransfers $stack $markSlots $writable
+    Test-WoodStackAccessGates $stack
 }
 
 function Test-DedicatedCategoryDeposit($stack,$markSlots,$writable,[hashtable]$spec) {

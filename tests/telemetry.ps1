@@ -70,14 +70,15 @@ function Test-RotatedPerformanceWindows([string]$report,[string]$dir,[object[]]$
     $last | ForEach-Object { $_ | ConvertTo-Json -Compress } | Set-Content "$dir\local.jsonl"
     $sample=@(& $report -Directory $dir -Stream local)
     Assert-Probe ($sample.Count -eq 1 -and $sample[0].FPS -eq 0.4 -and $sample[0].P99UpdateMs -eq 0.003 -and
-        $sample[0].P99LateUpdateMs -eq 0.003 -and $sample[0].P99PhysicsMs -eq 0.003 -and
-        $sample[0].ManagedMiB -eq (4/1024) -and $sample[0].HeapMiB -eq (1/1024) -and
-        $sample[0].Gen1 -eq 3 -and $sample[0].Gen2 -eq 2 -and
-        $sample[0].LocalQuality -eq 0.4 -and $sample[0].RemoteQuality -eq 0.3 -and $sample[0].Zones -eq 1) 'Window across rotated segments'
+        $sample[0].P99LateUpdateMs -eq 0.003 -and $sample[0].P99PhysicsMs -eq 0.003) 'Window across rotated segments'
+    Assert-Probe ($sample[0].ManagedMiB -eq (4/1024) -and $sample[0].HeapMiB -eq (1/1024) -and
+        $sample[0].Gen1 -eq 3 -and $sample[0].Gen2 -eq 2) 'Memory and GC across rotated segments'
+    Assert-Probe ($sample[0].LocalQuality -eq 0.4 -and $sample[0].RemoteQuality -eq 0.3 -and
+        $sample[0].Zones -eq 1) 'Network and zones across rotated segments'
     Assert-Probe (!(& $report -Directory $dir -Stream local -Session 'other')) 'Session isolation'
 }
 
-function Test-EdgePerformanceWindows([string]$report,[string]$dir) {
+function Test-BoehmAndRotationWindows([string]$report,[string]$dir) {
     # Verify Boehm GC (-1 gen1/gen2), unavailable RuntimeWorld (-1 ZDOs/Zones), net quality (-1),
     # Collections fallback from RuntimeGc, partial SessionEnd window, and numeric rotation order (9 before 10).
     @(
@@ -95,8 +96,13 @@ function Test-EdgePerformanceWindows([string]$report,[string]$dir) {
     ) | Set-Content "$dir\server.jsonl"
     $boehm=@(& $report -Directory $dir -Stream server)
     Assert-Probe ($boehm.Count -eq 2 -and $boehm[0].Collections -eq 7 -and $null -eq $boehm[0].Gen1 -and
-        $null -eq $boehm[0].Gen2 -and $null -eq $boehm[0].ZDOs -and $null -eq $boehm[0].Zones -and
-        $null -eq $boehm[0].LocalQuality -and $null -eq $boehm[0].RemoteQuality -and $boehm[1].Frames -eq 30) 'Numeric rotation, partial SessionEnd and unavailable sentinels mapped to null'
+        $null -eq $boehm[0].Gen2) 'Numeric rotation and Boehm GC sentinels mapped to null'
+    Assert-Probe ($null -eq $boehm[0].ZDOs -and $null -eq $boehm[0].Zones -and
+        $null -eq $boehm[0].LocalQuality -and $null -eq $boehm[0].RemoteQuality -and
+        $boehm[1].Frames -eq 30) 'Partial SessionEnd and unavailable sentinels mapped to null'
+}
+
+function Test-UnclosedFrameWindows([string]$report,[string]$dir) {
     # Verify unclosed FrameWindow flushed before next FrameWindow (crash/lost packet) and at EOF (midnight split).
     @(
         '{"utc":"2027-01-01T23:58:00Z","session":"unclosed","peer":1,"version":"0.5.7","event":"FrameWindow","a":14000,"b":16000,"c":18000,"d":45}',
@@ -106,6 +112,11 @@ function Test-EdgePerformanceWindows([string]$report,[string]$dir) {
     $unclosed=@(& $report -Directory $dir -Stream player-09)
     Assert-Probe ($unclosed.Count -eq 2 -and $unclosed[0].Frames -eq 45 -and $unclosed[0].ManagedMiB -eq 1 -and
         $null -eq $unclosed[0].PingMs -and $unclosed[1].Frames -eq 50 -and $null -eq $unclosed[1].ManagedMiB) 'Unclosed FrameWindow flushed on next FrameWindow and EOF'
+}
+
+function Test-EdgePerformanceWindows([string]$report,[string]$dir) {
+    Test-BoehmAndRotationWindows $report $dir
+    Test-UnclosedFrameWindows $report $dir
 }
 
 try {

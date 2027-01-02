@@ -140,10 +140,8 @@ namespace ValheimQoL
             if (__instance == Player.m_localPlayer) Plugin.MarkDirty();
         }
 
-        private static Vector2i NormalSpace(Inventory inv, bool topFirst)
+        private static uint OccupiedMask(Inventory inv)
         {
-            // GetItemAt scans the item list. Build a map once per lookup instead
-            // of rescanning it for each of the 32 backpack cells.
             uint occupied = 0;
             foreach (Item item in inv.GetAllItems())
             {
@@ -151,13 +149,22 @@ namespace ValheimQoL
                 if ((uint)p.y < 4 && (uint)p.x < 8)
                     occupied |= 1u << (8 * p.y + p.x);
             }
-            if (occupied == uint.MaxValue) return new Vector2i(-1, -1);
-            for (int row = 0; row < 4; ++row)
-            {
-                int y = topFirst ? row : 3 - row;
-                for (int x = 0; x < 8; ++x)
+            return occupied;
+        }
+
+        private static Vector2i NormalSpace(Inventory inv, bool topFirst)
+        {
+            // GetItemAt scans the item list. Build a map once per lookup instead
+            // of rescanning it for each of the 32 backpack cells.
+            uint occupied = OccupiedMask(inv);
+            if (occupied != uint.MaxValue)
+                for (int i = 0; i < 32; ++i)
+                {
+                    int row = i >> 3;
+                    int y = topFirst ? row : 3 - row;
+                    int x = i & 7;
                     if ((occupied & (1u << (8 * y + x))) == 0) return new Vector2i(x, y);
-            }
+                }
             return new Vector2i(-1, -1);
         }
 

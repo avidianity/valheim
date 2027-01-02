@@ -28,8 +28,9 @@ class Character : Component {
 enum GlobalKeys { NoBuildCost }
 class ZoneSystem : Component {
     public bool freeBuild;
+    public float minGroundHeight=float.NegativeInfinity;
     public bool GetGlobalKey(GlobalKeys k){return freeBuild;}
-    public bool GetGroundHeight(Vector3 p,out float y){y=p.y;return true;}
+    public bool GetGroundHeight(Vector3 p,out float y){y=Math.Max(p.y,minGroundHeight);return true;}
     public static ZoneSystem instance=new ZoneSystem();
     public List<int> m_zones=new List<int>{1,2};
     public HashSet<int> m_generatedZones=new HashSet<int>{1,2};
@@ -67,19 +68,13 @@ namespace ValheimQoL {
             Performance.LateUpdate();
         }
         static int Seen(DiagEvent e){return Diagnostics.events.Count(x=>x==e);}
-        static void TestPerformance(){
-            ZNet.instance=new ZNet();
-            ZNet.instance.peers.Add(new ZNetPeer());
-            ZNetScene.instance=new ZNetScene();
-            Diagnostics.events.Clear();
-            var data=Diagnostics.samples;
+        static void TestPerformanceSteadyWindow(Type t,Dictionary<DiagEvent,int[]> data){
             Plugin.PerformanceSamples=false;
             Performance.Begin();Frame(1);Frame(66);
             Check(Seen(DiagEvent.FrameWindow)==0,"opt out");
             Plugin.PerformanceSamples=true;
             Application.isBatchMode=false;
             Performance.Begin();Frame(100);
-            var t=typeof(Performance);
             object[] state={0L};
             Call(t,"BeforeTick",state);
             var routine=Performance.AfterPhysics();routine.MoveNext();
@@ -106,6 +101,8 @@ namespace ValheimQoL {
             Check(data[DiagEvent.RuntimeNetwork].SequenceEqual(new[]{22,42,81,1}),"network metrics");
             Check(data[DiagEvent.RuntimeMemory].Take(3).SequenceEqual(new[]{120,300,400}),"memory metrics");
             Check(data[DiagEvent.RuntimeGc][3]==200,"mono heap size reported in RuntimeGc");
+        }
+        static void TestPerformanceSpikesAndNetQuality(Type t,Dictionary<DiagEvent,int[]> data){
             ZNet.instance.localQuality=float.NaN;ZNet.instance.remoteQuality=-1f;
             ZoneSystem.instance.m_zones.Add(3);
             Profiler.used=145;Frame(160.2);Frame(160.5);
@@ -134,6 +131,8 @@ namespace ValheimQoL {
             Check(Seen(DiagEvent.RuntimeMemory)==orphanCheck,"no orphan snapshot when no frame intervals recorded");
             ZNet.instance.localQuality=1f;ZNet.instance.remoteQuality=1f;
             ZoneSystem.instance.m_zones.Remove(3);
+        }
+        static void TestPerformanceSaveAndDedicated(Type t,Dictionary<DiagEvent,int[]> data){
             Performance.Begin();Frame(165.5);
             object[] save={null};
             Call(t,"BeforeSave",save);Call(t,"AfterSave",save);Frame(165.51);
@@ -162,6 +161,8 @@ namespace ValheimQoL {
             ZNet.instance.host=true;
             Call(t,"AfterSave",save);Frame(216);
             Check(Seen(DiagEvent.WorldSave)==1,"old worker cannot report into new world");
+        }
+        static void TestPerformanceSamplerFaults(Dictionary<DiagEvent,int[]> data){
             int reads=Profiler.reads;
             Frame(275);
             Check(Profiler.reads==reads+1,"one snapshot for coincident spike and summary");
@@ -181,6 +182,45 @@ namespace ValheimQoL {
             Profiler.used=120;
             ProfilerRecorder.fail=0;
             Application.isBatchMode=false;
+        }
+        static void TestPerformance(){
+            ZNet.instance=new ZNet();
+            ZNet.instance.peers.Add(new ZNetPeer());
+            ZNetScene.instance=new ZNetScene();
+            Diagnostics.events.Clear();
+            var data=Diagnostics.samples;
+            var t=typeof(Performance);
+            TestPerformanceSteadyWindow(t,data);
+            TestPerformanceSpikesAndNetQuality(t,data);
+            TestPerformanceSaveAndDedicated(t,data);
+            TestPerformanceSamplerFaults(data);
+            TestPerformanceTickFaults();
+        }
+        static void TestPerformanceTickFaults(){
+            var t=typeof(Performance);
+            var scriptsBucket=HarmonyLib.AccessTools.Field(t,"scripts").GetValue(null);
+            var phaseBucket=HarmonyLib.AccessTools.Field(t,"phase").GetValue(null);
+            var countsField=HarmonyLib.AccessTools.Field(scriptsBucket.GetType(),"counts");
+            var savedScriptsCounts=countsField.GetValue(scriptsBucket);
+            var savedPhaseCounts=countsField.GetValue(phaseBucket);
+            var data=Diagnostics.samples;
+            Performance.Begin();Frame(500);
+            object[] tickState={0L};
+            Call(t,"BeforeTick",tickState);
+            try {
+                countsField.SetValue(scriptsBucket,new int[0]);
+                Call(t,"AfterTick",tickState);
+                Check(data[DiagEvent.SamplerFailure][0]==6,"AfterTick fault disables sampler");
+            } finally { countsField.SetValue(scriptsBucket,savedScriptsCounts); }
+            Performance.Begin();Frame(501);
+            var routine=Performance.AfterPhysics();routine.MoveNext();
+            Call(t,"BeforeTick",tickState);
+            Call(t,"AfterTick",tickState);
+            try {
+                countsField.SetValue(phaseBucket,new int[0]);
+                routine.MoveNext();
+                Check(data[DiagEvent.SamplerFailure][0]==5,"AfterPhysics fault disables sampler");
+            } finally { countsField.SetValue(phaseBucket,savedPhaseCounts); }
         }
     }
 }

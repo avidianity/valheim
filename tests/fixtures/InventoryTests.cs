@@ -15,6 +15,10 @@ namespace ValheimQoL
         static object UI(string key,params object[] args){return Call(typeof(SlotUI),key,args);}
         static void InventoryTests(Plugin plugin){
             var bag=player.inventory=new Inventory();
+            var outOfBounds=Add(bag,"Wood",0,4);
+            Storage("Spawn",player);
+            Check(!SlotStorage.Active(bag),"out-of-bounds item blocks slot extension");
+            bag.GetAllItems().Remove(outOfBounds);
             player.rows="5";Storage("Spawn",player);
             Check(!SlotStorage.Active(bag),"custom inventory preserved");
             var rowItem=new Trader.TradeItem{m_incrementKey="invrows"};
@@ -64,6 +68,9 @@ namespace ValheimQoL
             var displaced=Add(grave.inventory,"Coal",1,1,4);
             Check(GraveRecovery.Fits(bag,grave.inventory,true)&&grave.inventory.ContainsItem(displaced),
                 "grave item gets an alternate cell without mutation");
+            var invalidPos=Add(bag,"Coal",-1,0,1);
+            Check(!GraveRecovery.Fits(bag,grave.inventory,true),"negative bag coordinate fails grave recovery safely");
+            bag.GetAllItems().Remove(invalidPos);
             grave.inventory.GetAllItems().Clear();
             var legacy=Add(bag,"Coal",7,5,3);
             Slots.Refresh(player);
@@ -163,6 +170,8 @@ namespace ValheimQoL
             ZInput.button="JoyDPadDown";UI("Navigate",nav);
             Check(jumped,"jump to container after release");
             Check(!(bool)UI("Validate",grid,new Vector2i(7,5),grid.gameObject,grid.bag,grid.bag.GetItemAt(0,4)),"drag guard");
+            UI("Detach");
+            Check(AccessTools.Field(typeof(SlotUI),"firstSlot").GetValue(null)==null,"detach clears slot reference");
         }
     }
 }

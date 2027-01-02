@@ -29,17 +29,19 @@ namespace ValheimQoL
         {
             var player = Player.m_localPlayer;
             if (!Plugin.ChestBuilding || !player || __0 != player || !QuickDeposit.CanDeposit()) return true;
-            try
-            {
-                if (__1 && (__instance.m_holdRepeatInterval <= 0f ||
-                    Time.time - ___m_lastUseTime < __instance.m_holdRepeatInterval)) return true;
-                if (waiting == __instance && Time.unscaledTime < deadline) return false;
-                Reset();
-                if (!CanFill(__instance, ___m_nview, player)) return true;
-                if (Toggle(__instance, ___m_nview, __1, __2)) return true;
-                return UseStorage(__instance, ___m_nview, player, ref __result);
-            }
+            try { return TryInteract(__instance, ___m_nview, player, __1, __2, ___m_lastUseTime, ref __result); }
             catch (Exception error) { Failure(error); return false; }
+        }
+
+        private static bool TryInteract(Fireplace fire, ZNetView view, Player player,
+            bool held, bool alternate, float lastUseTime, ref bool accepted)
+        {
+            if (held && (fire.m_holdRepeatInterval <= 0f ||
+                Time.time - lastUseTime < fire.m_holdRepeatInterval)) return true;
+            if (waiting == fire && Time.unscaledTime < deadline) return false;
+            Reset();
+            if (!CanFill(fire, view, player) || Toggle(fire, view, held, alternate)) return true;
+            return UseStorage(fire, view, player, ref accepted);
         }
 
         private static bool Toggle(Fireplace fire, ZNetView view, bool held, bool alternate)
@@ -78,10 +80,15 @@ namespace ValheimQoL
             return view.GetZDO().GetFloat(ZDOVars.s_fuel, 0f);
         }
 
+        private static bool ValidTarget(Fireplace fire, ZNetView view, Player player)
+        {
+            return fire.m_canRefill && !fire.m_infiniteFuel && fire.m_fuelItem &&
+                view && view.IsValid() && QuickDeposit.Allowed(fire, view, player);
+        }
+
         private static bool CanFill(Fireplace fire, ZNetView view, Player player)
         {
-            if (!fire.m_canRefill || fire.m_infiniteFuel || !fire.m_fuelItem) return false;
-            if (!view || !view.IsValid() || !QuickDeposit.Allowed(fire, view, player)) return false;
+            if (!ValidTarget(fire, view, player)) return false;
             var bag = player.GetInventory();
             if (bag == null || bag.HaveItem(fire.m_fuelItem.m_itemData.m_shared.m_name, true)) return false;
             var piece = fire.GetComponent<Piece>();
@@ -130,36 +137,41 @@ namespace ValheimQoL
         private static void Retry(Player __instance)
         {
             if (ReferenceEquals(waiting, null) || __instance != Player.m_localPlayer) return;
-            try
-            {
-                var fire = waiting;
-                var chest = source;
-                if (!fire || !chest || !StillTargeting(__instance, fire))
-                {
-                    Reset();
-                    Diagnostics.Count(DiagEvent.DepositCancelled);
-                    return;
-                }
-                if (Time.unscaledTime >= deadline)
-                {
-                    Reset();
-                    Diagnostics.Count(DiagEvent.DepositTimeout);
-                    __instance.Message(MessageHud.MessageType.TopLeft, "Refuel timed out");
-                    return;
-                }
-                var view = fire.GetComponent<ZNetView>();
-                var storage = chest.GetComponent<ZNetView>();
-                if (!Owned(view) || !Owned(storage))
-                {
-                    RequestOwnership(view, chest, storage, __instance);
-                    return;
-                }
-                if (!ChestState.Current(chest, storage.GetZDO().DataRevision)) return;
-                Reset();
-                if (CanFill(fire, view, __instance) && BuildChests.PrepareChest(chest, __instance, null))
-                    Fill(__instance, fire, view, chest);
-            }
+            try { RetryPending(__instance, waiting, source); }
             catch (Exception error) { Failure(error); }
+        }
+
+        private static void RetryPending(Player player, Fireplace fire, Container chest)
+        {
+            if (!fire || !chest || !StillTargeting(player, fire))
+            {
+                Reset();
+                Diagnostics.Count(DiagEvent.DepositCancelled);
+                return;
+            }
+            if (Time.unscaledTime >= deadline)
+            {
+                Reset();
+                Diagnostics.Count(DiagEvent.DepositTimeout);
+                player.Message(MessageHud.MessageType.TopLeft, "Refuel timed out");
+                return;
+            }
+            CompleteRetry(player, fire, chest);
+        }
+
+        private static void CompleteRetry(Player player, Fireplace fire, Container chest)
+        {
+            var view = fire.GetComponent<ZNetView>();
+            var storage = chest.GetComponent<ZNetView>();
+            if (!Owned(view) || !Owned(storage))
+            {
+                RequestOwnership(view, chest, storage, player);
+                return;
+            }
+            if (!ChestState.Current(chest, storage.GetZDO().DataRevision)) return;
+            Reset();
+            if (CanFill(fire, view, player) && BuildChests.PrepareChest(chest, player, null))
+                Fill(player, fire, view, chest);
         }
 
         private static void RequestOwnership(ZNetView view, Container chest, ZNetView storage, Player player)

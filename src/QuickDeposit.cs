@@ -109,17 +109,27 @@ namespace ValheimQoL
             view.Register(Request, sender => Grant(target, view, sender));
         }
 
+        private static bool CanGrant(Component target, ZNetView view, long sender)
+        {
+            return FeatureHandshake.CompatibleWorld && target && view && view.IsValid() && view.IsOwner() && sender != 0;
+        }
+
+        private static bool ChestBusy(Component target, ZDO zdo, long sender)
+        {
+            var chest = target as Container;
+            return chest && (ChestState.IsLoading(chest) || BuildIntent.Current.Keep(chest.GetInventory(),
+                zdo.GetOwner(), sender, Time.unscaledTime));
+        }
+
         // Only transfer ownership. The requesting client must still be at
         // the same input and recheck capacity before moving any items.
         private static void Grant(Component target, ZNetView view, long sender)
         {
-            if (!FeatureHandshake.CompatibleWorld || !target || !view || !view.IsValid() || !view.IsOwner() || sender == 0) return;
+            if (!CanGrant(target, view, sender)) return;
             var player = BuildChests.Requester(sender);
             if (!Allowed(target, view, player)) return;
             var zdo = view.GetZDO();
-            var chest = target as Container;
-            if (chest && (ChestState.IsLoading(chest) || BuildIntent.Current.Keep(chest.GetInventory(),
-                zdo.GetOwner(), sender, Time.unscaledTime))) return;
+            if (ChestBusy(target, zdo, sender)) return;
             ZDOMan.instance.ForceSendZDO(sender, zdo.m_uid);
             zdo.SetOwner(sender);
         }
@@ -144,15 +154,18 @@ namespace ValheimQoL
                 (machine.m_addWoodSwitch && Vector3.Distance(origin, machine.m_addWoodSwitch.transform.position) <= limit);
         }
 
-        private static bool Accessible(Container chest, ZNetView view, Player player)
+        private static bool VehicleAvailable(Container chest, ZNetView view)
         {
             if (chest.m_rootObjectOverride && chest.m_rootObjectOverride != view) return false;
-            if (chest.m_wagon && chest.m_wagon.InUse()) return false;
-            if (chest.m_rootObjectOverride && !chest.m_wagon)
-            {
-                var ship = view.GetComponent<Ship>();
-                if (!ship || (ship.m_shipControlls && ship.m_shipControlls.HaveValidUser())) return false;
-            }
+            if (chest.m_wagon) return !chest.m_wagon.InUse();
+            if (!chest.m_rootObjectOverride) return true;
+            var ship = view.GetComponent<Ship>();
+            return ship && (!ship.m_shipControlls || !ship.m_shipControlls.HaveValidUser());
+        }
+
+        private static bool Accessible(Container chest, ZNetView view, Player player)
+        {
+            if (!VehicleAvailable(chest, view)) return false;
             var piece = view.GetComponent<Piece>();
             return piece && piece.IsPlacedByPlayer() && !chest.IsInUse() && chest.GetInventory() != null &&
                 view.GetZDO().GetInt(ZDOVars.s_inUse, 0) == 0 && CheckAccess(chest, player.GetPlayerID());
@@ -264,11 +277,21 @@ namespace ValheimQoL
                 FeatureHandshake.CompatibleWorld;
         }
 
+        private static bool HasValidView(ZNetView view)
+        {
+            return view && view.IsValid() && view.HasOwner();
+        }
+
+        private static int StorageKind(Container chest)
+        {
+            return !chest ? 1 : chest.m_wagon ? 2 : chest.m_rootObjectOverride ? 3 : 0;
+        }
+
         private static void Deposit(Player player, Component input, bool pressed)
         {
             Component root = input is Switch ? (Component)MachineAt((Switch)input) : input;
             var view = (ZNetView)(root is Container ? ChestView : MachineView).GetValue(root);
-            if (!view || !view.IsValid() || !view.HasOwner() || !Allowed(root, view, player))
+            if (!HasValidView(view) || !Allowed(root, view, player))
             {
                 Diagnostics.Count(DiagEvent.DepositBlocked);
                 player.Message(MessageHud.MessageType.TopLeft, "Storage unavailable");
@@ -279,10 +302,25 @@ namespace ValheimQoL
             var chest = root as Container;
             int moved = chest ? DepositChest(player, chest, view) :
                 MachineFill.Load(player.GetInventory(), (Smelter)root, (Switch)input, view);
-            int kind = !chest ? 1 : chest.m_wagon ? 2 : chest.m_rootObjectOverride ? 3 : 0;
-            Diagnostics.Event(DiagEvent.QuickDeposit, kind, moved);
+            Diagnostics.Event(DiagEvent.QuickDeposit, StorageKind(chest), moved);
             Diagnostics.Elapsed(DiagEvent.DepositTiming, timer);
             player.Message(MessageHud.MessageType.TopLeft, moved > 0 ? "Deposited " + moved : "No matching items or space");
+        }
+
+        private static bool OwnsCurrent(Container chest, ZNetView view)
+        {
+            return chest && view && view.IsValid() && view.IsOwner() &&
+                ChestState.Current(chest, view.GetZDO().DataRevision);
+        }
+
+        private static bool ReadyOwned(Player player, Container chest, ZNetView view)
+        {
+            if (!chest || ChestState.Current(chest, view.GetZDO().DataRevision)) return true;
+            // Movement and ownership changes can advance the revision before
+            // the next scheduled container refresh. Never re-enter a load.
+            if (ChestState.IsLoading(chest)) return false;
+            RefreshStorage(chest);
+            return OwnsCurrent(chest, view) && Allowed(chest, view, player);
         }
 
         private static bool Ready(Player player, Component input, ZNetView view, bool pressed)
@@ -301,16 +339,7 @@ namespace ValheimQoL
             }
             if (view.IsOwner())
             {
-                var chest = input as Container;
-                if (!chest || ChestState.Current(chest, view.GetZDO().DataRevision)) return true;
-                // Movement and ownership changes can advance the revision before
-                // the next scheduled container refresh. Never re-enter a load.
-                if (!ChestState.IsLoading(chest))
-                {
-                    RefreshStorage(chest);
-                    if (chest && view && view.IsValid() && view.IsOwner() &&
-                        ChestState.Current(chest, view.GetZDO().DataRevision) && Allowed(chest, view, player)) return true;
-                }
+                if (ReadyOwned(player, input as Container, view)) return true;
             }
             else if (pressed || now >= nextRequest)
             {

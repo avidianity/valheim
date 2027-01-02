@@ -128,7 +128,9 @@ namespace ValheimQoL {
     public static class Floating {
         public static float waterLevel=-100f;
         public static float tarLevel=-100f;
+        public static bool throwOnQuery;
         public static float GetLiquidLevel(Vector3 p,float waveFactor,LiquidType type){
+            if(throwOnQuery) throw new InvalidOperationException("liquid fault");
             return type==LiquidType.Tar?tarLevel:waterLevel;
         }
     }
@@ -254,6 +256,7 @@ namespace ValheimQoL {
             FeatureHandshake.RecoverableArrowsAllowed=true;
             Floating.waterLevel=-100f;
             Floating.tarLevel=-100f;
+            Floating.throwOnQuery=false;
             Character.interior=false;
             ZoneSystem.instance=new ZoneSystem();
             ZNetScene.instance=new ZNetScene();
@@ -556,6 +559,15 @@ namespace ValheimQoL {
             CallAfter(errProj,Vector3.zero,Vector3.up,view,new Vector3(0,-5,0),true,hsErr);
             Check(Diagnostics.events.Count==1 && Diagnostics.events[0]==DiagEvent.ArrowRecoveryFailure &&
                 Plugin.Log.errors.Count==1,"exception isolation");
+
+            ResetEnv();
+            Floating.throwOnQuery=true;
+            var beforeErrProj=FireArrow(local,woodArrow);
+            var hsBeforeErr=CallBefore(beforeErrProj,groundCol,Vector3.zero,false,view,local,false);
+            Floating.throwOnQuery=false;
+            Check(!IsTracked(hsBeforeErr) && Diagnostics.events.Count==1 &&
+                Diagnostics.events[0]==DiagEvent.ArrowRecoveryFailure && Plugin.Log.errors.Count==1,
+                "BeforeHit exception isolation");
 
             Console.WriteLine("Verified recoverable arrows with "+assertions+" assertions.");
         }

@@ -61,16 +61,23 @@ namespace ValheimQoL
             return width >= 256 && width <= 4096 && (width & (width - 1)) == 0 && width * width == pixels;
         }
 
+        private static string StorePath(int pixels)
+        {
+            var net = ZNet.instance;
+            if (!net || !net.IsServer() || ZNet.GetWorldIfIsHost() == null) return null;
+            string file = Path.Combine(Paths.ConfigPath, "ValheimQoL", net.GetWorldUID() + ".map");
+            if (Application.isBatchMode && pixels != 2048 * 2048 &&
+                !File.Exists(file) && !File.Exists(file + ".bak"))
+                return null;
+            return file;
+        }
+
         private static bool Open(int pixels)
         {
             if (stopped || !Supported(pixels)) return false;
             if (store != null) return store.Area.Length * 8 == pixels;
-            var net = ZNet.instance;
-            if (!net || !net.IsServer() || ZNet.GetWorldIfIsHost() == null) return false;
-            string file = Path.Combine(Paths.ConfigPath, "ValheimQoL", net.GetWorldUID() + ".map");
-            if (Application.isBatchMode && pixels != 2048 * 2048 &&
-                !File.Exists(file) && !File.Exists(file + ".bak"))
-                return false;
+            string file = StorePath(pixels);
+            if (file == null) return false;
             try
             {
                 store = new MapStore(file, pixels);

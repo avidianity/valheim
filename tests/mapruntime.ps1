@@ -234,10 +234,10 @@ class ZNetPeer {
 }
 class ZNet : UnityEngine.Object {
     public static ZNet instance;
-    public bool host;
+    public bool host,failServer;
     public long world;
     public ZRpc upstream;
-    public bool IsServer() { return host; }
+    public bool IsServer() { if (failServer) throw new InvalidOperationException("Simulated net fault"); return host; }
     public long GetWorldUID() { return world; }
     public ZRpc GetServerRPC() { return upstream; }
     public static bool IsOpenServer() { return true; }
@@ -630,6 +630,57 @@ public static class MapScenario {
         Check(!MapSync.HasSubscribers && Diagnostics.events.Contains(DiagEvent.MapStopped),"Corrupt map accepted");
         Close();
         Check(File.ReadAllBytes(file).Length==2,"Corrupt file replaced");
+        HostEdgeFaults();
+    }
+
+    static void HostEdgeFaults() {
+        // Headless server rejects non-2048x2048 map creation when no existing store file exists.
+        ZNet.instance=new ZNet {host=true,world=789};
+        Minimap.instance=null;
+        Application.isBatchMode=true;
+        var batchPeer=AddPeer().m_rpc;
+        batchPeer.Receive("Join",65536);
+        Application.isBatchMode=false;
+        Check(!MapSync.HasSubscribers && (int)batchPeer.Last("Begin")[0]==0,"Dedicated server accepted non-2048 fresh map");
+        Close();
+
+        // Broken peer RPC on Join, Broadcast, and SendResolution isolates only the broken peer.
+        ZNet.instance=new ZNet {host=true,world=123};
+        var failingJoin=AddPeer().m_rpc;
+        failingJoin.broken=true;
+        failingJoin.Receive("Join",65536);
+        Check(!MapSync.HasSubscribers,"Broken peer subscribed despite failed Begin RPC");
+        var good=AddPeer().m_rpc;
+        var dropOnArea=AddPeer().m_rpc;
+        var dropOnRes=AddPeer().m_rpc;
+        good.Receive("Join",65536);
+        dropOnArea.Receive("Join",65536);
+        dropOnRes.Receive("Join",65536);
+        dropOnArea.broken=true;
+        good.Receive("Area",MapWire.Area(0,new byte[]{64}));
+        Check(!Read<IDictionary>(typeof(MapSync),"clients").Contains(dropOnArea),"Broadcast kept broken peer");
+        Tick(15);
+        Tick(16);
+        Tick(17);
+        var dup=NewPin("Meadow");
+        dropOnRes.Receive("Pin",MapWire.Pin(dup));
+        dropOnRes.broken=true;
+        Tick(20);
+        Check(!Read<IDictionary>(typeof(MapSync),"clients").Contains(dropOnRes),"SendResolution kept broken peer");
+
+        // OnShutdown ignores foreign ZNet instances and closes on the active instance.
+        Run(typeof(MapSync),"OnShutdown",new ZNet());
+        Check(MapSync.HasSubscribers,"Foreign ZNet shutdown closed active map sync");
+        Run(typeof(MapSync),"OnShutdown",ZNet.instance);
+        Check(!MapSync.HasSubscribers,"Active ZNet shutdown did not close map sync");
+
+        // Unexpected Tick exception stops sync cleanly.
+        ZNet.instance=new ZNet {host=true,world=123,failServer=true};
+        Diagnostics.events.Clear();
+        Tick(21);
+        ZNet.instance.failServer=false;
+        Check(Diagnostics.events.Contains(DiagEvent.MapStopped),"Tick fault did not record MapStopped");
+        Close();
     }
 
     static bool Render(Minimap map) {

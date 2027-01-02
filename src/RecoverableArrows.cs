@@ -103,6 +103,15 @@ namespace ValheimQoL
             Tracked.Add(__instance, ammo);
         }
 
+        private static bool CanTrackHit(Projectile projectile, ZNetView view, Character owner, bool didHit, out Item ammo)
+        {
+            ammo = null;
+            if (Application.isBatchMode || !FeatureHandshake.RecoverableArrowsAllowed || didHit ||
+                !view || !view.IsValid() || !view.IsOwner()) return false;
+            var local = Player.m_localPlayer;
+            return local && owner == local && Tracked.TryGetValue(projectile, out ammo);
+        }
+
         // Classify the hit before IDestructible.Damage can synchronously
         // deactivate a felled TreeBase or shattered MineRock.
         [HarmonyPrefix, HarmonyPatch(typeof(Projectile), "OnHit")]
@@ -110,12 +119,8 @@ namespace ValheimQoL
             ZNetView ___m_nview, Character ___m_owner, bool ___m_didHit, out HitState __state)
         {
             __state = default(HitState);
-            if (Application.isBatchMode || !FeatureHandshake.RecoverableArrowsAllowed || ___m_didHit ||
-                !___m_nview || !___m_nview.IsValid() || !___m_nview.IsOwner()) return;
-            var local = Player.m_localPlayer;
-            if (!local || ___m_owner != local) return;
             Item ammo;
-            if (!Tracked.TryGetValue(__instance, out ammo)) return;
+            if (!CanTrackHit(__instance, ___m_nview, ___m_owner, ___m_didHit, out ammo)) return;
             try
             {
                 bool target = __0 && __0.GetComponent<IHitProjectile>() != null;

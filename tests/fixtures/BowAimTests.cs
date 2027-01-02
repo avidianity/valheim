@@ -22,9 +22,8 @@ namespace ValheimQoL
 {
     public static partial class WorldTests
     {
-        static void BowAimTests()
+        static void TestBowPitchAndFacing()
         {
-            var t=typeof(BowAim);
             // PitchDegrees: up -> negative angle, down -> positive angle, clamped at +/-80, invalid -> 0.
             Check(Mathf.Approximately(BowAim.PitchDegrees(new Vector3(0,0,1)),0f),"level pitch is zero");
             Check(Mathf.Approximately(BowAim.PitchDegrees(new Vector3(0,0.5f,(float)Math.Sqrt(0.75))),-30f),"upward 30 degrees");
@@ -39,7 +38,10 @@ namespace ValheimQoL
             var capped=BowAim.FacingAim(player.transform,1f);
             Check(Mathf.Approximately(capped.y,BowAim.MaxAimVertical) && Mathf.Approximately(capped.sqrMagnitude,1f),"85 degree aim cap unit length");
             Check(BowAim.FacingAim(null,0.5f)==Vector3.forward && BowAim.FacingAim(player.transform,float.NaN)==Vector3.forward,"invalid facing aim fallback");
+        }
 
+        static void TestBowAimExpansion(Type t)
+        {
             // ExpandProjectileAim hook guards, launchAngle clamping, and BowAimSteep deduplication (>45 deg only).
             int steepBefore=Seen(DiagEvent.BowAimSteep);
             var attack=new Attack{m_useCharacterFacing=true,m_useCharacterFacingYAim=true};
@@ -67,14 +69,17 @@ namespace ValheimQoL
             Call(t,"ExpandProjectileAim",aimArgs);
             Check((Vector3)aimArgs[2]==Vector3.forward,"disabled BowAim leaves projectile untouched");
             Plugin.BowAim=true;
+        }
 
-            // PitchBowPose & BlendLookAt across 3-bone, 2-bone, and 1-bone rigs, remote players, release hold, and cancel.
+        static void TestBowPoseSetupAndBlend(Type t,out CharacterAnimEvent ev,out Animator anim,
+            out Transform spine,out Transform chest,out Transform upper)
+        {
             var evGo=new GameObject("Anim");
-            var ev=evGo.AddComponent<CharacterAnimEvent>();
-            var anim=evGo.AddComponent<Animator>();
-            var spine=new GameObject("Spine").transform;
-            var chest=new GameObject("Chest").transform;
-            var upper=new GameObject("UpperChest").transform;
+            ev=evGo.AddComponent<CharacterAnimEvent>();
+            anim=evGo.AddComponent<Animator>();
+            spine=new GameObject("Spine").transform;
+            chest=new GameObject("Chest").transform;
+            upper=new GameObject("UpperChest").transform;
             anim.spine=spine;anim.chest=chest;anim.upperChest=upper;
 
             // Non-player ignored.
@@ -109,7 +114,10 @@ namespace ValheimQoL
             Call(t,"PitchBowPose",ev,0.01f,player,anim,Vector3.zero);
             Check(Mathf.Approximately(spine.rotation.bank,28f) && Mathf.Approximately(chest.rotation.bank,28f) &&
                 Mathf.Approximately(upper.rotation.bank,24f),"culled animator bones do not stack pitch");
+        }
 
+        static void TestBowPoseResetAndRelease(Type t,CharacterAnimEvent ev,Animator anim,Transform spine,Transform chest,Transform upper)
+        {
             // When Animator evaluates (OnAnimatorMove) with a fresh base pose, capture the new base instead of restoring stale pose.
             spine.rotation=new Quaternion{bank=5f};
             chest.rotation=new Quaternion{bank=3f};
@@ -138,7 +146,11 @@ namespace ValheimQoL
             Call(t,"PitchBowPose",ev,0.01f,player,anim,Vector3.zero);
             Check(Mathf.Approximately(spine.rotation.bank,5f) && Mathf.Approximately(chest.rotation.bank,3f) &&
                 Mathf.Approximately(upper.rotation.bank,2f),"level look restores unpitched base pose");
+            TestBowReleaseHold(t,ev,anim,spine,chest,upper);
+        }
 
+        static void TestBowReleaseHold(Type t,CharacterAnimEvent ev,Animator anim,Transform spine,Transform chest,Transform upper)
+        {
             // Reset to clean zero pose via Animator step for release-hold test.
             spine.rotation=chest.rotation=upper.rotation=new Quaternion();
             Call(t,"MarkAnimUpdated",ev);
@@ -153,7 +165,10 @@ namespace ValheimQoL
             for(int i=0;i<6;i++) Call(t,"PitchBowPose",ev,0.1f,player,anim,Vector3.zero);
             Check(Mathf.Approximately(spine.rotation.bank,0f) && Mathf.Approximately(chest.rotation.bank,0f) &&
                 Mathf.Approximately(upper.rotation.bank,0f),"blends back to zero and restores base pose");
+        }
 
+        static void TestBowInterruptsAndCustomRigs(Type t,CharacterAnimEvent ev,Animator anim,Transform spine)
+        {
             // Disabling BowAim mid-draw restores bones immediately on a non-physics frame.
             anim.bowAim=true;
             Call(t,"PitchBowPose",ev,0.1f,player,anim,Vector3.zero);
@@ -187,7 +202,10 @@ namespace ValheimQoL
             Call(t,"PitchBowPose",evEmpty,0.1f,player,animEmpty,Vector3.zero);
             Call(t,"BlendLookAt",evEmpty,player,animEmpty,1f,0.5f,1f,0f,0.5f);
             Check(animEmpty.lookCalls==0,"boneless custom rig leaves LookAt IK untouched");
+        }
 
+        static void TestBowRemoteRigsAndFaults(Type t)
+        {
             // 2-bone rig (no UpperChest) and remote player via synced bow_aim + m_headLookDir (even when local is FirstPerson).
             FirstPerson.Active=true;
             var remotePlayer=new GameObject("Remote").AddComponent<Player>();
@@ -233,8 +251,19 @@ namespace ValheimQoL
             Check(Diagnostics.events.Contains(DiagEvent.BowAimSteep) &&
                 Diagnostics.events.Contains(DiagEvent.BowAimRestored) &&
                 Diagnostics.events.Contains(DiagEvent.BowAimTiming),"bow aim telemetry emitted");
-
             player.lookDir=new Vector3(0,0,1);
+        }
+
+        static void BowAimTests()
+        {
+            var t=typeof(BowAim);
+            TestBowPitchAndFacing();
+            TestBowAimExpansion(t);
+            CharacterAnimEvent ev;Animator anim;Transform spine,chest,upper;
+            TestBowPoseSetupAndBlend(t,out ev,out anim,out spine,out chest,out upper);
+            TestBowPoseResetAndRelease(t,ev,anim,spine,chest,upper);
+            TestBowInterruptsAndCustomRigs(t,ev,anim,spine);
+            TestBowRemoteRigsAndFaults(t);
         }
     }
 }

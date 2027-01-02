@@ -24,18 +24,18 @@ namespace ValheimQoL
             return body;
         }
 
-        static void CartPhysics()
+        static void TestCartSetupAndHitch(System.Type t,out GameObject go,out Vagon cart,out Rigidbody root,
+            out ZNetView view,out ConfigurableJoint hitch,out Floating floating,out Rigidbody a,out Rigidbody b,out CartAxle axle)
         {
-            var t=typeof(CartHandling);
-            var go=new GameObject();
-            var cart=go.AddComponent<Vagon>();
-            var root=go.AddComponent<Rigidbody>();
-            var view=go.AddComponent<ZNetView>();
-            var hitch=go.AddComponent<ConfigurableJoint>();
-            var floating=go.AddComponent<Floating>();
+            go=new GameObject();
+            cart=go.AddComponent<Vagon>();
+            root=go.AddComponent<Rigidbody>();
+            view=go.AddComponent<ZNetView>();
+            hitch=go.AddComponent<ConfigurableJoint>();
+            floating=go.AddComponent<Floating>();
             Call(t,"Setup",cart,view,root);
             Check(!go.GetComponent<CartAxle>(),"incomplete cart ignored");
-            var a=Wheel(root,-1);var b=Wheel(root,1);
+            a=Wheel(root,-1);b=Wheel(root,1);
             b.useGravity=false;
             cart.m_wheels=new[]{a,b};
             Plugin.CartHandling=false;
@@ -48,7 +48,7 @@ namespace ValheimQoL
             a.isKinematic=false;
             Call(t,"Setup",cart,view,root);
             Call(t,"Setup",cart,view,root);
-            var axle=go.GetComponent<CartAxle>();
+            axle=go.GetComponent<CartAxle>();
             Check(axle && root.centerOfMass.y==-0.12f && root.angularDamping==0.45f,"one stability adjustment");
             view.data.owner=2;
             Call(t,"Hitch",cart,hitch,view);
@@ -57,7 +57,10 @@ namespace ValheimQoL
             Call(t,"Hitch",cart,hitch,view);
             Call(t,"Hitch",cart,hitch,view);
             Check(hitch.linearLimitSpring.spring==225 && hitch.linearLimitSpring.damper==15,"hitch does not compound");
-            var tick=AccessTools.Method(typeof(CartAxle),"FixedUpdate");
+        }
+
+        static void TestCartAxleHandoff(Rigidbody root,ZNetView view,Rigidbody a,Rigidbody b,CartAxle axle,System.Reflection.MethodInfo tick)
+        {
             root.position=new Vector3(10,0,0);
             root.rotation=new Quaternion{reversed=true};
             root.linearVelocity=new Vector3(0,0,2);
@@ -72,9 +75,13 @@ namespace ValheimQoL
             view.data.owner=1;
             tick.Invoke(axle,null);
             Check(a.position.x==11 && a.useGravity && !b.useGravity &&
-                a.linearVelocity.z==2 && b.linearVelocity.z==2 &&
-                Mathf.Approximately(root.mass,50f/3f) && Mathf.Approximately(a.mass,50f/3f) &&
-                Mathf.Approximately(b.mass,50f/3f),"handoff momentum, gravity and solo stock mass");
+                a.linearVelocity.z==2 && b.linearVelocity.z==2,"handoff momentum and gravity");
+            Check(Mathf.Approximately(root.mass,50f/3f) && Mathf.Approximately(a.mass,50f/3f) &&
+                Mathf.Approximately(b.mass,50f/3f),"handoff solo stock mass");
+        }
+
+        static void TestCartAxleSuspendAndDisable(ZNetView view,Rigidbody a,Rigidbody b,CartAxle axle,System.Reflection.MethodInfo tick)
+        {
             view.data.owner=0;
             tick.Invoke(axle,null);
             b.isKinematic=true;
@@ -84,6 +91,10 @@ namespace ValheimQoL
             tick.Invoke(axle,null);
             AccessTools.Method(typeof(CartAxle),"OnDisable").Invoke(axle,null);
             Check(a.useGravity && !b.useGravity,"disable restores wheel state");
+        }
+
+        static void TestCartLiftRecovery(System.Type t,Rigidbody root,ZNetView view,Floating floating,Rigidbody a,Rigidbody b)
+        {
             var args=new object[]{floating,null};
             Call(t,"BeforeLift",args);
             view.data.owner=1;
@@ -98,13 +109,17 @@ namespace ValheimQoL
             Call(t,"AfterLift",args);
             Check(root.position.y==3 && a.position.y==3 && b.position.y==3 &&
                 a.linearVelocity.z==0 && root.linearVelocity.z==0,"whole assembly recovered");
+        }
 
+        static void TestCartCoopScalingAndHysteresis(System.Type t,Vagon cart,Rigidbody root,ConfigurableJoint hitch,
+            Rigidbody a,Rigidbody b,CartAxle axle,System.Reflection.MethodInfo tick,out Player h1,out Player h2,out Player h3)
+        {
             // Proximity co-op mass scaling: 2 players = 50%, 3 = 33%, 4 = 25%.
             root.position=new Vector3(10,0,0);
             var pullerBody=player.GetComponent<Rigidbody>()??player.gameObject.AddComponent<Rigidbody>();
-            var h1=new GameObject("H1").AddComponent<Player>();
-            var h2=new GameObject("H2").AddComponent<Player>();
-            var h3=new GameObject("H3").AddComponent<Player>();
+            h1=new GameObject("H1").AddComponent<Player>();
+            h2=new GameObject("H2").AddComponent<Player>();
+            h3=new GameObject("H3").AddComponent<Player>();
             h1.transform.position=new Vector3(8,0,0);
             h2.transform.position=new Vector3(12,0,0);
             h3.transform.position=new Vector3(10,0,-2);
@@ -156,7 +171,10 @@ namespace ValheimQoL
             h2.transform.position=new Vector3(13.2f,0,0); // 3.2m: does not re-enter until <= 3.0m
             tick.Invoke(axle,null);
             Check(Mathf.Approximately(root.mass,300f/9f),"hysteresis prevents re-entry at 3.2m");
+        }
 
+        static void TestCartHelperExclusions(Rigidbody root,CartAxle axle,System.Reflection.MethodInfo tick,Player h1,Player h2,Player h3)
+        {
             // Exclusions: dead, swimming, attached, encumbered, emoting, sitting, teleporting, cart bed (<1.15m), too high.
             h1.dead=true;
             h2.transform.position=new Vector3(10.9f,0,0); // inside cart bed (< 1.15m)
@@ -185,7 +203,11 @@ namespace ValheimQoL
             tick.Invoke(axle,null);
             Check(Mathf.Approximately(root.mass,50f),"only valid close helper counts");
             h2.swimming=false;h3.teleporting=false;
+        }
 
+        static void TestCartCargoRefresh(System.Type t,GameObject go,Vagon cart,Rigidbody root,ZNetView view,
+            Rigidbody a,Rigidbody b,CartAxle axle,System.Reflection.MethodInfo tick,Player h1,Player h2,Player h3)
+        {
             // Losing ownership or Release() restores full unscaled mass; regaining ownership, Container.Load() and Container.Save() refresh stock mass.
             view.data.owner=2;
             tick.Invoke(axle,null);
@@ -207,6 +229,12 @@ namespace ValheimQoL
             for(int k=0;k<15;k++) cargo.inventory.AddItem(new ItemDrop.ItemData()); // +15 weight * 2 = +30 -> 150 total -> 150/(3*2)=25 per body
             Call(t,"RefreshCartMassOnSave",cargo);
             Check(Mathf.Approximately(root.mass,25f) && Mathf.Approximately(a.mass,25f),"Container.Save refreshes local owner cart mass immediately");
+            TestCartSoloOwnershipRefresh(cart,cargo,root,view,a,b,axle,tick,h1);
+        }
+
+        static void TestCartSoloOwnershipRefresh(Vagon cart,Container cargo,Rigidbody root,ZNetView view,
+            Rigidbody a,Rigidbody b,CartAxle axle,System.Reflection.MethodInfo tick,Player h1)
+        {
             // Solo ownership handoff (haulers stays 1) immediately refreshes cargo Rigidbody mass without waiting 5s for Vagon.UpdateMass.
             h1.transform.position=new Vector3(20,0,0);
             tick.Invoke(axle,null); // now solo at 150/3 = 50
@@ -230,20 +258,43 @@ namespace ValheimQoL
             h1.transform.position=new Vector3(8,0,0);
             tick.Invoke(axle,null);
             cart.m_container=null;
+        }
 
+        static void TestCartDisableAndNullPlayers(System.Type t,Vagon cart,Rigidbody root,ZNetView view,CartAxle axle,System.Reflection.MethodInfo tick)
+        {
             // Disabled cart handling restores vanilla mass.
             Plugin.CartHandling=false;
-            massArgs[1]=300f;
+            var massArgs=new object[]{cart,300f};
             Call(t,"ScaleMass",massArgs);
             Check(Mathf.Approximately((float)massArgs[1],300f),"disabled cart handling uses vanilla mass");
             tick.Invoke(axle,null);
             Check(Mathf.Approximately(root.mass,100f),"disabled cart handling restores full mass");
             Plugin.CartHandling=true;
+            var savedPlayers=Player.allPlayers;
+            Player.allPlayers=null;
+            tick.Invoke(axle,null);
+            Player.allPlayers=savedPlayers;
+            Check(Mathf.Approximately(root.mass,100f),"null player list falls back to solo mass");
             cart.m_attachJoin=null;
             Player.allPlayers.Clear();
-
             view.data=null;
             tick.Invoke(axle,null);
+        }
+
+        static void CartPhysics()
+        {
+            var t=typeof(CartHandling);
+            GameObject go;Vagon cart;Rigidbody root,a,b;ZNetView view;ConfigurableJoint hitch;Floating floating;CartAxle axle;
+            TestCartSetupAndHitch(t,out go,out cart,out root,out view,out hitch,out floating,out a,out b,out axle);
+            var tick=AccessTools.Method(typeof(CartAxle),"FixedUpdate");
+            TestCartAxleHandoff(root,view,a,b,axle,tick);
+            TestCartAxleSuspendAndDisable(view,a,b,axle,tick);
+            TestCartLiftRecovery(t,root,view,floating,a,b);
+            Player h1,h2,h3;
+            TestCartCoopScalingAndHysteresis(t,cart,root,hitch,a,b,axle,tick,out h1,out h2,out h3);
+            TestCartHelperExclusions(root,axle,tick,h1,h2,h3);
+            TestCartCargoRefresh(t,go,cart,root,view,a,b,axle,tick,h1,h2,h3);
+            TestCartDisableAndNullPlayers(t,cart,root,view,axle,tick);
         }
     }
 }

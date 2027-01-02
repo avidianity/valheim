@@ -36,6 +36,8 @@ namespace ValheimQoL
         private readonly long[] totals = new long[5];
         private readonly Dictionary<DiagEvent, long> events = new Dictionary<DiagEvent, long>();
 
+        internal static Action<Thread> StartWorker = thread => thread.Start();
+
         internal DiagnosticStore(string root, int days, int maxMB)
         {
             this.root = root;
@@ -44,7 +46,7 @@ namespace ValheimQoL
             try
             {
                 worker = new Thread(Run) { IsBackground = true, Name = "ValheimQoL diagnostics" };
-                worker.Start();
+                StartWorker(worker);
             }
             catch (Exception) { worker = null; }
         }

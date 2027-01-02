@@ -25,21 +25,8 @@ namespace ValheimQoL
             return vanilla;
         }
 
-        static void Refuel()
+        static void TestRefuelBasicAndGates(Fireplace fire,ZNetView view,Container chest,ItemDrop.ItemData resin)
         {
-            var type=typeof(FuelFromChests);
-            var go=new GameObject("torch");
-            go.AddComponent<Piece>();
-            var fire=go.AddComponent<Fireplace>();
-            var view=go.AddComponent<ZNetView>();
-            Call(type,"Register",fire,view);
-            var box=new GameObject("chest");
-            var chest=box.AddComponent<Container>();
-            var owner=chest.m_nview=box.AddComponent<ZNetView>();
-            var bag=chest.inventory;
-            var resin=Add(bag,"Resin",0,0,5);
-            fire.m_fuelItem=resin.m_dropPrefab.GetComponent<ItemDrop>();
-            player.hover=go;
             Check(UseFire(fire),"no storage uses vanilla");
             BuildChests.nearby.Add(chest);
             resin.m_equipped=true;
@@ -60,10 +47,27 @@ namespace ValheimQoL
             fire.m_infiniteFuel=true;
             Check(UseFire(fire),"infinite fire");
             fire.m_infiniteFuel=false;
+        }
+
+        static void TestRefuelOwnershipAndRetry(Type type,GameObject go,Fireplace fire,ZNetView view,Container chest,ZNetView owner,ItemDrop.ItemData resin)
+        {
             owner.data.owner=2;view.data.owner=2;
             Check(!UseFire(fire) && view.requests==1,"wait for owners");
             Check(!UseFire(fire) && view.requests==1,"duplicate request");
             Call(type,"Retry",player);
+            Time.unscaledTime+=0.3f;
+            Call(type,"Retry",player);
+            Check(view.requests==2,"retry re-requests remote fireplace ownership");
+            view.data.owner=0;
+            Time.unscaledTime+=0.3f;
+            Call(type,"Retry",player);
+            Check(view.IsOwner(),"retry claims unowned fireplace");
+            Call(type,"OnNetDestroy",new ZNet());
+            Check(HarmonyLib.AccessTools.Field(type,"waiting").GetValue(null)==fire,"foreign net destroy keeps pending refuel");
+            Call(type,"OnNetDestroy",ZNet.instance);
+            Check(HarmonyLib.AccessTools.Field(type,"waiting").GetValue(null)==null,"active net destroy resets pending refuel");
+            owner.data.owner=2;view.data.owner=2;
+            Check(!UseFire(fire),"re-enter waiting refuel");
             owner.data.owner=1;view.data.owner=1;owner.data.DataRevision=1;
             Call(type,"Retry",player);
             Check(resin.m_stack==3,"stale revision");
@@ -81,6 +85,10 @@ namespace ValheimQoL
             player.hover=go;UseFire(fire);Time.unscaledTime+=3;Call(type,"Retry",player);
             owner.data.owner=1;Call(type,"Retry",player);
             Check(resin.m_stack==2,"look away or timeout");
+        }
+
+        static void TestRefuelRefunds(Type type,Fireplace fire,ZNetView view,ZNetView owner,Inventory bag)
+        {
             fire.reject=true;view.data.owner=0;
             UseFire(fire);
             Check(bag.CountItems("Resin",-1,true)==2 && view.data.fuel==1,"refund on rejection");
@@ -91,6 +99,26 @@ namespace ValheimQoL
             owner.data.owner=1;
             Call(type,"Retry",player);
             Check(bag.CountItems("Resin",-1,true)==2 && view.data.fuel==1,"refund after transfer exception");
+        }
+
+        static void Refuel()
+        {
+            var type=typeof(FuelFromChests);
+            var go=new GameObject("torch");
+            go.AddComponent<Piece>();
+            var fire=go.AddComponent<Fireplace>();
+            var view=go.AddComponent<ZNetView>();
+            Call(type,"Register",fire,view);
+            var box=new GameObject("chest");
+            var chest=box.AddComponent<Container>();
+            var owner=chest.m_nview=box.AddComponent<ZNetView>();
+            var bag=chest.inventory;
+            var resin=Add(bag,"Resin",0,0,5);
+            fire.m_fuelItem=resin.m_dropPrefab.GetComponent<ItemDrop>();
+            player.hover=go;
+            TestRefuelBasicAndGates(fire,view,chest,resin);
+            TestRefuelOwnershipAndRetry(type,go,fire,view,chest,owner,resin);
+            TestRefuelRefunds(type,fire,view,owner,bag);
             BuildChests.nearby.Clear();player.hover=null;
         }
     }

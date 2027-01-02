@@ -259,17 +259,19 @@ namespace ValheimQoL
         {
             Client client;
             if (!Diagnostics.Central || sender == null || !clients.TryGetValue(sender, out client) || client.Number == 0) return;
-            try
-            {
-                double now = Time.unscaledTimeAsDouble;
-                if (!client.Allow(now) || !Active(client.Peer)) return;
-                var records = Decode(packet);
-                if (records == null) { Diagnostics.Event(DiagEvent.PacketRejected, client.Number, 1); return; }
-                if (!client.AllowRecords(now, records.Length)) return;
-                foreach (var record in records) Diagnostics.Remote(client.Number, record);
-                Diagnostics.Event(DiagEvent.UploadReceived, client.Number, records.Length);
-            }
+            try { ReceiveFrom(client, packet); }
             catch (Exception) { Diagnostics.Event(DiagEvent.PacketRejected, client.Number, 1); }
+        }
+
+        private static void ReceiveFrom(Client client, ZPackage packet)
+        {
+            double now = Time.unscaledTimeAsDouble;
+            if (!client.Allow(now) || !Active(client.Peer)) return;
+            var records = Decode(packet);
+            if (records == null) { Diagnostics.Event(DiagEvent.PacketRejected, client.Number, 1); return; }
+            if (!client.AllowRecords(now, records.Length)) return;
+            foreach (var record in records) Diagnostics.Remote(client.Number, record);
+            Diagnostics.Event(DiagEvent.UploadReceived, client.Number, records.Length);
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "Disconnect")]

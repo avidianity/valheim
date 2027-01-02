@@ -520,9 +520,11 @@ namespace ValheimQoL
         }
 
         // Nearby chests are beyond interaction reach, so the caller supplies the access rule.
-        internal static int DepositNearby(Player player, Container chest, ZNetView view, Func<bool> allowed)
+        internal static int DepositNearby(Player player, Container chest, ZNetView view, Func<bool> allowed,
+            System.Collections.Generic.HashSet<Item> allowedItems = null)
         {
-            return DepositInto(player, chest, view, allowed, item => KeptNearby(player, item));
+            return DepositInto(player, chest, view, allowed,
+                item => KeptNearby(player, item) || (allowedItems != null && !allowedItems.Contains(item)));
         }
 
         // One press can reach every chest in a base. Unlike a deposit into one
@@ -539,11 +541,21 @@ namespace ValheimQoL
                 OwnsCurrent(chest, view) && inventory == chest.GetInventory() && allowed(), skip);
         }
 
-        internal static bool HasDepositableItems(Player player)
+        internal static void SnapshotNearby(Player player, System.Collections.Generic.HashSet<Item> target)
+        {
+            target.Clear();
+            var bag = player.GetInventory();
+            foreach (var item in bag.GetAllItems())
+                if (InPack(bag, item) && !KeptNearby(player, item)) target.Add(item);
+        }
+
+        internal static bool HasDepositableItems(Player player,
+            System.Collections.Generic.HashSet<Item> allowedItems = null)
         {
             var bag = player.GetInventory();
             foreach (var item in bag.GetAllItems())
-                if (InPack(bag, item) && !KeptNearby(player, item)) return true;
+                if (InPack(bag, item) && !KeptNearby(player, item) &&
+                    (allowedItems == null || allowedItems.Contains(item))) return true;
             return false;
         }
 
@@ -564,13 +576,26 @@ namespace ValheimQoL
             return moved;
         }
 
+        // Defer chest.m_onChanged until MoveItemToThis finishes removing from bag,
+        // so a destination callback exception cannot leave a duplicated stack.
+        private static void RunMove(Inventory chest, Action move)
+        {
+            var onChanged = chest.m_onChanged;
+            int before = chest.CountItems(null, -1, true);
+            chest.m_onChanged = null;
+            try { move(); }
+            finally { chest.m_onChanged = onChanged; }
+            if (onChanged != null && chest.CountItems(null, -1, true) != before) onChanged();
+        }
+
         // Inventory callbacks can move another stack or close access between
         // transfers. Vanilla adds to the destination before debiting the bag.
         private static void MoveStack(Inventory bag, Inventory chest, Item item, Func<bool> writable)
         {
             if (chest.GetEmptySlots() > 0)
             {
-                if (writable() && bag.ContainsItem(item)) chest.MoveItemToThis(bag, item);
+                if (writable() && bag.ContainsItem(item))
+                    RunMove(chest, () => chest.MoveItemToThis(bag, item));
                 return;
             }
             FillPartialStacks(bag, chest, item, writable);
@@ -585,7 +610,8 @@ namespace ValheimQoL
                 int room = stack.m_shared.m_maxStackSize - stack.m_stack;
                 if (room <= 0 || !CanMerge(stack, item)) continue;
                 if (!writable() || !bag.ContainsItem(item) || !chest.ContainsItem(stack)) return;
-                chest.MoveItemToThis(bag, item, Math.Min(room, item.m_stack), stack.m_gridPos.x, stack.m_gridPos.y);
+                int count = Math.Min(room, item.m_stack);
+                RunMove(chest, () => chest.MoveItemToThis(bag, item, count, stack.m_gridPos.x, stack.m_gridPos.y));
                 if (item.m_stack <= 0) return;
             }
         }

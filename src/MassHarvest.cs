@@ -18,15 +18,9 @@ namespace ValheimQoL
         private static readonly FieldInfo ViewField = AccessTools.Field(typeof(Pickable), "m_nview");
         private static readonly FieldInfo FloatingField = AccessTools.Field(typeof(Pickable), "m_floating");
 
-        private static readonly HashSet<string> HarvestableItems = new HashSet<string>(StringComparer.Ordinal)
-        {
-            "Vineberry", "Raspberry", "Blueberry", "Cloudberry", "Lingonberry",
-            "Mushroom", "MushroomYellow", "MushroomBlue", "Thistle", "Dandelion",
-            "SmokePuff", "Fiddlehead", "Carrot", "CarrotSeeds", "Turnip", "TurnipSeeds",
-            "Onion", "OnionSeeds", "Barley", "Flax", "MushroomJotunPuffs", "MushroomMagecap"
-        };
         private static readonly HashSet<Pickable> Tracked = new HashSet<Pickable>();
         private static readonly Dictionary<Pickable, float> PendingPicks = new Dictionary<Pickable, float>();
+        private static readonly List<Pickable> StalePending = new List<Pickable>();
         private static readonly Predicate<Pickable> IsDead = DeadPickable;
         private static readonly List<Candidate> Candidates = new List<Candidate>(MaxHarvest);
         private static readonly IComparer<Candidate> ByDistance = new DistanceComparer();
@@ -65,10 +59,22 @@ namespace ValheimQoL
             pruneAt = Math.Max(PruneBase, Tracked.Count * 2);
         }
 
+        private static void PrunePending()
+        {
+            if (PendingPicks.Count == 0) return;
+            float now = Time.unscaledTime;
+            StalePending.Clear();
+            foreach (var entry in PendingPicks)
+                if (!entry.Key || now >= entry.Value) StalePending.Add(entry.Key);
+            for (int i = 0; i < StalePending.Count; i++) PendingPicks.Remove(StalePending[i]);
+            StalePending.Clear();
+        }
+
         private static void ResetState()
         {
             Tracked.Clear();
             PendingPicks.Clear();
+            StalePending.Clear();
             Candidates.Clear();
             pruneAt = PruneBase;
             nextHarvestAt = 0f;
@@ -114,7 +120,7 @@ namespace ValheimQoL
         {
             if (!pickable || !pickable.m_itemPrefab || pickable.m_aggravateRange > 0f) return false;
             return pickable.m_pickRaiseSkill == Skills.SkillType.Farming || pickable.m_harvestable ||
-                HarvestableItems.Contains(pickable.m_itemPrefab.name);
+                string.Equals(pickable.m_itemPrefab.name, "Vineberry", StringComparison.Ordinal);
         }
 
         private static bool IsPending(Pickable pickable)
@@ -147,10 +153,9 @@ namespace ValheimQoL
             return __instance != Player.m_localPlayer || consumedFrame != Time.frameCount;
         }
 
-        private static bool CanAct(Player player)
+        private static bool UiBlocked(Player player)
         {
-            return !InventoryGui.IsVisible() && !BuildCamera.Active && Plugin.CameraInputAllowed() &&
-                !player.InAttack() && !player.InDodge() && !player.IsDead();
+            return InventoryGui.IsVisible() || BuildCamera.Active || !Plugin.CameraInputAllowed() || player.IsDead();
         }
 
         private static ZNetView ReadyView(Pickable pickable)
@@ -190,17 +195,26 @@ namespace ValheimQoL
             return true;
         }
 
+        private static bool BusyTarget(Player player, Pickable target)
+        {
+            return IsPending(target) || player.InAttack() || player.InDodge();
+        }
+
         [HarmonyPostfix, HarmonyPatch(typeof(Player), "UpdateHover")]
         private static void Hover(Player __instance)
         {
-            if (!TriggerPressed(__instance) || !CanAct(__instance)) return;
+            if (!TriggerPressed(__instance) || UiBlocked(__instance)) return;
+            // Consume rapid double-taps inside debounce before target lookup (covers destroyed crops).
+            if (Time.unscaledTime < nextHarvestAt) { consumedFrame = Time.frameCount; return; }
             var hover = __instance.GetHoverObject();
             var target = hover ? hover.GetComponentInParent<Pickable>() : null;
+            if (!Harvestable(target)) return;
+            if (BusyTarget(__instance, target)) { consumedFrame = Time.frameCount; return; }
             var targetView = ReadyView(target);
             if (!targetView) return;
             // Consume F on any advertised harvestable target so Forsaken Power never fires instead.
             consumedFrame = Time.frameCount;
-            if (!AllowedTarget(__instance, target) || Time.unscaledTime < nextHarvestAt) return;
+            if (!AllowedTarget(__instance, target)) return;
             Harvest(__instance, target, targetView);
         }
 
@@ -268,6 +282,7 @@ namespace ValheimQoL
 
         private static void Harvest(Player player, Pickable target, ZNetView targetView)
         {
+            PrunePending();
             int prefabHash = targetView.GetZDO().GetPrefab();
             float range = Plugin.MassHarvestRange;
             int skipped = CollectCandidates(player, target, range);

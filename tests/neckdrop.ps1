@@ -79,25 +79,27 @@ namespace ValheimQoL {
         static void Check(bool ok, string message) {
             if (!ok) throw new System.Exception(message);
         }
-        static void Original(CharacterDrop.Drop drop, int expectedMax = 2) {
-            Check(drop.m_chance == .7f && drop.m_amountMin == 0 && drop.m_amountMax == expectedMax, drop.m_prefab.name);
+        static void Original(CharacterDrop.Drop drop, int expectedMax = 2, float expectedChance = .7f, int expectedMin = 0) {
+            bool chanceOk = float.IsNaN(expectedChance) ? float.IsNaN(drop.m_chance) : drop.m_chance == expectedChance;
+            Check(chanceOk && drop.m_amountMin == expectedMin && drop.m_amountMax == expectedMax, drop.m_prefab.name);
         }
         void Roll(string name, Character character, List<Pair> result, string expected,
-            int boostedMax = 3, bool runOriginal = true) {
+            int boostedMax = 3, bool runOriginal = true, float expectedChance = 1f, int expectedMin = 1) {
             Diagnostics.Events.Clear();
             neck.gameObject = new GameObject(name);
-            int origMax = tail.m_amountMax;
+            int origMin = tail.m_amountMin, origMax = tail.m_amountMax;
+            float origChance = tail.m_chance;
             NeckDropState state;
             NeckDrop.Boost(neck, drops, character, out state);
             try {
                 Original(trophy);
-                Check(tail.m_chance == 1 && tail.m_amountMin == 1 && tail.m_amountMax == boostedMax, "boost " + name);
+                Check(tail.m_chance == expectedChance && tail.m_amountMin == expectedMin && tail.m_amountMax == boostedMax, "boost " + name);
                 if (expected == null) throw new System.InvalidOperationException("failed roll");
                 NeckDrop.Record(result, state, runOriginal);
                 if (!runOriginal) Check(Diagnostics.Events.Count == 0, "skipped original must not emit");
                 else Check(Diagnostics.Events.Count == 1 && Diagnostics.Events[0] == "NeckDropBoost " + expected, name);
             } finally { NeckDrop.Restore(state); }
-            Original(tail, origMax);
+            Original(tail, origMax, origChance, origMin);
             Original(trophy);
         }
         void FailedRoll() {
@@ -119,24 +121,42 @@ namespace ValheimQoL {
             tail.m_dontScale = true;
             Roll("Neck", one, result, "1 2 100 2", 3);
             tail.m_dontScale = false;
-            var savedItem = tail.m_prefab.item;
+            var savedItem = (ItemDrop)tail.m_prefab.item;
             tail.m_prefab.item = null;
             Roll("Neck", one, result, "1 2 100 2", 3);
             tail.m_prefab.item = savedItem;
-            ((ItemDrop)savedItem).m_itemData.m_shared.m_itemType = ItemDrop.ItemData.ItemType.Trophy;
+            var savedData = savedItem.m_itemData;
+            savedItem.m_itemData = null;
             Roll("Neck", one, result, "1 2 100 2", 3);
-            ((ItemDrop)savedItem).m_itemData.m_shared.m_itemType = ItemDrop.ItemData.ItemType.Material;
+            savedItem.m_itemData = savedData;
+            var savedShared = savedData.m_shared;
+            savedData.m_shared = null;
+            Roll("Neck", one, result, "1 2 100 2", 3);
+            savedData.m_shared = savedShared;
+            savedShared.m_itemType = ItemDrop.ItemData.ItemType.Trophy;
+            Roll("Neck", one, result, "1 2 100 2", 3);
+            savedShared.m_itemType = ItemDrop.ItemData.ItemType.Material;
             var savedGame = Game.instance;
             Game.instance = null;
             Roll("Neck", one, result, "1 2 100 2", 2);
             Game.instance = savedGame;
-            // Higher modded max preserved and reported accurately on both paths.
+            ModdedDropEdges(one, result);
+        }
+        void ModdedDropEdges(Character one, List<Pair> result) {
+            // Higher modded max, inverted bounds, >1f/NaN chance, and skipped original.
             tail.m_amountMax = 6;
             Roll("Neck", one, result, "1 2 100 6", 6);
+            tail.m_amountMin = 4; tail.m_amountMax = 2;
+            Roll("Neck", one, result, "1 2 100 4", 2, true, 1f, 4);
+            tail.m_amountMin = 0; tail.m_amountMax = 6;
             Game.m_resourceRate = 1f;
             Roll("Neck", one, result, "1 2 100 5", 6);
             tail.m_amountMax = 2;
-            // Skipped original by another mod prefix emits nothing and restores safely.
+            tail.m_chance = 2.5f;
+            Roll("Neck", one, result, "1 2 100 2", 3, true, 2.5f);
+            tail.m_chance = float.NaN;
+            Roll("Neck", one, result, "1 2 100 2", 3, true, 1f);
+            tail.m_chance = .7f;
             Roll("Neck", one, result, "ignored", 3, false);
         }
         void Ignore(string name, List<CharacterDrop.Drop> entries) {

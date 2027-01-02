@@ -194,6 +194,7 @@ namespace ValheimQoL {
         static readonly MethodInfo HoverMethod=typeof(MassHarvest).GetMethod("Hover",StaticFlags);
         static readonly MethodInfo PowerMethod=typeof(MassHarvest).GetMethod("SuppressGuardianPower",StaticFlags);
         static readonly FieldInfo TrackedField=typeof(MassHarvest).GetField("Tracked",StaticFlags);
+        static readonly FieldInfo PendingField=typeof(MassHarvest).GetField("PendingPicks",StaticFlags);
         static readonly FieldInfo CachedHintField=typeof(MassHarvest).GetField("cachedHint",StaticFlags);
         static int assertions;
 
@@ -203,6 +204,7 @@ namespace ValheimQoL {
         }
 
         static HashSet<Pickable> TrackedSet(){return (HashSet<Pickable>)TrackedField.GetValue(null);}
+        static Dictionary<Pickable,float> PendingMap(){return (Dictionary<Pickable,float>)PendingField.GetValue(null);}
 
         static void CallTrack(Pickable p,ZNetView view){TrackMethod.Invoke(null,new object[]{p,view});}
         static void CallSetPicked(Pickable p,bool picked){
@@ -385,14 +387,21 @@ namespace ValheimQoL {
             Plugin.DepositKey=KeyCode.None; ZInput.pressed=KeyCode.F; CallHover(player); ZInput.pressed=KeyCode.None; Plugin.DepositKey=KeyCode.F;
             Check(target.interactCount==0,"ignored when disabled or None key");
 
-            // UI, BuildCamera, CameraInputAllowed, Attack, Dodge, Dead.
+            // UI, BuildCamera, CameraInputAllowed, Dead block without eating GPower.
             InventoryGui.visible=true; PressHover(player,target.gameObject); InventoryGui.visible=false;
             BuildCamera.Active=true; PressHover(player,target.gameObject); BuildCamera.Active=false;
             Plugin.inputAllowed=false; PressHover(player,target.gameObject); Plugin.inputAllowed=true;
-            player.attacking=true; PressHover(player,target.gameObject); player.attacking=false;
-            player.dodging=true; PressHover(player,target.gameObject); player.dodging=false;
             player.dead=true; PressHover(player,target.gameObject); player.dead=false;
-            Check(target.interactCount==0 && CallPower(player),"ignored under blocked player states without eating GPower");
+            Check(target.interactCount==0 && CallPower(player),"ignored under UI/dead without eating GPower");
+
+            // Attacking or dodging while hovering a harvestable plant consumes F so GPower never misfires.
+            Time.frameCount=20;
+            player.attacking=true; PressHover(player,target.gameObject); player.attacking=false;
+            Check(target.interactCount==0 && !CallPower(player),"attacking on harvestable consumes F");
+            Time.frameCount=21;
+            player.dodging=true; PressHover(player,target.gameObject); player.dodging=false;
+            Check(target.interactCount==0 && !CallPower(player),"dodging on harvestable consumes F");
+            Time.frameCount=22;
 
             // Non-pickable hover (chest / empty air) ignored cleanly.
             PressHover(player,null);
@@ -439,14 +448,16 @@ namespace ValheimQoL {
             bush.keepPickedOnInteract=true;
             PressHover(player,bush.gameObject);
             Check(bush.interactCount==1,"regrown pickable harvests on F");
-            // Pending guard blocks immediate double-pick and hides prompt until SetPicked or 1.5s TTL expires.
+            // Pending guard blocks immediate double-pick, hides prompt, and consumes F until SetPicked or 1.5s TTL expires.
             Time.unscaledTime+=0.5f;
+            Time.frameCount=60;
             Check(CallHint(bush,bush.View,false,1,"Bush")=="Bush","pending pick suppresses prompt");
             PressHover(player,bush.gameObject);
-            Check(bush.interactCount==1,"pending pick blocks re-harvest before RPC");
+            Check(bush.interactCount==1 && !CallPower(player),"pending pick blocks re-harvest and consumes F");
             // SetPicked clears pending immediately.
             CallSetPicked(bush,false);
             Check(CallHint(bush,bush.View,false,1,"Bush").Contains("Harvest nearby"),"SetPicked clears pending guard");
+            Time.frameCount=61;
             PressHover(player,bush.gameObject);
             Check(bush.interactCount==2,"harvests again once SetPicked cleared pending");
             // Without SetPicked, pending expires after 1.5s TTL.
@@ -454,6 +465,16 @@ namespace ValheimQoL {
             Check(CallHint(bush,bush.View,false,1,"Bush").Contains("Harvest nearby"),"pending expires after 1.5s");
             PressHover(player,bush.gameObject);
             Check(bush.interactCount==3,"harvests after pending TTL expiry");
+            // Dead and expired PendingPicks entries are pruned on next Harvest.
+            var doomed=MakePickable("RaspberryBush","Raspberry",new Vector3(10,0,0),251);
+            doomed.keepPickedOnInteract=true;
+            Time.unscaledTime+=1f;
+            PressHover(player,doomed.gameObject);
+            UnityEngine.Object.Destroy(doomed);
+            var fresh=MakePickable("Pickable_Carrot","Carrot",new Vector3(30,0,0),252);
+            Time.unscaledTime+=2f;
+            PressHover(player,fresh.gameObject);
+            Check(!PendingMap().ContainsKey(doomed) && !PendingMap().ContainsKey(bush),"dead and expired pending entries pruned on Harvest");
         }
 
         static void TestSameTypeAndAllTypes(){
@@ -476,9 +497,11 @@ namespace ValheimQoL {
             var coreStand=MakePickable("Pickable_SurtlingCoreStand","SurtlingCore",new Vector3(41,0,0),310,true,false,false,1,0f,false,false,false,Skills.SkillType.None);
             var stein=MakePickable("Pickable_DvergrStein","Tankard_dvergr",new Vector3(41,0,1),311,true,false,false,1,0f,false,false,false,Skills.SkillType.None);
             var stone=MakePickable("Placeable_Stone","Stone",new Vector3(41,0,2),312,true,false,false,1,0f,false,false,false,Skills.SkillType.None);
+            var dvergerTurnip=MakePickable("Pickable_DvergerThing","Turnip",new Vector3(41,0,3),313,true,false,false,1,0f,false,false,false,Skills.SkillType.None);
             PressHover(player,mixA.gameObject);
             Check(mixA.interactCount==1 && mixB.interactCount==1 && mixVine.interactCount==1,"all-types mode harvests crops and vineberries");
-            Check(coreStand.interactCount==0 && stein.interactCount==0 && stone.interactCount==0,"non-harvestable progression/placed items excluded");
+            Check(coreStand.interactCount==0 && stein.interactCount==0 && stone.interactCount==0 && dvergerTurnip.interactCount==0,
+                "non-harvestable progression/placed/non-farming items excluded");
         }
 
         static void TestSpatialBounds(){
@@ -547,6 +570,16 @@ namespace ValheimQoL {
             Time.frameCount=101;
             PressHover(player,p2.gameObject);
             Check(p2.interactCount==0 && !CallPower(player),"debounced at +0.10s and suppresses GPower");
+
+            // Double-tapping on the already-picked bush or empty air within debounce also consumes F.
+            Time.unscaledTime=20.15f;
+            Time.frameCount=105;
+            PressHover(player,p1.gameObject);
+            Check(p1.interactCount==1 && !CallPower(player),"double-tap on picked bush during debounce consumes F");
+            Time.unscaledTime=20.18f;
+            Time.frameCount=106;
+            PressHover(player,null);
+            Check(!CallPower(player),"double-tap after destroyed crop during debounce consumes F");
 
             Time.unscaledTime=20.24f;
             Time.frameCount=102;

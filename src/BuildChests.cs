@@ -496,6 +496,8 @@ namespace ValheimQoL
 
         internal void Include(Inventory source) { sources.Add(source); }
 
+        internal void Remove(Inventory source) { sources.Remove(source); }
+
         internal void Clear()
         {
             sources.Clear();

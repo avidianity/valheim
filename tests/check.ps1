@@ -190,19 +190,25 @@ function Register-HarmonyState($method,$target,$p,$states) {
     else { $states[$id]['readers'].Add($typeName) }
 }
 
-function Assert-PatchParameter($method,$type,$name,$target,$p,$states,$gameTypes) {
-    $key = $p.Name
-    if ($key -eq '__exception') {
-        if ($method.CustomAttributes.AttributeType.Name -notcontains 'HarmonyFinalizer' -or
+function Assert-SpecialParameter($method,$p) {
+    $attrs = $method.CustomAttributes.AttributeType.Name
+    if ($p.Name -eq '__exception') {
+        if ($attrs -notcontains 'HarmonyFinalizer' -or
             $p.ParameterType.FullName -ne 'System.Exception') { throw "Invalid exception parameter $method" }
-        return
+        return $true
     }
-    if ($key -eq '__runOriginal') {
-        if ($p.ParameterType.FullName -ne 'System.Boolean') { throw "Invalid runOriginal parameter $method" }
-        return
+    if ($p.Name -eq '__runOriginal') {
+        if (($attrs -notcontains 'HarmonyPrefix' -and $attrs -notcontains 'HarmonyPostfix') -or
+            $p.ParameterType.FullName -ne 'System.Boolean') { throw "Invalid runOriginal parameter $method" }
+        return $true
     }
-    if ($key -eq '__state') { Register-HarmonyState $method $target $p $states; return }
-    $expected = Resolve-ExpectedInjectionType $type $target $key $gameTypes
+    return $false
+}
+
+function Assert-PatchParameter($method,$type,$name,$target,$p,$states,$gameTypes) {
+    if (Assert-SpecialParameter $method $p) { return }
+    if ($p.Name -eq '__state') { Register-HarmonyState $method $target $p $states; return }
+    $expected = Resolve-ExpectedInjectionType $type $target $p.Name $gameTypes
     if (!$expected -or $expected.FullName.TrimEnd('&') -ne $p.ParameterType.FullName.TrimEnd('&')) {
         throw "Invalid $type.$name injection $p ($expected)"
     }
@@ -353,6 +359,8 @@ function Test-ReflectedMembers($gameTypes) {
         @('Character', 'm_animator', 'UnityEngine.Animator', $false),
         @('Container', 'm_nview', 'ZNetView', $false),
         @('Smelter', 'm_nview', 'ZNetView', $false),
+        @('Pickable', 'm_nview', 'ZNetView', $false),
+        @('Pickable', 'm_floating', 'Floating', $false),
         @('CraftingStation', 'm_allStations', 'System.Collections.Generic.List`1<CraftingStation>', $true),
         @('PrivateArea', 'm_allAreas', 'System.Collections.Generic.List`1<PrivateArea>', $true),
         @('Minimap', 'm_hasGenerated', 'System.Boolean', $false),
@@ -377,6 +385,7 @@ function Test-ReflectedMembers($gameTypes) {
         'System.Void Fireplace::RPC_AddFuel(System.Int64)',
         'System.Void InventoryGui::SetupDragItem(ItemDrop/ItemData,Inventory,System.Int32)',
         'System.Void InventoryGui::set_IsSplitDropping(System.Boolean)',
+        'System.Void InventoryGrid::UpdateGui(Player,ItemDrop/ItemData)',
         'System.Void Inventory::UpdateTotalWeight()',
         'System.Int32 Inventory::CountItems(System.String,System.Int32,System.Boolean)',
         'System.Void Player::ConsumeResources(Piece/Requirement[],System.Int32,System.Int32,System.Int32)'

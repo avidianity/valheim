@@ -49,7 +49,7 @@ under `[Interaction]`.
 - `MassHarvest`: Aim at a ready crop, berry bush, mushroom, herb or vineberry
   and press **F** to harvest up to 64 nearby plants per press.
   `MassHarvestRange` sets the horizontal radius around the target (default 6 m,
-  range 2–15 m). `MassHarvestSameTypeOnly` defaults to `true`. Set it to
+  range 2–15 m, within ±3 m vertically). `MassHarvestSameTypeOnly` defaults to `true`. Set it to
   `false` to include harvestable plants that yield different items.
 
 ## Neck tails

@@ -95,7 +95,7 @@ turnaround includes batching and server saves.
 | QuickDeposit | Target (stationary storage 0, machine 1, cart or sled 2, boat hold 3), number of items moved, remaining eligible stacks, reason (0 ok, 1 no match, 2 full, 3 protected, 4 incompatible provenance) |
 | ChestStored, FuelLoaded, InputLoaded | Total units deposited into chests, machine fuel and machine inputs respectively |
 | ChestRefuel, RefuelRejected | Chest fuel accepted by fires and lights, and rejected units returned to storage |
-| DepositBlocked, DepositWaiting, DepositCancelled | Access unavailable, ownership or inventory refresh pending, pending cancelled (reason 1 hover lost, 2 timeout, 3 target changed, 4 target destroyed) |
+| DepositBlocked, DepositWaiting, DepositCancelled | Access unavailable, ownership or inventory refresh pending, pending cancelled (reason 1 hover lost, 2 timeout, 3 target changed, 4 target destroyed, 5 inventory cancel) |
 | DepositTiming, DepositTimeout | Transfer execution timing excluding waits, count of access timeouts |
 | DepositFailure | Unified failure stage (1 deposit exception, 2 machine refund failure, 3 refuel exception), targetKind (stages 1/3; 4 = Tab nearby deposit batch) or requested count (stage 2), accepted count (stage 2) |
 | MeleeTiming | Eligible melee direction calculations, including pitch selection |

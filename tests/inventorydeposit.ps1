@@ -90,7 +90,7 @@ namespace UnityEngine {
             return new Sprite{texture=t};
         }
     }
-    enum KeyCode {None,F,G,Mouse0=323,Mouse1=324,Mouse2=325}
+    enum KeyCode {None,F,G,Mouse0=323,Mouse1=324,Mouse2=325,Mouse3=326,Mouse4=327}
     static class Time {public static float unscaledTime=10;public static int frameCount=1;}
     static class Mathf {
         public static float Max(float a,float b){return Math.Max(a,b);}
@@ -243,7 +243,7 @@ class ItemDrop:Component {
 class Inventory {
     readonly int width,height;
     readonly List<Item> items=new List<Item>();
-    public Action changed=delegate{};
+    public Action m_onChanged;
     public Inventory(int w,int h){width=w;height=h;}
     public int GetHeight(){return height;}
     public List<Item> GetAllItems(){return items;}
@@ -259,21 +259,26 @@ class Inventory {
         return item;
     }
     void Debit(Item item,int count){item.m_stack-=count;if(item.m_stack<=0)items.Remove(item);}
+    // Match vanilla MoveItemToThis: AddItem invokes m_onChanged BEFORE removing from source.
     public void MoveItemToThis(Inventory from,Item item){
-        foreach(var stack in items.Where(s=>s.IsSameType(item) && s.m_quality==item.m_quality && s.m_cheated==item.m_cheated)){
-            int room=Math.Min(item.m_stack,stack.m_shared.m_maxStackSize-stack.m_stack);
-            stack.m_stack+=room;from.Debit(item,room);
+        int moved=0;
+        foreach(var stack in items.Where(s=>s.IsSameType(item) && s.m_quality==item.m_quality)){
+            int room=Math.Min(item.m_stack-moved,stack.m_shared.m_maxStackSize-stack.m_stack);
+            if(room<=0) continue;
+            stack.m_stack+=room;stack.m_cheated|=item.m_cheated;moved+=room;
         }
-        if(item.m_stack>0){
-            items.Add(item.Part(item.m_stack,new Cell()));
-            from.Debit(item,item.m_stack);
+        int rest=item.m_stack-moved;
+        if(rest>0){
+            items.Add(item.Part(rest,new Cell()));
+            moved+=rest;
         }
-        changed();
+        if(moved>0 && m_onChanged!=null) m_onChanged();
+        if(moved>0) from.Debit(item,moved);
     }
     public bool MoveItemToThis(Inventory from,Item item,int count,int x,int y){
         items.First(i=>i.m_gridPos.x==x && i.m_gridPos.y==y).m_stack+=count;
+        if(m_onChanged!=null) m_onChanged();
         from.Debit(item,count);
-        changed();
         return true;
     }
 }
@@ -306,9 +311,9 @@ class Player:Humanoid {
 }
 class Chat:Component {
     public static Chat instance;
-    public bool visible,focused;
+    public bool visible,focused,throwFocus;
     public bool IsChatDialogWindowVisible(){return visible;}
-    public bool HasFocus(){return focused;}
+    public bool HasFocus(){if(throwFocus)throw new InvalidOperationException();return focused;}
 }
 static class Console {
     public static bool visible;
@@ -318,8 +323,16 @@ static class TextInput {public static bool visible;public static bool IsVisible(
 static class Menu {public static bool visible;public static bool IsVisible(){return visible;}}
 class TextViewer:Component {public static TextViewer instance;public bool visible;public bool IsVisible(){return visible;}}
 static class UnifiedPopup {public static bool visible;public static bool IsVisible(){return visible;}}
+static class GameCamera {public static bool freeFly;public static bool InFreeFly(){return freeFly;}}
+static class Minimap {public static bool open;public static bool IsOpen(){return open;}}
+static class Hud {public static bool radial;public static bool InRadial(){return radial;}}
 class VariantDialog:Component {}
 class SplitDialog:Component {public bool IsActive {get;set;}}
+class InventoryGrid:Component {
+    public int guiUpdates;
+    public bool throwOnGui;
+    void UpdateGui(Player player,Item drag){if(throwOnGui)throw new InvalidOperationException();guiUpdates++;}
+}
 class InventoryGui:Component {
     public static InventoryGui instance;
     public static bool visible=true;
@@ -328,13 +341,13 @@ class InventoryGui:Component {
     public TMP_Text m_weight;
     public SplitDialog m_splitDialog=new SplitDialog();
     public VariantDialog m_variantDialog;
+    public InventoryGrid m_playerGrid=new InventoryGrid();
     public bool IsSkillsPanelOpen {get;set;}
     public bool IsTrophisPanelOpen {get;set;}
     public bool IsAchievementsPanelOpen {get;set;}
     public bool IsTextPanelOpen {get;set;}
     public Item dragged;
-    public int bagUpdates,craftUpdates;
-    void UpdateInventory(Player player){bagUpdates++;}
+    public int craftUpdates;
     void UpdateCraftingPanel(bool focus){craftUpdates++;}
     void SetupDragItem(Item item,Inventory bag,int count){dragged=item;}
 }
@@ -393,17 +406,17 @@ namespace ValheimQoL {
         static string Text(){return Shown()?Label().text:"hidden";}
         static bool Shown(){return Root() && Root().activeSelf;}
         static void Frame(float seconds=0.02f,bool press=false,int shownFrames=5,bool splitting=false,
-            float craftTimer=-1f,Container openChest=null,bool? wasBlocked=null){
+            float craftTimer=-1f,Container openChest=null,bool? wasBlocked=null,Item dragItem=null){
             Time.unscaledTime+=seconds;
             ZInput.pressed=press;
             bool blocked;
             if(wasBlocked.HasValue) blocked=wasBlocked.Value;
             else{
-                var before=new object[]{gui,splitting,craftTimer,false};
+                var before=new object[]{gui,splitting,craftTimer,dragItem,false};
                 AccessTools.Method(Feature,"BeforeUpdate").Invoke(null,before);
-                blocked=(bool)before[3];
+                blocked=(bool)before[4];
             }
-            Call(Feature,"Tick",gui,shownFrames,splitting,craftTimer,openChest,blocked);
+            Call(Feature,"Tick",gui,shownFrames,splitting,craftTimer,openChest,dragItem,blocked);
             ZInput.pressed=false;
         }
         static void Press(){Frame(0.02f,true);}
@@ -435,7 +448,7 @@ namespace ValheimQoL {
             return person;
         }
         static int Wood(Container chest){return chest.bag.CountItems("Wood");}
-        static void Fresh(){
+        static void Fresh(bool open=true){
             Call(Feature,"EndSession");
             BuildChests.ClearWorld();
             Player.all.Clear();
@@ -447,22 +460,43 @@ namespace ValheimQoL {
             weight.AddComponent<RectTransform>();
             gui.m_weight=weight.AddComponent<TMP_Text>();
             gui.m_weight.font="Averia";
+            GameCamera.freeFly=Minimap.open=Hud.radial=false;
             Diagnostics.events.Clear();
+            if(open) Frame(0.02f);
+        }
+
+        static void FirstOpenGuard(){
+            Fresh(false);
+            Chest(3,"Wood");player.bag.Put("Wood",5);
+            // Vanilla initializes m_shownFrames=9999; local openFrames still gates frame 1.
+            Frame(0.02f,true,9999);
+            Check(player.messages.Count==0 && Diagnostics.events.Count==0,"first opening frame gated even when shownFrames=9999");
+            Frame(0.02f,true,9999);
+            Said("Deposited 5 items into 1 chest");
+            Logged("InventoryDeposit:5,1,0,0");
+            Call(Feature,"Close");
+            player.bag.Put("Wood",3);
+            Frame(0.02f,true,5);
+            Check(player.messages.Count==0,"reopen frame 1 gated");
+            Frame(0.02f,true,5);
+            Said("Deposited 3 items into 1 chest");
+            Logged("InventoryDeposit:3,1,0,0");
         }
 
         static void HintLayout(){
-            Fresh();Frame();
+            Fresh(false);Frame();
             Check(!Root(),"no prompt object away from base");
             Chest(3);Frame(0.3f);
             Check(Text()=="[<color=yellow><b>F</b></color>] Deposit Nearby (1 chest)","singular prompt");
             var area=(RectTransform)Root().transform;
             Check(area.parent==gui.m_inventoryRoot && area.anchorMin.x==0.5f && area.anchorMin.y==0 && area.anchorMax.x==0.5f &&
                 area.anchorMax.y==0 && area.pivot.x==0.5f && area.pivot.y==0 && area.anchoredPosition.x==0 &&
-                area.anchoredPosition.y==88 && area.sizeDelta.x>32 && Root().layer==5,"bottom center anchoring above key hints");
+                area.anchoredPosition.y==83 && area.sizeDelta.y==26 && area.sizeDelta.x>26 && Root().layer==5,
+                "bottom center anchoring between KeyHints (80) and Adrenaline (111.3)");
             var image=Root().GetComponent<Image>();
             var pixels=image.sprite.texture.pixels;
             Check(!image.raycastTarget && image.color.a>0 && image.color.a<1 && image.type==Image.Type.Sliced &&
-                pixels[0].a==0 && pixels[16*32+16].a==255,"translucent pill");
+                pixels[0].a==0 && pixels[13*26+13].a==255,"translucent pill");
             Check(!Label().raycastTarget && Label().font=="Averia" && Label().transform.parent==area,"cloned vanilla label");
             Chest(4);Chest(25);Frame(0.1f);
             Check(Text().Contains("1 chest)"),"scan throttled");
@@ -504,6 +538,9 @@ namespace ValheimQoL {
             Suppressed("text viewer",on=>TextViewer.instance.visible=on);
             TextViewer.instance=null;
             Suppressed("unified popup",on=>UnifiedPopup.visible=on);
+            Suppressed("freefly",on=>GameCamera.freeFly=on);
+            Suppressed("minimap",on=>Minimap.open=on);
+            Suppressed("radial hud",on=>Hud.radial=on);
             OverlayEdgeSuppression();
         }
         static void OverlayEdgeSuppression(){
@@ -513,12 +550,13 @@ namespace ValheimQoL {
             Frame();Check(Shown(),"button selected");
             var field=box.AddComponent<TMP_InputField>();
             Suppressed("focused field",on=>field.isFocused=on);
-            Plugin.DepositKey=KeyCode.Mouse0;
-            EventSystem.current.pointerOver=true;
-            Press();Check(player.messages.Count==0,"mouse key over UI blocked");
-            EventSystem.current.pointerOver=false;
-            Press();Said("Deposited 5 items into 1 chest");Logged("InventoryDeposit:5,1,0,0");player.bag.Put("Wood",5);
             EventSystem.current=null;
+            // Primary mouse buttons Mouse0..Mouse2 suppress prompt & trigger; side Mouse3 works.
+            foreach(var badMouse in new[]{KeyCode.Mouse0,KeyCode.Mouse1,KeyCode.Mouse2}){
+                Plugin.DepositKey=badMouse;Press();
+                Check(!Shown() && player.messages.Count==0,"primary mouse binding unsupported");
+            }
+            Plugin.DepositKey=KeyCode.Mouse3;Frame();Frame();
             Press();Said("Deposited 5 items into 1 chest");Logged("InventoryDeposit:5,1,0,0");player.bag.Put("Wood",5);
             Plugin.DepositKey=KeyCode.F;
             Suppressed("config",on=>Plugin.InventoryDeposit=!on);
@@ -528,8 +566,12 @@ namespace ValheimQoL {
             Suppressed("death",on=>player.dead=on);
             Suppressed("cutscene",on=>player.cutscene=on);
             Suppressed("teleport",on=>player.teleporting=on);
-            Frame(0.02f,true,5,true);
-            Check(!Shown() && player.messages.Count==0,"split drop");
+            // Active split drag suppresses; stale m_isSplitDropping after right-click cancel (null dragItem) does NOT.
+            var activeDrag=player.bag.GetAllItems()[0];
+            Frame(0.02f,true,5,true,-1f,null,null,activeDrag);
+            Check(!Shown() && player.messages.Count==0,"active split drop");
+            Frame(0.02f,true,5,true,-1f,null,null,null);
+            Said("Deposited 5 items into 1 chest");Logged("InventoryDeposit:5,1,0,0");player.bag.Put("Wood",5);
             Frame(0.02f,true,5,false,0.2f);
             Check(!Shown() && player.messages.Count==0,"active crafting timer");
             Frame(0.02f,true,5,false,-1f,null,true);
@@ -541,7 +583,7 @@ namespace ValheimQoL {
             Player.m_localPlayer=player;
         }
         static void Teardown(){
-            Fresh();Chest(3);Frame();
+            Fresh(false);Chest(3);Frame();
             Call(Feature,"Close");
             Check(!Shown() && Root(),"Hide keeps the prompt for reuse");
             Frame();Check(Shown(),"reopened without waiting for a scan");
@@ -565,8 +607,8 @@ namespace ValheimQoL {
             int invalidated=BuildFromChests.invalidated;
             Press();
             Check(Wood(tie)==50 && Wood(near)==45 && Wood(far)==1,"closest first, then lowest id");
-            Check(gui.dragged==null && gui.bagUpdates==1 && gui.craftUpdates==1 && BuildFromChests.invalidated>invalidated,
-                "interface refreshed and drag released");
+            Check(gui.dragged==null && gui.m_playerGrid.guiUpdates==1 && gui.craftUpdates==1 &&
+                BuildFromChests.invalidated>invalidated,"grid refreshed directly without UpdateGamepad and drag released");
             Said("Deposited 15 items into 2 chests");
             Logged("InventoryDeposit:15,2,0,0");
             Chest(1,"Coin");player.bag.Put("Coin",1);Press();
@@ -596,16 +638,21 @@ namespace ValheimQoL {
             Press();
             Said("No matching items for nearby chests");
             Logged("InventoryDeposit:0,0,0,0");
-            Check(player.bag.CountItems("Wood")==28 && Wood(chest)==45 && gui.bagUpdates==0,"protected items stay");
+            Check(player.bag.CountItems("Wood")==28 && Wood(chest)==45 && gui.m_playerGrid.guiUpdates==0,"protected items stay");
             player.bag.Put("Wood",10);player.bag.Put("AncientSeed",3,1,2);player.bag.Put("Stone",8,2,2);
             Press();
             Said("Deposited 13 items into 1 chest");
             Check(Wood(chest)==55 && chest.bag.GetAllItems().Count==3 && chest.bag.CountItems("AncientSeed")==5 &&
                 player.bag.CountItems("Stone")==8,"partial stack, new slot, seeds and unmatched items");
+            // Free-slot generic MoveItemToThis follows vanilla conversion; full-grid path blocks cheated->clean merge.
+            var freeChest=Chest(3,"Copper",10);
+            player.bag.Put("Copper",4).m_cheated=true;
+            Press();player.messages.Clear();
+            Check(freeChest.bag.CountItems("Copper")==14 && freeChest.bag.GetAllItems()[0].m_cheated,"free-slot follows vanilla MoveItemToThis");
             chest.bag=Full(40);
             player.bag.Put("Wood",4).m_cheated=true;
             Press();player.messages.Clear();
-            Check(Wood(chest)==40,"provenance never merged into a clean stack");
+            Check(Wood(chest)==40,"full-grid provenance never merged into a clean stack");
         }
         static void Eligible(){
             Fresh();
@@ -652,7 +699,10 @@ namespace ValheimQoL {
             near.Loading(false);gui.IsSkillsPanelOpen=true;
             Frame();Check(Wood(near)==1 && !Shown(),"paused behind a dialog");
             gui.IsSkillsPanelOpen=false;
-            Frame();Check(Wood(near)==31 && near.loads==1 && Text().Contains("(2/3)"),"arrival refreshed and filled");
+            Frame();
+            Check(Wood(near)==31 && near.loads==1 && Text().Contains("(2/3)"),"arrival refreshed and filled");
+            Check(!BuildIntent.Deposit.Keep(near.bag,1,2,Time.unscaledTime) &&
+                BuildIntent.Deposit.Keep(far.bag,1,2,Time.unscaledTime),"settled chest released immediately while far waits");
             far.m_nview.data.owner=1;Frame();
             Said("Deposited 54 items into 3 chests");
             Logged("InventoryDeposit:54,3,0,2");
@@ -710,10 +760,46 @@ namespace ValheimQoL {
             Fresh();
             var chest=Chest(2,"Wood");
             player.bag.Put("Wood",5);player.bag.Put("Wood",6);
-            chest.bag.changed=()=>chest.open=true;
+            chest.bag.m_onChanged=()=>chest.open=true;
             Press();
             Check(player.bag.CountItems("Wood")==6 && Wood(chest)==6,"transfer stops when access ends");
             Said("Deposited 5 items into 1 chest");
+        }
+        static void DeadlineAndSnapshot(){
+            // Expired batch behind a dialog expires immediately and does NOT deposit late arrivals.
+            Fresh();
+            var slow=Chest(2,"Wood",1,2);
+            player.bag.Put("Wood",2);
+            Press();
+            gui.IsSkillsPanelOpen=true;
+            slow.m_nview.data.owner=1;
+            player.bag.Put("Wood",3);
+            Frame(2.5f);
+            Said("Nearby chests busy");
+            Logged("InventoryDeposit:0,0,1,1");
+            gui.IsSkillsPanelOpen=false;
+            Frame();
+            Check(Wood(slow)==1 && player.bag.CountItems("Wood")==5,"expired batch never deposits late arrival");
+            // Starting a craft cancels a pending deposit wave so crafted outputs stay in backpack.
+            slow.m_nview.data.owner=2;
+            Press();
+            Frame(0.02f,false,5,false,0.2f);
+            Check(Diagnostics.events.Contains("DepositCancelled:5,0,0,0"),"crafting cancels pending wave");
+            Logged("InventoryDeposit:0,0,1,1");
+            slow.m_nview.data.owner=1;
+            Frame();
+            Check(Wood(slow)==1,"cancelled wave ignores later arrival after craft");
+            // Snapshot excludes newly acquired stacks arriving during an active wait.
+            slow.m_nview.data.owner=2;
+            player.bag.GetAllItems().Clear();
+            player.bag.Put("Wood",2);
+            Press();
+            player.bag.Put("Wood",4);
+            slow.m_nview.data.owner=1;
+            Frame();
+            Said("Deposited 2 items into 1 chest");
+            Logged("InventoryDeposit:2,1,0,1");
+            Check(Wood(slow)==3 && player.bag.CountItems("Wood")==4,"newly acquired stack untouched by earlier keypress");
         }
         static void Timeouts(){
             Fresh();
@@ -751,32 +837,71 @@ namespace ValheimQoL {
             Press();Press();Said("Deposited 3 items into 1 chest (1 busy)");
             foreach(var ending in new Action[]{()=>Call(Feature,"Close"),()=>Call(Feature,"OnGuiDestroy",gui),
                 ()=>Call(Feature,"EndSession"),()=>{player.dead=true;Frame();player.dead=false;}}){
-                Press();Diagnostics.events.Clear();ending();
+                Frame();Press();Diagnostics.events.Clear();ending();
                 Check(!Shown() && player.messages.Count==0 && !BuildIntent.Deposit.Keep(slow.bag,1,2,Time.unscaledTime),"clean ending");
                 Check(Diagnostics.events.Contains("DepositCancelled:5,0,0,0"),"ending cancel reason");
                 Logged("InventoryDeposit:0,0,1,1");
             }
-            player.bag.Put("Coin",2);Press();
+            player.bag.Put("Coin",2);Frame();Press();
             Player.m_localPlayer=null;Call(Feature,"Close");
             Check(player.messages.Count==0,"no message without a player");
             Player.m_localPlayer=player;
         }
         static void Faults(){
+            // Destination callback throwing on FIRST transfer conserves items (zero duplication!) and refreshes grid.
             Fresh();
-            Chest(1,"Coin");
-            var slow=Chest(2,"Wood",1,2);
-            player.bag.Put("Coin",2);player.bag.Put("Wood",5);
-            Press();
-            int updates=gui.bagUpdates;
-            slow.m_nview.data.owner=1;
-            slow.bag.changed=()=>{throw new InvalidOperationException();};
+            var first=Chest(1,"Wood",1);
+            player.bag.Put("Wood",3);
+            int saved=0;
+            first.bag.m_onChanged=()=>{ saved=Wood(first); throw new InvalidOperationException("save hook"); };
             int errors=Plugin.Log.errors;
-            Frame();Frame();Frame();
-            Check(Plugin.Log.errors==errors+1 && !Shown() && gui.bagUpdates==updates+1 &&
-                !BuildIntent.Deposit.Keep(slow.bag,1,2,Time.unscaledTime),"fault logged once, refreshed partial move, released intent");
+            Press();Frame();Frame();
+            Check(saved==4 && Wood(first)==4 && player.bag.CountItems("Wood")==0,"no item duplication on m_onChanged exception");
+            Check(Plugin.Log.errors==errors+1 && !Shown() && gui.m_playerGrid.guiUpdates==1,"first-transfer fault logged once and refreshed");
             Check(!Diagnostics.events.Any(e=>e.StartsWith("InventoryDeposit:")),"no success summary after fault");
             Logged("DepositFailure:1,4,0,0");
+            // Prefix respects pause and recovers afterward.
             Frame(5f);Check(Shown(),"recovered after pause");
+            FaultRecoveryEdges();
+        }
+        static void FaultRecoveryEdges(){
+            // Refresh throwing inside AbortFault does not mask DepositFailure or escape Tick.
+            Fresh();
+            var slow=Chest(2,"Wood",1,2);
+            player.bag.Put("Wood",5);
+            Press();
+            slow.m_nview.data.owner=1;
+            gui.m_playerGrid.throwOnGui=true;
+            int errors=Plugin.Log.errors;
+            Frame();
+            Check(Plugin.Log.errors==errors+1 && !BuildIntent.Deposit.Keep(slow.bag,1,2,Time.unscaledTime),"refresh fault caught safely");
+            Logged("DepositFailure:1,4,0,0");
+            gui.m_playerGrid.throwOnGui=false;
+            // Prefix overlay fault fails closed without throwing out of BeforeUpdate.
+            Frame(5f);
+            Chat.instance=new Chat{throwFocus=true};
+            var before=new object[]{gui,false,-1f,null,false};
+            AccessTools.Method(Feature,"BeforeUpdate").Invoke(null,before);
+            Check((bool)before[4],"prefix fails closed on overlay exception");
+            Chat.instance=null;
+            // Reentrant Close() inside m_onChanged during SettlePending and Begin stops cleanly without duplicate summary.
+            Fresh();
+            var a=Chest(2,"Wood",1,2);var b=Chest(3,"Coin",1,2);
+            player.bag.Put("Wood",5);player.bag.Put("Wood",4);player.bag.Put("Coin",2);
+            Press();
+            a.m_nview.data.owner=1;b.m_nview.data.owner=1;
+            a.bag.m_onChanged=()=>Call(Feature,"Close");
+            Frame();
+            Check(Diagnostics.events.Count(e=>e.StartsWith("InventoryDeposit:"))==1 &&
+                Diagnostics.events.Contains("DepositCancelled:5,0,0,0") && player.bag.CountItems("Wood")==4 &&
+                b.bag.CountItems("Coin")==1,"reentrant Close during Settle halts further transfers and duplicate summaries");
+            a.bag.m_onChanged=null;player.messages.Clear();Diagnostics.events.Clear();
+            // Reentrant Close() during Begin.
+            var c=Chest(1,"Stone",1,1);var d=Chest(4,"Stone",1,1);
+            player.bag.Put("Stone",3);
+            c.bag.m_onChanged=()=>Call(Feature,"Close");
+            Frame();Press();
+            Check(Diagnostics.events.Count==0 && d.bag.CountItems("Stone")==1,"reentrant Close during Begin halts cleanly");
         }
 
         static void Denied(Container chest,long sender,int reason,string label){
@@ -819,6 +944,7 @@ namespace ValheimQoL {
         }
         public static void Run(){
             Fresh();
+            FirstOpenGuard();
             HintLayout();
             HintSuppression();
             Teardown();
@@ -829,6 +955,7 @@ namespace ValheimQoL {
             OpenContainerExcluded();
             Losses();
             AccessLostMidway();
+            DeadlineAndSnapshot();
             Timeouts();
             Cancelled();
             Faults();
@@ -847,16 +974,18 @@ function Assert-GuiMember([object]$Gui, [string]$Signature) {
 # The doubles assume these private members. Fail if an update changes them.
 function Test-VanillaInventoryGui([object]$Module) {
     $gui=$Module.GetType('InventoryGui')
-    foreach ($signature in 'System.Void InventoryGui::UpdateInventory(Player)',
-        'System.Void InventoryGui::UpdateCraftingPanel(System.Boolean)',
+    foreach ($signature in 'System.Void InventoryGui::UpdateCraftingPanel(System.Boolean)',
         'System.Void InventoryGui::SetupDragItem(ItemDrop/ItemData,Inventory,System.Int32)',
         'System.Int32 InventoryGui::m_shownFrames',
         'System.Boolean InventoryGui::m_isSplitDropping',
         'System.Single InventoryGui::m_craftTimer',
         'Container InventoryGui::m_currentContainer',
         'VariantDialog InventoryGui::m_variantDialog',
+        'InventoryGrid InventoryGui::m_playerGrid',
+        'ItemDrop/ItemData InventoryGui::m_dragItem',
         'UnityEngine.Transform InventoryGui::m_inventoryRoot',
         'TMPro.TMP_Text InventoryGui::m_weight') { Assert-GuiMember $gui $signature }
+    Assert-GuiMember ($Module.GetType('InventoryGrid')) 'System.Void InventoryGrid::UpdateGui(Player,ItemDrop/ItemData)'
     $hide=($gui.Methods | Where-Object Name -eq 'Hide').Body.Instructions
     $reset=@($hide | Where-Object { $_.OpCode.Name -eq 'stfld' -and $_.Operand.Name -eq 'm_shownFrames' })
     if ($reset.Count -ne 1 -or $reset[0].Previous.OpCode.Name -ne 'ldc.i4.0') { throw 'Review how Hide marks the inventory closed' }

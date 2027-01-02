@@ -26,25 +26,32 @@ namespace ValheimQoL
             // Boost the primary NeckTail drop entry while Record sums all NeckTail outputs.
             var drop = ___m_drops.Find(IsTail);
             if (drop == null) return;
-            bool floatScaled = ScalesFloat(drop);
             __state = new NeckDropState {
                 Active = true, Drop = drop, Chance = drop.m_chance,
                 Min = drop.m_amountMin, Max = drop.m_amountMax,
                 Level = ___m_character ? ___m_character.GetLevel() : 1
             };
-            drop.m_chance = System.Math.Max(drop.m_chance, 1f);
+            ApplyBoost(drop, ScalesFloat(drop), ref __state);
+        }
+
+        private static void ApplyBoost(CharacterDrop.Drop drop, bool floatScaled, ref NeckDropState state)
+        {
+            // Effective drop chance is guaranteed 100% because GenerateDropList rolls once per entry.
+            drop.m_chance = float.IsNaN(drop.m_chance) || drop.m_chance < 1f ? 1f : drop.m_chance;
             drop.m_amountMin = System.Math.Max(drop.m_amountMin, 1);
             // Game.ScaleDrops uses exclusive int Random.Range at 1x, but inclusive float Random.Range otherwise.
             drop.m_amountMax = System.Math.Max(drop.m_amountMax, floatScaled ? 2 : 3);
-            __state.ChancePct = (int)System.Math.Round(drop.m_chance * 100f);
-            __state.MaxRoll = floatScaled ? drop.m_amountMax : System.Math.Max(drop.m_amountMin, drop.m_amountMax - 1);
+            state.ChancePct = 100;
+            state.MaxRoll = floatScaled
+                ? System.Math.Max(drop.m_amountMin, drop.m_amountMax)
+                : System.Math.Max(drop.m_amountMin, drop.m_amountMax - 1);
         }
 
         private static bool ScalesFloat(CharacterDrop.Drop drop)
         {
             if (drop.m_dontScale || Game.m_resourceRate == 1f) return false;
             var item = drop.m_prefab.GetComponent<ItemDrop>();
-            if (!item) return false;
+            if (!item || item.m_itemData == null || item.m_itemData.m_shared == null) return false;
             var game = Game.instance;
             return !game || game.m_nonScaledDropTypes == null ||
                 !game.m_nonScaledDropTypes.Contains(item.m_itemData.m_shared.m_itemType);

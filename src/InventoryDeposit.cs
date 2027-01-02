@@ -29,15 +29,18 @@ namespace ValheimQoL
         private const int InventoryCancelReason = 5;
         private const int BatchFailureTarget = 4;
 
-        private static readonly Action<InventoryGui, Player> UpdateBag =
-            Bind<Action<InventoryGui, Player>>("UpdateInventory");
+        private static readonly Action<InventoryGrid, Player, Item> UpdateGrid =
+            (Action<InventoryGrid, Player, Item>)Delegate.CreateDelegate(
+                typeof(Action<InventoryGrid, Player, Item>),
+                AccessTools.Method(typeof(InventoryGrid), "UpdateGui"));
         private static readonly Action<InventoryGui, bool> UpdateCrafting =
             Bind<Action<InventoryGui, bool>>("UpdateCraftingPanel");
         private static readonly Action<InventoryGui, Item, Inventory, int> SetDrag =
             Bind<Action<InventoryGui, Item, Inventory, int>>("SetupDragItem");
 
         private static readonly List<NearbyChest> Pending = new List<NearbyChest>();
-        private static int total, moved, updated, skipped, waits, nearby;
+        private static readonly HashSet<Item> Snapshot = new HashSet<Item>();
+        private static int total, moved, updated, skipped, waits, nearby, openFrames, generation;
         private static float deadline, nextRequest, nextScan, pausedUntil;
 
         private static T Bind<T>(string method) where T : class
@@ -49,21 +52,24 @@ namespace ValheimQoL
         // cannot fire a deposit key press in the same frame's postfix.
         [HarmonyPrefix, HarmonyPatch(typeof(InventoryGui), "Update")]
         private static void BeforeUpdate(InventoryGui __instance, bool ___m_isSplitDropping, float ___m_craftTimer,
-            out bool __state)
+            Item ___m_dragItem, out bool __state)
         {
-            __state = OverlayBlocked(__instance, ___m_isSplitDropping, ___m_craftTimer);
+            if (Time.unscaledTime < pausedUntil) { __state = false; return; }
+            try { __state = OverlayBlocked(__instance, ___m_isSplitDropping, ___m_craftTimer, ___m_dragItem); }
+            catch (Exception) { __state = true; }
         }
 
-        // IsVisible stays true for a frame after Hide; vanilla gates input on m_shownFrames > 1.
+        // IsVisible stays true for a frame after Hide; combine m_shownFrames > 1 with
+        // local openFrames > 1 because vanilla initializes m_shownFrames to 9999.
         [HarmonyPostfix, HarmonyPatch(typeof(InventoryGui), "Update")]
         private static void Tick(InventoryGui __instance, int ___m_shownFrames, bool ___m_isSplitDropping,
-            float ___m_craftTimer, Container ___m_currentContainer, bool __state)
+            float ___m_craftTimer, Container ___m_currentContainer, Item ___m_dragItem, bool __state)
         {
             if (Time.unscaledTime < pausedUntil) return;
             try
             {
                 Advance(__instance, Player.m_localPlayer, ___m_shownFrames > 1, ___m_isSplitDropping,
-                    ___m_craftTimer, ___m_currentContainer, __state);
+                    ___m_craftTimer, ___m_currentContainer, ___m_dragItem, __state);
             }
             catch (Exception error)
             {
@@ -75,21 +81,34 @@ namespace ValheimQoL
 
         private static void AbortFault(InventoryGui gui, Player player, Exception error)
         {
+            generation++;
             if (waits > 0) BuildIntent.Deposit.Clear();
             Pending.Clear();
+            Snapshot.Clear();
             nextScan = 0f;
+            openFrames = 0;
             DepositHint.Hide();
-            if (moved > 0) Refresh(gui, player, 0);
             Diagnostics.Event(DiagEvent.DepositFailure, 1, BatchFailureTarget);
             Plugin.Log.LogError(error);
+            SafeRefresh(gui, player);
+        }
+
+        private static void SafeRefresh(InventoryGui gui, Player player)
+        {
+            if (!gui || !player) return;
+            try { RefreshNow(gui, player); }
+            catch (Exception) { }
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(InventoryGui), "Hide")]
         private static void Close()
         {
             Cancel();
+            generation++;
+            Snapshot.Clear();
             DepositHint.Hide();
             nextScan = 0f;
+            openFrames = 0;
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(InventoryGui), "OnDestroy")]
@@ -107,40 +126,55 @@ namespace ValheimQoL
             pausedUntil = 0f;
         }
 
+        private static void CheckPendingState(Player player, float craftTimer)
+        {
+            if (Pending.Count == 0) return;
+            if (Time.unscaledTime >= deadline) { Expire(); Finish(player); }
+            else if (craftTimer >= 0f) Cancel();
+        }
+
         private static void Advance(InventoryGui gui, Player player, bool open, bool splitting,
-            float craftTimer, Container openChest, bool wasBlocked)
+            float craftTimer, Container openChest, Item dragItem, bool wasBlocked)
         {
             if (!open || !Available(player)) { Close(); return; }
-            // Pause behind dialogs and active crafting. Chests that arrive meanwhile fill once clear.
-            if (OverlayBlocked(gui, splitting, craftTimer)) { DepositHint.Hide(); return; }
-            if (!wasBlocked && TriggerPressed()) Press(gui, player, openChest);
+            openFrames++;
+            CheckPendingState(player, craftTimer);
+            // Pause behind dialogs and active crafting, but never past the batch deadline.
+            if (OverlayBlocked(gui, splitting, craftTimer, dragItem)) { DepositHint.Hide(); return; }
+            if (openFrames > 1 && !wasBlocked && TriggerPressed()) Press(gui, player, openChest);
             else if (Pending.Count > 0) Continue(gui, player, openChest);
             ShowHint(gui, player, openChest);
         }
 
-        private static bool TriggerPressed()
+        private static bool SupportedKey()
         {
-            if (!ZInput.GetKeyDown(Plugin.DepositKey, false)) return false;
-            bool mouseKey = Plugin.DepositKey >= KeyCode.Mouse0 && Plugin.DepositKey <= KeyCode.Mouse2;
-            return !mouseKey || !EventSystem.current || !EventSystem.current.IsPointerOverGameObject();
+            // Primary mouse buttons click inventory slots and the fullscreen drop surface.
+            return Plugin.DepositKey != KeyCode.None &&
+                (Plugin.DepositKey < KeyCode.Mouse0 || Plugin.DepositKey > KeyCode.Mouse2);
         }
 
-        private static bool OverlayBlocked(InventoryGui gui, bool splitting, float craftTimer)
+        private static bool TriggerPressed()
         {
-            return craftTimer >= 0f || SubPanelOpen(gui, splitting) || ModalOpen() || InputFieldFocused();
+            return ZInput.GetKeyDown(Plugin.DepositKey, false);
+        }
+
+        private static bool OverlayBlocked(InventoryGui gui, bool splitting, float craftTimer, Item dragItem)
+        {
+            return craftTimer >= 0f || SubPanelOpen(gui, splitting, dragItem) ||
+                ModalOpen() || WorldOverlayOpen() || InputFieldFocused();
         }
 
         private static bool Available(Player player)
         {
-            return Plugin.InventoryDeposit && Plugin.DepositKey != KeyCode.None && InventoryGui.IsVisible() &&
+            return Plugin.InventoryDeposit && SupportedKey() && InventoryGui.IsVisible() &&
                 player && !player.IsDead() && !player.InCutscene() && !player.IsTeleporting() &&
                 FeatureHandshake.CompatibleWorld;
         }
 
-        private static bool SubPanelOpen(InventoryGui gui, bool splitting)
+        private static bool SubPanelOpen(InventoryGui gui, bool splitting, Item dragItem)
         {
-            return splitting || gui.m_splitDialog.IsActive || gui.IsSkillsPanelOpen || gui.IsTrophisPanelOpen ||
-                gui.IsAchievementsPanelOpen || gui.IsTextPanelOpen ||
+            return (splitting && dragItem != null) || gui.m_splitDialog.IsActive || gui.IsSkillsPanelOpen ||
+                gui.IsTrophisPanelOpen || gui.IsAchievementsPanelOpen || gui.IsTextPanelOpen ||
                 (gui.m_variantDialog && gui.m_variantDialog.gameObject.activeInHierarchy);
         }
 
@@ -149,6 +183,11 @@ namespace ValheimQoL
             return (Chat.instance && Chat.instance.HasFocus()) || global::Console.IsVisible() ||
                 TextInput.IsVisible() || Menu.IsVisible() ||
                 (TextViewer.instance && TextViewer.instance.IsVisible()) || UnifiedPopup.IsVisible();
+        }
+
+        private static bool WorldOverlayOpen()
+        {
+            return GameCamera.InFreeFly() || Minimap.IsOpen() || Hud.InRadial();
         }
 
         private static bool InputFieldFocused()
@@ -188,17 +227,21 @@ namespace ValheimQoL
 
         private static void Begin(InventoryGui gui, Player player, Container openChest)
         {
+            int active = ++generation;
             moved = updated = skipped = waits = 0;
+            QuickDeposit.SnapshotNearby(player, Snapshot);
             var chests = BuildChests.NearbyInRange(player, Plugin.InventoryDepositRange, openChest);
             total = chests.Count;
             foreach (var target in chests)
             {
+                if (active != generation) return;
                 if (target.View.IsOwner() && QuickDeposit.Synced(target.Chest, target.View))
-                    Transfer(gui, player, target);
+                    Transfer(gui, player, target, active);
                 else Pending.Add(target);
             }
+            if (active != generation) return;
             Refresh(gui, player, 0);
-            if (Pending.Count == 0 || !QuickDeposit.HasDepositableItems(player)) Finish(player);
+            if (Pending.Count == 0 || !QuickDeposit.HasDepositableItems(player, Snapshot)) Finish(player);
             else Await();
         }
 
@@ -222,49 +265,72 @@ namespace ValheimQoL
 
         private static void Continue(InventoryGui gui, Player player, Container openChest)
         {
-            int before = moved;
-            Pending.RemoveAll(target => Settle(gui, player, target, openChest));
+            int active = generation, before = moved;
+            SettlePending(gui, player, openChest, active);
+            if (active != generation) return;
             Refresh(gui, player, before);
-            if (Pending.Count == 0 || !QuickDeposit.HasDepositableItems(player)) Finish(player);
-            else if (Time.unscaledTime >= deadline)
-            {
-                Expire();
-                Finish(player);
-            }
+            if (Pending.Count == 0 || !QuickDeposit.HasDepositableItems(player, Snapshot)) Finish(player);
             else RequestPending();
         }
 
+        private static void SettlePending(InventoryGui gui, Player player, Container openChest, int active)
+        {
+            for (int i = 0; i < Pending.Count; )
+            {
+                if (active != generation) return;
+                if (Settle(gui, player, Pending[i], openChest, active))
+                {
+                    if (active != generation) return;
+                    Pending.RemoveAt(i);
+                }
+                else i++;
+            }
+        }
+
         // True once the chest needs no further waiting, whether it was filled or lost.
-        private static bool Settle(InventoryGui gui, Player player, NearbyChest target, Container openChest)
+        private static bool Settle(InventoryGui gui, Player player, NearbyChest target, Container openChest, int active)
         {
             if (ReferenceEquals(target.Chest, openChest) ||
                 !BuildChests.CanDeposit(target, player, Plugin.InventoryDepositRange))
             {
+                ReleaseTarget(target);
                 skipped++;
                 return true;
             }
             if (!target.View.IsOwner() || !QuickDeposit.Synced(target.Chest, target.View)) return false;
-            Transfer(gui, player, target);
+            Transfer(gui, player, target, active);
+            ReleaseTarget(target);
             return true;
         }
 
-        private static void Transfer(InventoryGui gui, Player player, NearbyChest target)
+        private static void ReleaseTarget(NearbyChest target)
+        {
+            if (target.Chest) BuildIntent.Deposit.Remove(target.Chest.GetInventory());
+        }
+
+        private static void Transfer(InventoryGui gui, Player player, NearbyChest target, int active)
         {
             // Like vanilla Place Stacks, let go of a dragged stack before it can leave the backpack.
             SetDrag(gui, null, null, 1);
             int count = QuickDeposit.DepositNearby(player, target.Chest, target.View,
-                () => BuildChests.CanDeposit(target, player, Plugin.InventoryDepositRange));
+                () => active == generation && BuildChests.CanDeposit(target, player, Plugin.InventoryDepositRange),
+                Snapshot);
             if (count <= 0) return;
             moved += count;
             updated++;
         }
 
-        // An open chest is in use and never a target, so the container grid cannot be stale.
+        // Refresh presentation directly via UpdateGui so controller input in UpdateGamepad is not replayed.
         private static void Refresh(InventoryGui gui, Player player, int before)
         {
             if (moved == before) return;
+            RefreshNow(gui, player);
+        }
+
+        private static void RefreshNow(InventoryGui gui, Player player)
+        {
             BuildChests.InvalidateMenus();
-            UpdateBag(gui, player);
+            if (gui.m_playerGrid) UpdateGrid(gui.m_playerGrid, player, null);
             UpdateCrafting(gui, false);
         }
 
@@ -293,8 +359,10 @@ namespace ValheimQoL
 
         private static void End()
         {
+            generation++;
             if (waits > 0) BuildIntent.Deposit.Clear();
             Pending.Clear();
+            Snapshot.Clear();
             nextScan = 0f;
             Diagnostics.Event(DiagEvent.InventoryDeposit, moved, updated, skipped, waits);
         }
@@ -319,7 +387,7 @@ namespace ValheimQoL
     internal static class DepositHint
     {
         internal const int Idle = -1;
-        private const int PillSize = 32;
+        private const int PillSize = 26;
         private static GameObject root;
         private static TMP_Text label;
         private static Sprite pill;
@@ -371,8 +439,8 @@ namespace ValheimQoL
             var area = root.AddComponent<RectTransform>();
             area.SetParent(gui.m_inventoryRoot, false);
             area.anchorMin = area.anchorMax = area.pivot = new Vector2(0.5f, 0f);
-            // Sit cleanly above vanilla KeyHints (y = 20..80) and below stamina/crafting panels.
-            area.anchoredPosition = new Vector2(0f, 88f);
+            // Occupies y = 83..109: clear above KeyHints (20..80) and below Adrenaline backdrop (111.3..135.3).
+            area.anchoredPosition = new Vector2(0f, 83f);
             root.layer = gui.m_weight.gameObject.layer;
             var backdrop = root.AddComponent<Image>();
             backdrop.sprite = Pill();
@@ -395,7 +463,7 @@ namespace ValheimQoL
             text.raycastTarget = false;
             text.richText = true;
             text.enableAutoSizing = false;
-            text.fontSize = 18f;
+            text.fontSize = 16f;
             text.alignment = TextAlignmentOptions.Center;
             text.textWrappingMode = TextWrappingModes.NoWrap;
             return text;

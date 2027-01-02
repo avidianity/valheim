@@ -52,6 +52,52 @@ namespace ValheimQoL {
             if (store.DrainTimedOut) throw new Exception("Idle writer reported a drain timeout");
             return store.EvictedFiles;
         }
+        static void Check(bool ok, string label) { if (!ok) throw new Exception(label); }
+        static object Private(DiagnosticStore store, string name) {
+            return typeof(DiagnosticStore).GetField(name,
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(store);
+        }
+        static bool Put(DiagnosticStore store, DateTime at) {
+            return store.Write(0, new DiagRecord(DiagEvent.CartSent, 0, 0, 0, 0, 1) { UtcTicks = at.Ticks });
+        }
+        public static void WriteResults(string root) {
+            var store = new DiagnosticStore(root, 14, 1);
+            lock (Private(store, "queue")) {
+                for (int i = 0; i < 4096; i++) Check(Put(store, DateTime.UtcNow), "Queued record reported as lost");
+                Check(!Put(store, DateTime.UtcNow), "Full queue claimed a write");
+            }
+            store.Dispose();
+            Check(!Put(store, DateTime.UtcNow), "Stopped store claimed a write");
+            Check(store.Dropped == 1, "Full queue accounting");
+        }
+        // Dates relative to now. Batches wait up to 250 ms, so pause after each step.
+        public static void LateRecords(string root, DateTime now) {
+            var saved = DiagnosticStore.UtcNow;
+            long offset = 0;
+            DiagnosticStore.UtcNow = () => now.AddDays(System.Threading.Interlocked.Read(ref offset));
+            try {
+                using (var store = new DiagnosticStore(root, 14, 1)) {
+                    Put(store, now); Put(store, now.AddDays(-13)); Put(store, now.AddDays(-14)); Put(store, now.AddDays(-20));
+                    System.Threading.Thread.Sleep(700);
+                    Check(store.Dropped == 2, "Expired records must be counted as dropped");
+                    Check(Folders(root, now, -13, 0), "Late record restored an expired folder");
+                    // Only a late record arrives after midnight. Retention must still use the new date.
+                    System.Threading.Interlocked.Exchange(ref offset, 1);
+                    Put(store, now);
+                    System.Threading.Thread.Sleep(700);
+                    Check(Folders(root, now, 0), "Retention followed the record date");
+                    System.Threading.Interlocked.Exchange(ref offset, 20);
+                    Put(store, now.AddDays(20));
+                    System.Threading.Thread.Sleep(700);
+                    Check(Folders(root, now, 20), "Old folders after a long session");
+                    Check(((System.Collections.IDictionary)Private(store, "history")).Count == 1, "Expired totals kept in memory");
+                }
+            } finally { DiagnosticStore.UtcNow = saved; }
+        }
+        static bool Folders(string root, DateTime now, params int[] ages) {
+            return Directory.GetDirectories(root).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal)
+                .SequenceEqual(ages.Select(a => now.AddDays(a).ToString("yyyy-MM-dd")));
+        }
         public static void StalledDrain(string root) {
             var store = new DiagnosticStore(root, 14, 1);
             var queue = typeof(DiagnosticStore).GetField("queue",
@@ -266,6 +312,8 @@ try {
     Test-LogStoreMidnight $root $now
     Test-LogStoreRestart $root $now
     Test-LogStoreEviction $root $now
+    [ValheimQoL.StoreProbe]::WriteResults((Join-Path $root 'results'))
+    [ValheimQoL.StoreProbe]::LateRecords((Join-Path $root 'late'), $now)
     [ValheimQoL.StoreProbe]::StalledDrain((Join-Path $root 'stalled'))
     'Diagnostic storage tests passed.'
 } finally {

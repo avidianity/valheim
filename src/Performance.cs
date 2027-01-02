@@ -24,7 +24,7 @@ namespace ValheimQoL
         private static readonly Distribution scripts = new Distribution();
         private static long tickStart, scriptsEnd;
         private const int MaxSaves = 16;
-        private static readonly Queue<long> completedSaves = new Queue<long>(MaxSaves);
+        private static readonly Queue<CompletedSave> completedSaves = new Queue<CompletedSave>(MaxSaves);
         private static int generation;
         private static readonly Distribution physics = new Distribution();
         private static System.Reflection.FieldInfo zones = AccessTools.Field(typeof(ZoneSystem), "m_zones");
@@ -301,15 +301,23 @@ namespace ValheimQoL
 
         private struct SaveClock
         {
-            internal int Generation;
+            internal int Generation, PrepMs;
             internal long Start;
         }
 
+        private struct CompletedSave { internal int Generation, PrepMs, WorkerMs; }
+
         // The save thread must never call Unity or touch the diagnostic queues.
         [HarmonyPrefix, HarmonyPatch(typeof(ZNet), "SaveWorldThread")]
-        private static void BeforeSave(out SaveClock __state)
+        private static void BeforeSave(ZNet __instance, out SaveClock __state)
         {
-            __state = new SaveClock { Generation = Volatile.Read(ref generation), Start = Stopwatch.GetTimestamp() };
+            // The next save overwrites both times, so read them with the save they describe.
+            __state = new SaveClock
+            {
+                Generation = Volatile.Read(ref generation),
+                PrepMs = (int)Math.Max(0, (__instance.SaveThreadStartTime - __instance.SaveStartTime) * 1000),
+                Start = Stopwatch.GetTimestamp()
+            };
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(ZNet), "SaveWorldThread")]
@@ -320,28 +328,27 @@ namespace ValheimQoL
             lock (completedSaves)
             {
                 if (completedSaves.Count == MaxSaves) completedSaves.Dequeue();
-                completedSaves.Enqueue(((long)__state.Generation << 32) | (uint)ms);
+                completedSaves.Enqueue(new CompletedSave
+                    { Generation = __state.Generation, PrepMs = __state.PrepMs, WorkerMs = ms });
             }
         }
 
         private static void DrainSave()
         {
-            long[] saves;
+            CompletedSave[] saves;
             lock (completedSaves)
             {
                 if (completedSaves.Count == 0) return;
                 saves = completedSaves.ToArray();
                 completedSaves.Clear();
             }
-            foreach (long save in saves) ReportSave(save);
+            foreach (var save in saves) ReportSave(save);
         }
 
-        private static void ReportSave(long value)
+        private static void ReportSave(CompletedSave save)
         {
-            if ((int)(value >> 32) != generation || !ZNet.instance || !ZNet.instance.IsServer()) return;
-            int prep = (int)Math.Max(0, (ZNet.instance.SaveThreadStartTime - ZNet.instance.SaveStartTime) * 1000);
-            int worker = (int)value;
-            Diagnostics.Event(DiagEvent.WorldSave, prep + worker, prep, worker);
+            if (save.Generation != generation || !ZNet.instance || !ZNet.instance.IsServer()) return;
+            Diagnostics.Event(DiagEvent.WorldSave, save.PrepMs + save.WorkerMs, save.PrepMs, save.WorkerMs);
         }
 
         internal static void LateUpdate()

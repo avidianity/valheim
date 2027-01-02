@@ -44,7 +44,7 @@ namespace ValheimQoL
 
         // Only the writer touches disk and maintains these daily counters. Keep
         // each day so a late record cannot restart a summary already on disk.
-        private DateTime day;
+        private DateTime day, today;
         private long used, lastRotation;
         private DayStats stats;
         private readonly Dictionary<DateTime, DayStats> history = new Dictionary<DateTime, DayStats>();
@@ -52,6 +52,7 @@ namespace ValheimQoL
         private readonly HashSet<string> intact = new HashSet<string>(StringComparer.Ordinal);
 
         internal static Action<Thread> StartWorker = thread => thread.Start();
+        internal static Func<DateTime> UtcNow = () => DateTime.UtcNow;
 
         internal DiagnosticStore(string root, int days, int maxMB)
         {
@@ -66,14 +67,16 @@ namespace ValheimQoL
             catch (Exception) { worker = null; }
         }
 
-        internal void Write(int peer, DiagRecord record)
+        // False means this record will never reach the disk.
+        internal bool Write(int peer, DiagRecord record)
         {
             lock (queue)
             {
-                if (stopping) return;
-                if (worker == null || queue.Count == Capacity) { Interlocked.Increment(ref dropped); return; }
+                if (stopping) return false;
+                if (worker == null || queue.Count == Capacity) { Interlocked.Increment(ref dropped); return false; }
                 queue.Enqueue(new Entry { Peer = peer, Record = record });
                 if (queue.Count == 1 || queue.Count == BatchSize) Monitor.Pulse(queue);
+                return true;
             }
         }
 
@@ -111,7 +114,7 @@ namespace ValheimQoL
             lock (queue)
             {
                 // Wake periodically even without traffic for UTC rollover.
-                if (!stopping && queue.Count == 0 && day != DateTime.MinValue)
+                if (!stopping && queue.Count == 0 && today != DateTime.MinValue)
                     Monitor.Wait(queue, 60000);
                 if (!stopping && queue.Count > 0 && queue.Count < BatchSize)
                     Monitor.Wait(queue, 250);
@@ -120,29 +123,48 @@ namespace ValheimQoL
             }
         }
 
-        private void PrepareDay(DateTime today)
+        private void PrepareDay(DateTime date)
         {
-            if (today != day)
+            if (date != day)
             {
-                day = today;
-                if (!history.TryGetValue(today, out stats)) history[today] = stats = new DayStats();
+                day = date;
+                if (!history.TryGetValue(date, out stats)) history[date] = stats = new DayStats();
                 intact.Clear();
-                used = budget + 1;
             }
             Reserve(0);
         }
 
+        // Retention follows the clock, not the dates of records that arrive late.
+        private void FollowClock()
+        {
+            var now = UtcNow().Date;
+            if (now == today) return;
+            today = now;
+            foreach (var old in history.Keys.Where(Expired).ToList()) history.Remove(old);
+            used = budget + 1; // Sweep expired folders before the next write.
+        }
+
+        private bool Expired(DateTime date)
+        {
+            return (today - date).Days >= days;
+        }
+
         private static DateTime RecordDay(DiagRecord record)
         {
-            return record.UtcTicks > 0 ? new DateTime(record.UtcTicks, DateTimeKind.Utc).Date : DateTime.UtcNow.Date;
+            return record.UtcTicks > 0 ? new DateTime(record.UtcTicks, DateTimeKind.Utc).Date : UtcNow().Date;
         }
 
         // Entries queued before midnight can drain after it. File them by their own date.
         private void SaveBatch(List<Entry> batch)
         {
-            if (batch.Count == 0) SaveDay(DateTime.UtcNow.Date, batch);
+            FollowClock();
+            if (batch.Count == 0) SaveDay(today, batch);
             foreach (var group in batch.GroupBy(e => RecordDay(e.Record)).OrderBy(g => g.Key))
-                SaveDay(group.Key, group.ToList());
+            {
+                // Writing these would bring back a folder that retention removed.
+                if (Expired(group.Key)) Interlocked.Add(ref dropped, group.Count());
+                else SaveDay(group.Key, group.ToList());
+            }
         }
 
         private void SaveDay(DateTime date, List<Entry> entries)
@@ -318,7 +340,7 @@ namespace ValheimQoL
 
         private static bool IsActiveToday(FileInfo file)
         {
-            return file.Directory.Name == DateTime.UtcNow.ToString("yyyy-MM-dd", Invariant) && !Rotated.IsMatch(file.Name);
+            return file.Directory.Name == UtcNow().ToString("yyyy-MM-dd", Invariant) && !Rotated.IsMatch(file.Name);
         }
 
         private void ScanDay(DirectoryInfo dir, List<FileInfo> files)
@@ -328,13 +350,13 @@ namespace ValheimQoL
                 || (dir.Attributes & FileAttributes.ReparsePoint) != 0) return;
             var entries = TryGetFiles(dir);
             if (entries == null) return;
-            bool expired = (day - date).Days >= days;
+            bool expired = Expired(date);
             foreach (var file in entries.Where(IsLogFile))
             {
                 if (expired) TryDeleteExpired(file);
                 else { files.Add(file); used += file.Length; }
             }
-            if (date < day) TryDeleteEmptyDir(dir);
+            if (date < today && date != day) TryDeleteEmptyDir(dir); // The open day may still be empty.
         }
 
         private static FileInfo[] TryGetFiles(DirectoryInfo dir)

@@ -18,6 +18,11 @@ namespace ValheimQoL
         private const int NoArea = -1;
         // MineRock stores each area under a text key. Hash the keys once.
         private static readonly int[] AreaKeys = BuildAreaKeys(256);
+        // MineRock5 keeps health in a private list of a private type.
+        private static readonly System.Reflection.FieldInfo VeinAreas =
+            AccessTools.Field(typeof(MineRock5), "m_hitAreas");
+        private static readonly System.Reflection.FieldInfo VeinHealth =
+            AccessTools.Field(AccessTools.Inner(typeof(MineRock5), "HitArea"), "m_health");
         private static Player carrier;
         private static bool encumbered;
 
@@ -28,10 +33,18 @@ namespace ValheimQoL
             return keys;
         }
 
-        // A missing health value means undamaged, or stored elsewhere for MineRock5.
+        // A missing health value means undamaged.
         private static bool HasHealth(ZNetView view, int key)
         {
             return view.IsValid() && view.GetZDO().GetFloat(key, 1f) > 0f;
+        }
+
+        // Vanilla ignores hits on missing or already broken areas.
+        private static bool IntactArea(MineRock5 vein, int index)
+        {
+            var areas = VeinAreas.GetValue(vein) as System.Collections.IList;
+            if (areas == null || index < 0 || index >= areas.Count) return false;
+            return areas[index] != null && (float)VeinHealth.GetValue(areas[index]) > 0f;
         }
 
         private static bool FromLocalPlayer(HitData hit)
@@ -87,9 +100,11 @@ namespace ValheimQoL
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(MineRock5), "DamageArea")]
-        private static void BeforeVein(MineRock5 __instance, ZNetView ___m_nview, HitData __1, out HitProbe __state)
+        private static void BeforeVein(MineRock5 __instance, ZNetView ___m_nview, HitData __1, int __0,
+            out HitProbe __state)
         {
-            __state = Begin(___m_nview, __1, __instance.m_minToolTier, false, ZDOVars.s_health);
+            var hit = IntactArea(__instance, __0) ? __1 : null;
+            __state = Begin(___m_nview, hit, __instance.m_minToolTier, false, 0);
         }
 
         // True only when this hit broke the area.
@@ -165,12 +180,19 @@ namespace ValheimQoL
                 (int)___m_weapon.GetMaxDurability(), (int)___m_weapon.m_shared.m_skillType);
         }
 
-        // Pickup also returns false while teleporting, before the pickup delay,
-        // for items already taken and for known quest items. Keep only "no room".
+        // Vanilla never gives a player an item whose variant has no icon.
+        private static bool HasIcon(ItemDrop.ItemData item)
+        {
+            var icons = item.m_shared.m_icons;
+            return icons != null && icons.Length > 0 && item.m_variant < icons.Length;
+        }
+
+        // Pickup also returns false while teleporting, before the pickup delay, for
+        // broken items, items already taken and known quest items. Keep only "no room".
         private static bool Refused(Humanoid character, ItemDrop drop, bool delay)
         {
             var item = drop.m_itemData;
-            return character.IsTeleporting() || !drop.CanPickup(delay) ||
+            return character.IsTeleporting() || !HasIcon(item) || !drop.CanPickup(delay) ||
                 character.GetInventory().ContainsItem(item) ||
                 (item.m_shared.m_questItem && character.HaveUniqueKey(item.m_shared.m_name));
         }

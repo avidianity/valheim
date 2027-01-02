@@ -135,10 +135,16 @@ namespace ValheimQoL {
             ZNet.instance.localQuality=1f;ZNet.instance.remoteQuality=1f;
             ZoneSystem.instance.m_zones.Remove(3);
         }
+        // Start a save on the worker. Pass the result to AfterSave when it completes.
+        static object[] StartSave(Type t){
+            object[] args={ZNet.instance,null};
+            Call(t,"BeforeSave",args);
+            return new[]{args[1]};
+        }
         static void TestPerformanceSaveAndDedicated(Type t,Dictionary<DiagEvent,int[]> data){
             Performance.Begin();Frame(165.5);
-            object[] save={null};
-            Call(t,"BeforeSave",save);Call(t,"AfterSave",save);Frame(165.51);
+            var save=StartSave(t);
+            Call(t,"AfterSave",save);Frame(165.51);
             var elapsed=data[DiagEvent.WorldSave];
             Check(elapsed[1]==1000 && elapsed[0]==1000+elapsed[2],"save split");
             ZNet.instance.host=false;Call(t,"AfterSave",save);Frame(165.52);
@@ -159,7 +165,7 @@ namespace ValheimQoL {
             Performance.End(true);
             Check(Seen(DiagEvent.ClientFps)==5 && Seen(DiagEvent.FrameWindow)==6,"dedicated flush");
             Performance.Begin();Frame(210);
-            Call(t,"BeforeSave",save);
+            save=StartSave(t);
             Performance.Begin();Frame(215);
             ZNet.instance.host=true;
             Call(t,"AfterSave",save);Frame(216);
@@ -203,9 +209,8 @@ namespace ValheimQoL {
         }
         static void TestPerformanceSaveQueue(Type t,Dictionary<DiagEvent,int[]> data){
             int before=Seen(DiagEvent.WorldSave);
-            object[] save={null};
             Performance.Begin();Frame(600);
-            Call(t,"BeforeSave",save);
+            var save=StartSave(t);
             Call(t,"AfterSave",save);Call(t,"AfterSave",save);Frame(600.01);
             Check(Seen(DiagEvent.WorldSave)==before+2,"back-to-back saves both reported");
             for(int n=0;n<20;n++)Call(t,"AfterSave",save);
@@ -213,6 +218,25 @@ namespace ValheimQoL {
             Check(Seen(DiagEvent.WorldSave)==before+18,"save queue bounded and drained once");
             Call(t,"AfterSave",save);Performance.End(true);
             Check(Seen(DiagEvent.WorldSave)==before+19,"final save drained at session end");
+            TestPerformanceSavePreparation(t,data);
+        }
+        // Each save keeps its own preparation time while later saves overwrite the clock.
+        static void TestPerformanceSavePreparation(Type t,Dictionary<DiagEvent,int[]> data){
+            var net=ZNet.instance;
+            float start=net.SaveStartTime,thread=net.SaveThreadStartTime;
+            Performance.Begin();Frame(610);
+            net.SaveStartTime=20;net.SaveThreadStartTime=22;
+            var first=StartSave(t);
+            net.SaveStartTime=30;net.SaveThreadStartTime=35;
+            Call(t,"AfterSave",first);Frame(610.01);
+            Check(data[DiagEvent.WorldSave][1]==2000,"next save changed the finished one");
+            Call(t,"AfterSave",first);Call(t,"AfterSave",StartSave(t));
+            net.SaveStartTime=40;net.SaveThreadStartTime=49;
+            int before=Seen(DiagEvent.WorldSave);
+            Frame(610.02);
+            Check(Seen(DiagEvent.WorldSave)==before+2 && data[DiagEvent.WorldSave][1]==5000,"queued saves keep their own preparation");
+            net.SaveStartTime=start;net.SaveThreadStartTime=thread;
+            Performance.End(false);
         }
         static void TestPerformanceZoneFaults(Type t,Dictionary<DiagEvent,int[]> data){
             // Reading another type's field from ZoneSystem throws inside reflection.

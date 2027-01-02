@@ -8,7 +8,8 @@ namespace ValheimQoL
     // Cloned only into the cultivator preview, never into a network object.
     internal sealed class MushroomPreview : MonoBehaviour
     {
-        internal float Spacing = 0.5f;
+        // Instantiate copies only serialized fields from the recipe to the ghost.
+        [SerializeField] internal float Spacing = 0.5f;
     }
 
     [HarmonyPatch]
@@ -29,12 +30,17 @@ namespace ValheimQoL
         private static readonly System.Func<Humanoid, ItemDrop.ItemData> RightItem =
             (System.Func<Humanoid, ItemDrop.ItemData>)System.Delegate.CreateDelegate(typeof(System.Func<Humanoid, ItemDrop.ItemData>),
                 AccessTools.Method(typeof(Humanoid), "GetRightItem"));
+        // A remote owner accepts by destroying the crop. Charge only within this time.
+        private const float DebtSeconds = 5f;
         private ZNetView view;
-        private bool removed;
+        private bool removed, requestedDebt;
+        private float requestedAt;
         private int cropTag = Planted;
         private int refundCost = Cost;
         private float spacing = 0.5f;
         private static readonly int Planted = "avidianity.valheim.mushroom".GetStableHashCode();
+        // Kept with the crop, so turning build costs back on never pays out a free one.
+        private static readonly int PlantedFree = "avidianity.valheim.free".GetStableHashCode();
         private static readonly int Red = "Pickable_Mushroom".GetStableHashCode();
         private static readonly int Yellow = "Pickable_Mushroom_yellow".GetStableHashCode();
         private static readonly int Blue = "Pickable_Mushroom_blue".GetStableHashCode();
@@ -55,6 +61,11 @@ namespace ValheimQoL
             return data.GetBool(Planting.PlantedPickable, false) ? 3 : 0;
         }
 
+        private static bool FreeBuild()
+        {
+            return ZoneSystem.instance && ZoneSystem.instance.GetGlobalKey(GlobalKeys.NoBuildCost);
+        }
+
         internal static Pickable MarkPlantedCrop(ZNetView view, System.Func<int, bool> matches, int tag, int minutes)
         {
             if (!view || !view.IsValid()) return null;
@@ -67,6 +78,7 @@ namespace ValheimQoL
                 return null;
             }
             view.GetZDO().Set(tag, true);
+            if (FreeBuild()) view.GetZDO().Set(PlantedFree, true);
             if (minutes > 0) crop.m_respawnTimeMinutes = minutes;
             return crop;
         }
@@ -83,11 +95,14 @@ namespace ValheimQoL
 
         internal static void StartPlantedTimer(Pickable crop, ZNetView view)
         {
+            // Vanilla destroys a picked crop that never regrows.
+            if (crop.m_respawnTimeMinutes <= 0f) return;
             // A full refund plus an instant first harvest would produce free
             // crops on every replant. Start the native timer only once,
             // and sync m_pickedTime so UpdateRespawn does not overwrite it.
             SetPicked(crop, true);
-            if (PickedTime != null) PickedTime.SetValue(crop, view.GetZDO().GetLong(ZDOVars.s_pickedTime, 0L));
+            if (PickedTime != null && view && view.IsValid())
+                PickedTime.SetValue(crop, view.GetZDO().GetLong(ZDOVars.s_pickedTime, 0L));
         }
 
         internal static void Attach(Pickable crop, ZNetView view, int cropTag, int cost, float radius, bool ring)
@@ -203,11 +218,31 @@ namespace ValheimQoL
         {
             if (target.view.IsOwner())
             {
+                // Ownership may arrive after a request. Charge only once.
+                target.requestedDebt = false;
                 if (target.Remove(player)) AddRemoveDebt(player);
             }
             else if (!target.view.HasOwner()) target.Deny(UprootReason.NoOwner, false);
             else if (!target.Allowed(player)) target.Deny(UprootReason.NotAllowed, false);
-            else target.view.InvokeRPC(Uproot);
+            else target.RequestUproot();
+        }
+
+        private void RequestUproot()
+        {
+            requestedDebt = true;
+            requestedAt = Time.time;
+            view.InvokeRPC(Uproot);
+        }
+
+        // The crop vanishing soon after a request means the owner accepted it.
+        private void ChargeRequest()
+        {
+            if (!requestedDebt) return;
+            requestedDebt = false;
+            var player = Player.m_localPlayer;
+            if (Time.time - requestedAt > DebtSeconds || !player || !ZNetScene.instance) return;
+            if (Vector3.Distance(player.transform.position, center) <= player.m_maxPlaceDistance + 5f)
+                AddRemoveDebt(player);
         }
 
         private static float RemoveClick(float time, Player player, int mask)
@@ -288,7 +323,7 @@ namespace ValheimQoL
 
         private int DropRefund(ItemDrop item, GameObject prefab, ZDO data)
         {
-            if (ZoneSystem.instance && ZoneSystem.instance.GetGlobalKey(GlobalKeys.NoBuildCost)) return 0;
+            if (data.GetBool(PlantedFree, false) || FreeBuild()) return 0;
             var refund = item.m_itemData.Clone();
             refund.m_dropPrefab = prefab;
             refund.m_worldLevel = (byte)Game.m_worldLevel;
@@ -341,6 +376,7 @@ namespace ValheimQoL
 
         private void OnDestroy()
         {
+            ChargeRequest();
             Loaded.Remove(this);
             if (Loaded.Count == 0) ReleaseGold();
         }
@@ -349,6 +385,8 @@ namespace ValheimQoL
         private static void ClearWorld(ZNetScene __instance)
         {
             if (ZNetScene.instance && !ReferenceEquals(ZNetScene.instance, __instance)) return;
+            // Leaving the world destroys every crop. That is not an uproot.
+            foreach (var patch in Loaded) patch.requestedDebt = false;
             Loaded.Clear();
             ReleaseGold();
         }

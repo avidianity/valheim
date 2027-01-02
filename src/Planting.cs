@@ -105,17 +105,29 @@ namespace ValheimQoL
             ZLog.Log("ValheimQoL registered " + Originals.Count + " cultivator recipes.");
         }
 
+        // Vanilla destroys these once picked, so a planted one could not grow.
+        private static bool NeverRegrows(Pickable pickable, string prefab)
+        {
+            return pickable && pickable.m_respawnTimeMinutes <= 0f && IsOtherPickable(prefab.GetStableHashCode());
+        }
+
+        // Plants cost their own harvest unless the recipe names a material.
+        private static ItemDrop FindCost(Pickable pickable, string material)
+        {
+            var item = material != null ? ZNetScene.instance.GetPrefab(material) :
+                (pickable ? pickable.m_itemPrefab : null);
+            return item ? item.GetComponent<ItemDrop>() : null;
+        }
+
         private static void Add(string prefab, string label, int amount, string material = null)
         {
-            var scene = ZNetScene.instance;
-            var source = scene.GetPrefab(prefab);
+            var source = ZNetScene.instance.GetPrefab(prefab);
             if (!source || source.GetComponent<Piece>()) return;
             var view = source.GetComponent<ZNetView>();
             if (!view || !view.m_persistent) return;
             var pickable = source.GetComponent<Pickable>();
-            var item = material != null ? scene.GetPrefab(material) :
-                (pickable ? pickable.m_itemPrefab : null);
-            var cost = item ? item.GetComponent<ItemDrop>() : null;
+            if (NeverRegrows(pickable, prefab)) return;
+            var cost = FindCost(pickable, material);
             if (!cost || !cost.m_itemData.GetIcon()) return;
 
             AddRecipe(source, label, amount, cost, pickable);

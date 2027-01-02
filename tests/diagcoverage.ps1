@@ -64,24 +64,33 @@ namespace ValheimQoL {
         internal int peer,days,budget;
         internal string path;
         internal long Dropped, SummaryFailures, EvictedFiles;
-        internal bool disposed, DrainTimedOut;
+        internal bool disposed, DrainTimedOut, full;
+        internal System.Collections.Generic.List<DiagRecord> all = new System.Collections.Generic.List<DiagRecord>();
+        internal int Seen(DiagEvent code) { return all.FindAll(r => r.Code==code).Count; }
         internal DiagRecord last;
         internal string evictions="";
         internal System.Collections.Generic.List<DiagRecord> faults = new System.Collections.Generic.List<DiagRecord>();
         internal DiagnosticStore(string root,int retention,int mb) {
             path=root; days=retention; budget=mb; current=this;
         }
-        internal void Write(int number,DiagRecord entry) {
+        internal bool Write(int number,DiagRecord entry) {
+            if (full) return false;
             peer=number;
             last=entry;
+            all.Add(entry);
             if (entry.Code==DiagEvent.RuntimeError) faults.Add(entry);
             if (entry.Code==DiagEvent.WriterEviction) evictions+=entry.A+" ";
+            return true;
         }
         internal void Dispose() { disposed=true; }
     }
     static class DiagnosticWire {
-        internal static bool broken;
-        internal static void Enqueue(DiagRecord r) { if (broken) throw new IOException(); }
+        internal static bool broken, connected;
+        internal static System.Collections.Generic.List<DiagRecord> forwarded = new System.Collections.Generic.List<DiagRecord>();
+        internal static void Enqueue(DiagRecord r) {
+            if (broken) throw new IOException();
+            if (connected) forwarded.Add(r);
+        }
         internal static void Tick(double now) {}
         internal static void Shutdown() {}
     }
@@ -133,6 +142,78 @@ namespace ValheimQoL {
             Diagnostics.Stop();
             Check(store.faults.Count==12 && !UnityEngine.Application.Hooked,"fault lost on shutdown or hook kept");
         }
+        // The wire flushes before it accepts a server, so nothing older can be forwarded.
+        static void CheckFaultsStayLocal() {
+            var store=Restart();
+            Capture("menu error","frame",UnityEngine.LogType.Exception);
+            Diagnostics.FlushMetrics();
+            Check(store.faults.Count==1,"flush left a fault waiting");
+            DiagnosticWire.connected=true;
+            Diagnostics.Tick(1f);
+            Check(DiagnosticWire.forwarded.Count==0,"menu error forwarded to a new server");
+            Capture("session error","frame",UnityEngine.LogType.Exception);
+            Diagnostics.Tick(2f);
+            DiagnosticWire.connected=false;
+            Check(DiagnosticWire.forwarded.Count==1 && DiagnosticWire.forwarded[0].Code==DiagEvent.RuntimeError,"session error not forwarded");
+            Diagnostics.Stop();
+        }
+        static DiagnosticStore Restart() {
+            Diagnostics.Start(new ConfigFile());
+            OpenBurst(0);
+            return DiagnosticStore.current;
+        }
+        static void CheckDirectLimits() {
+            var store=Restart();
+            OpenBurst(long.MaxValue);
+            Diagnostics.ResetMetrics();
+            var waves=new [] { DiagEvent.ResourceDestroyed, DiagEvent.CropRegrown, DiagEvent.CropStunted };
+            foreach (var code in waves) {
+                for (int i=0; i<20; i++) Diagnostics.Event(code,i);
+                Check(store.Seen(code)==20,"wave clipped "+code);
+                for (int i=0; i<20; i++) Diagnostics.Event(code,i);
+                Check(store.Seen(code)==24,"wave unbounded "+code);
+            }
+            for (int i=0; i<20; i++) Diagnostics.Event(DiagEvent.CropHarvest,i);
+            Check(store.Seen(DiagEvent.CropHarvest)==8,"ordinary events keep the default limit");
+            Diagnostics.FlushMetrics();
+            Check(store.last.Code==DiagEvent.DiagnosticsDropped && store.last.A==60,"limited events accounting");
+            OpenBurst(0);
+            Diagnostics.Stop();
+        }
+        static void CheckRemoteRejection() {
+            var store=Restart();
+            var record=new DiagRecord(DiagEvent.CartPopulation,1,0,0,0,1);
+            Check(Diagnostics.Remote(3,record) && store.peer==3,"remote record refused");
+            store.full=true;
+            Check(!Diagnostics.Remote(3,record) && !Diagnostics.Remote(3,record),"full writer claimed a remote record");
+            store.full=false;
+            Check(!Diagnostics.Remote(0,record) && !Diagnostics.Remote(3,new DiagRecord()),"invalid remote record accepted");
+            Diagnostics.FlushMetrics();
+            Check(store.last.Code==DiagEvent.DiagnosticsDropped && store.last.A==2,"writer rejection accounting");
+            Diagnostics.Stop();
+        }
+        static void TimeOut() {
+            Restart().DrainTimedOut=true;
+            Diagnostics.Stop();
+        }
+        static void CheckDrainMarker() {
+            var marker=Path.Combine(BepInEx.Paths.BepInExRootPath,"logs","ValheimQoL","drain-timeout.flag");
+            Check(!File.Exists(marker),"marker outlived a restart");
+            TimeOut();
+            Check(File.Exists(marker),"missing drain marker");
+            Check(Restart().Seen(DiagEvent.WriterDrainTimeout)==1 && !File.Exists(marker),"timeout not reported after restart");
+            Diagnostics.Stop();
+            Check(Restart().Seen(DiagEvent.WriterDrainTimeout)==0,"timeout reported twice");
+            Diagnostics.Stop();
+            // Neither a blocked write nor a blocked delete may disable logging.
+            Directory.CreateDirectory(marker);
+            TimeOut();
+            Directory.Delete(marker);
+            TimeOut();
+            using (new FileStream(marker,FileMode.Open,FileAccess.Read,FileShare.Read))
+                Check(Restart().Seen(DiagEvent.WriterDrainTimeout)==0 && Diagnostics.Enabled,"locked marker");
+            Diagnostics.Stop();
+        }
         static void CheckConfigFlags() {
             Plugin.PerformanceSamples=Plugin.CameraDiagnostics=false;
             Check(Diagnostics.ConfigFlags()==19,"Info and centralized flags");
@@ -156,7 +237,8 @@ namespace ValheimQoL {
             Check(store.evictions=="3 2 " && Plugin.Log.warnings.Count==before+2,"eviction events must report new deletions");
             Plugin.Log.warnings.RemoveRange(before,2);
         }
-        public static void Run() {
+        public static void Run(string root) {
+            BepInEx.Paths.BepInExRootPath=root;
             var warnings=Plugin.Log.warnings;
             Diagnostics.Start(new ConfigFile{off=true});
             Check(!Diagnostics.Enabled && DiagnosticStore.current==null,"disabled created a writer");
@@ -174,7 +256,7 @@ namespace ValheimQoL {
             var store=DiagnosticStore.current;
             Check(Diagnostics.Enabled && Diagnostics.Central && config.values==4 && config.storageMax==4096 &&
                 Diagnostics.UploadSeconds==30 && store.days==14 && store.budget==256 &&
-                store.path==Path.Combine("isolated","logs","ValheimQoL"),"startup settings");
+                store.path==Path.Combine(BepInEx.Paths.BepInExRootPath,"logs","ValheimQoL"),"startup settings");
             Diagnostics.Event(DiagEvent.Startup,Diagnostics.Features);
             Check(store.peer==0 && store.last.A==65535,"dedicated role and feature bits");
             DiagnosticWire.broken=true;
@@ -216,6 +298,10 @@ namespace ValheimQoL {
             Check(warnings[6].Contains("timed out draining") && store.last.Code==DiagEvent.Shutdown,
                 "drain timeout hidden or event written after shutdown");
             CheckRuntimeFaults();
+            CheckFaultsStayLocal();
+            CheckDirectLimits();
+            CheckRemoteRejection();
+            CheckDrainMarker();
         }
     }
 }
@@ -224,5 +310,7 @@ $source = "#line 1 `"$PSScriptRoot\..\src\Diagnostics.cs`"`n$facade`n#line 1 `"$
     ($record -replace '^using System;', '') + "`n#line default`n" + $runner
 if (Test-Path Function:\Import-CoveredFixture) { Import-CoveredFixture $source }
 else { Add-Type $source }
-[ValheimQoL.FacadeProbe]::Run()
+$root = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+try { [ValheimQoL.FacadeProbe]::Run($root) }
+finally { if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force } }
 'Verified configuration, client/server flags, transport loss and writer warnings.'

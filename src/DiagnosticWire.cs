@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using HarmonyLib;
 using UnityEngine;
 
@@ -13,6 +14,12 @@ namespace ValheimQoL
         private const int Version = 2, Batch = 32, Capacity = 256, RecordBytes = 32;
         private const int MaxSendFailures = 3, MaxAgeMs = 3600000;
         private const int PacketsPerSecond = 4, RecordsPerMinute = 1024;
+        // Stay under the server limit in any minute. Errors may use a small reserve,
+        // and the final upload may use all of it. The longer window covers jitter.
+        private const int RoutineCap = 960, UrgentCap = 1008;
+        private const double BudgetSeconds = 62d;
+        private static readonly Queue<KeyValuePair<double, int>> sends = new Queue<KeyValuePair<double, int>>();
+        private static int sentRecords;
         private static readonly List<DiagRecord> pending = new List<DiagRecord>(Capacity);
         private static readonly Dictionary<ZRpc, Client> clients = new Dictionary<ZRpc, Client>();
         private static ZNet session;
@@ -24,7 +31,7 @@ namespace ValheimQoL
         private sealed class Client
         {
             internal ZNetPeer Peer;
-            internal int Number;
+            internal int Number, LastSeq;
             private double end, minuteEnd;
             private int packets, minuteRecords;
             private bool minuteWarned;
@@ -168,18 +175,33 @@ namespace ValheimQoL
         internal static void Enqueue(DiagRecord record)
         {
             if (server == null || !Diagnostics.Central || !Shareable(record.Code)) return;
-            if (pending.Count == Capacity) EvictOne();
-            record.Seq = ++sendSeq;
+            record.Seq = ++sendSeq; // A lost record still leaves a visible gap.
+            if (pending.Count == Capacity && !MakeRoom(Rank(record))) return;
             pending.Add(record);
             if (record.Level == 1 || pending.Count >= Batch) expedite = true;
         }
 
-        // Keep errors and warnings while any less severe record remains.
-        private static void EvictOne()
+        // 1 error or session end, 2 warning, 3 routine.
+        private static int Rank(DiagRecord record)
         {
-            int oldest = pending.FindIndex(r => r.Level >= 3);
-            pending.RemoveAt(Math.Max(0, oldest));
+            return record.Code == DiagEvent.SessionEnd ? 1 : Math.Min(3, (int)record.Level);
+        }
+
+        // Drop the oldest of the least important records, or refuse a new one that
+        // matters less than everything already queued.
+        private static bool MakeRoom(int rank)
+        {
             ++dropped;
+            int least = pending.Max(r => Rank(r));
+            if (least < rank) return false;
+            pending.RemoveAt(pending.FindIndex(r => Rank(r) == least));
+            return true;
+        }
+
+        private static int Budget(double now, int cap)
+        {
+            while (sends.Count != 0 && now - sends.Peek().Key >= BudgetSeconds) sentRecords -= sends.Dequeue().Value;
+            return Math.Max(0, cap - sentRecords);
         }
 
         internal static void Tick(double now)
@@ -188,11 +210,11 @@ namespace ValheimQoL
             nextSend = now + Math.Max(1, Diagnostics.UploadSeconds);
             if (pending.Count == 0) return;
             earliestSend = now + 1.2d;
-            Send(false);
+            Send(() => SendNext(now), false);
             expedite = pending.Count != 0;
         }
 
-        private static void Send(bool closing)
+        private static void Send(Action upload, bool closing)
         {
             try
             {
@@ -201,7 +223,7 @@ namespace ValheimQoL
                     server = null;
                     return;
                 }
-                SendBatch(closing);
+                upload();
                 sendFailures = 0;
             }
             catch (Exception)
@@ -222,20 +244,40 @@ namespace ValheimQoL
             return code == DiagEvent.MapBytesSent || code == DiagEvent.MapBytesReceived ? int.MaxValue : 1000000;
         }
 
-        private static void SendBatch(bool closing)
+        private static void SendNext(double now)
         {
+            int limit = Budget(now, RoutineCap);
+            if (limit == 0) limit = PromoteUrgent(Math.Min(Batch, Budget(now, UrgentCap)));
+            SendOne(now, limit);
+        }
+
+        // Move errors and warnings to the front. The server rejects a sequence that goes
+        // back, so the routine records they overtake are lost.
+        private static int PromoteUrgent(int limit)
+        {
+            var urgent = pending.Where(r => Rank(r) < 3).Take(limit).ToList();
+            if (urgent.Count == 0) return 0;
+            int last = urgent[urgent.Count - 1].Seq;
+            int passed = pending.RemoveAll(r => r.Seq <= last);
+            dropped += passed - urgent.Count;
+            pending.InsertRange(0, urgent);
+            return urgent.Count;
+        }
+
+        private static void SendLast()
+        {
+            double now = Time.unscaledTimeAsDouble;
             // Keep the most recent events, including SessionEnd, on a final upload.
             // Require >2.5s idle since the last send before bursting 2 shutdown packets
             // so network jitter cannot collide with the server's packet limit.
-            int limit = closing && (earliestSend == 0d || Time.unscaledTimeAsDouble >= earliestSend + 1.3d)
-                ? Batch * 2 : Batch;
-            if (closing && pending.Count > limit)
+            int limit = earliestSend == 0d || now >= earliestSend + 1.3d ? Batch * 2 : Batch;
+            int excess = pending.Count - Math.Min(limit, Budget(now, RecordsPerMinute));
+            if (excess > 0)
             {
-                dropped += pending.Count - limit;
-                pending.RemoveRange(0, pending.Count - limit);
+                dropped += excess;
+                pending.RemoveRange(0, excess);
             }
-            int batches = closing ? (pending.Count + Batch - 1) / Batch : 1;
-            for (int b = 0; b < batches && pending.Count > 0; ++b) SendOne();
+            while (pending.Count != 0) SendOne(now, Batch);
         }
 
         private static int ComputeAgeMs(long utcTicks, long nowTicks)
@@ -252,15 +294,18 @@ namespace ValheimQoL
             packet.Write(r.Seq);
         }
 
-        private static void SendOne()
+        private static void SendOne(double now, int limit)
         {
-            int n = Math.Min(pending.Count, Batch);
+            int n = Math.Min(pending.Count, Math.Min(limit, Batch));
+            if (n == 0) return;
             var packet = new ZPackage();
             packet.Write(n);
             long nowTicks = DateTime.UtcNow.Ticks;
             for (int i = 0; i < n; ++i) WriteRecord(packet, pending[i], nowTicks);
             server.m_rpc.Invoke(Upload, packet);
             pending.RemoveRange(0, n);
+            sends.Enqueue(new KeyValuePair<double, int>(now, n));
+            sentRecords += n;
             Diagnostics.Event(DiagEvent.UploadSent, n);
         }
 
@@ -292,6 +337,17 @@ namespace ValheimQoL
             return Shareable(code) && Within(count, 1, CountLimit(code)) && Within(ageMs, 0, MaxAgeMs) && seq >= 1;
         }
 
+        // Gaps are records the client lost. A repeat or a step back is a replay.
+        private static bool InOrder(DiagRecord[] records, int previous)
+        {
+            foreach (var record in records)
+            {
+                if (record.Seq <= previous) return false;
+                previous = record.Seq;
+            }
+            return true;
+        }
+
         private static bool Within(int value, int low, int high)
         {
             return value >= low && value <= high;
@@ -310,8 +366,13 @@ namespace ValheimQoL
             double now = Time.unscaledTimeAsDouble;
             if (!client.Allow(now) || !Active(client.Peer)) return;
             var records = Decode(packet);
-            if (records == null) { Diagnostics.Event(DiagEvent.PacketRejected, client.Number, 1); return; }
+            if (records == null || !InOrder(records, client.LastSeq))
+            {
+                Diagnostics.Event(DiagEvent.PacketRejected, client.Number, 1);
+                return;
+            }
             if (!client.AllowRecords(now, records.Length)) return;
+            client.LastSeq = records[records.Length - 1].Seq;
             int accepted = 0;
             foreach (var record in records)
                 if (Diagnostics.Remote(client.Number, record)) ++accepted;
@@ -344,7 +405,7 @@ namespace ValheimQoL
                 // Keep the final performance window together at the end of a bounded upload.
                 Performance.End(true);
                 Diagnostics.Event(DiagEvent.SessionEnd, role, Diagnostics.Features);
-                if (server != null) Send(true);
+                if (server != null) Send(SendLast, true);
             }
             finally { Clear(); }
         }
@@ -356,7 +417,8 @@ namespace ValheimQoL
             session = null;
             clients.Clear();
             pending.Clear();
-            dropped = sendSeq = sendFailures = 0;
+            sends.Clear();
+            dropped = sendSeq = sendFailures = sentRecords = 0;
             expedite = false;
             nextSend = earliestSend = 0;
         }

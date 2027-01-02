@@ -20,6 +20,9 @@ namespace ValheimQoL
         private static int local, interval;
         private static double next;
         private static DiagnosticStore store;
+        // Left behind when the writer stalls at exit, after its log is already closed.
+        private const string DrainMarker = "drain-timeout.flag";
+        private static string root;
 
         private struct Metric
         {
@@ -28,6 +31,7 @@ namespace ValheimQoL
         }
         private static readonly int Size = Enum.GetValues(typeof(DiagEvent)).Length;
         private static readonly Metric[] metrics = new Metric[Size];
+        private const int DirectLimit = 8; // Per event code and second.
         private static readonly int[] bursts = new int[Size];
         private static readonly int[] tallies = new int[Size * 4];
         private static long window;
@@ -60,15 +64,38 @@ namespace ValheimQoL
                 if (!Enabled) return;
                 Features = FeatureFlags();
                 local = UnityEngine.Application.isBatchMode ? 0 : -1;
-                store = new DiagnosticStore(Path.Combine(Paths.BepInExRootPath, "logs", "ValheimQoL"), days, mb);
+                root = Path.Combine(Paths.BepInExRootPath, "logs", "ValheimQoL");
+                store = new DiagnosticStore(root, days, mb);
                 reportedLoss = reportedSummaryFailures = reportedEvictions = 0;
                 UnityEngine.Application.logMessageReceivedThreaded += CaptureUnityLog;
+                TryFile(ReportLastDrain);
             }
             catch (Exception)
             {
                 level = Detail.Off;
                 Plugin.Log.LogWarning("Structured diagnostics unavailable.");
             }
+        }
+
+        private static void TryFile(Action work)
+        {
+            try { work(); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        private static void MarkDrainTimeout()
+        {
+            Directory.CreateDirectory(root);
+            File.WriteAllText(Path.Combine(root, DrainMarker), "");
+        }
+
+        private static void ReportLastDrain()
+        {
+            var marker = Path.Combine(root, DrainMarker);
+            if (!File.Exists(marker)) return;
+            File.Delete(marker);
+            Event(DiagEvent.WriterDrainTimeout);
         }
 
         private static int FeatureFlags()
@@ -107,8 +134,23 @@ namespace ValheimQoL
         internal static bool Remote(int peer, DiagRecord record)
         {
             if (!Central || peer <= 0 || !Allows(record.Code)) return false;
-            store.Write(peer, record);
-            return true;
+            if (store.Write(peer, record)) return true;
+            ++skipped;
+            return false;
+        }
+
+        // A tree fall or a respawning field changes many objects at once.
+        private static int DirectLimitFor(DiagEvent code)
+        {
+            switch (code)
+            {
+                case DiagEvent.ResourceDestroyed:
+                case DiagEvent.CropRegrown:
+                case DiagEvent.CropStunted:
+                    return 24;
+                default:
+                    return DirectLimit;
+            }
         }
 
         internal static void Event(DiagEvent code, int a = 0, int b = 0, int c = 0, int d = 0)
@@ -120,7 +162,7 @@ namespace ValheimQoL
                 Array.Clear(bursts, 0, Size);
                 window = now + Stopwatch.Frequency;
             }
-            if (bursts[(int)code] >= 8) { ++skipped; return; }
+            if (bursts[(int)code] >= DirectLimitFor(code)) { ++skipped; return; }
             ++bursts[(int)code];
             Emit(new DiagRecord(code, a, b, c, d, 1));
         }
@@ -181,6 +223,8 @@ namespace ValheimQoL
         internal static void FlushMetrics()
         {
             if (!Enabled) return;
+            // A new server must not receive errors from before the connection.
+            DrainRuntimeFaults();
             for (int i = 1; i < Size; ++i)
             {
                 FlushMetric(i);
@@ -310,7 +354,6 @@ namespace ValheimQoL
         {
             if (!Enabled) return;
             UnityEngine.Application.logMessageReceivedThreaded -= CaptureUnityLog;
-            DrainRuntimeFaults();
             DiagnosticWire.Shutdown();
             FlushMetrics();
             Event(DiagEvent.Shutdown);
@@ -318,7 +361,10 @@ namespace ValheimQoL
             store.Dispose();
             ReportWriterIssues();
             if (store.DrainTimedOut)
+            {
                 Plugin.Log.LogWarning("Structured diagnostics background writer timed out draining on shutdown.");
+                TryFile(MarkDrainTimeout);
+            }
             store = null;
         }
     }

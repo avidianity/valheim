@@ -64,6 +64,8 @@ namespace UnityEngine {
         public int positionCount;
         public void SetPosition(int i,Vector3 point){}
     }
+    class SerializeField:Attribute {}
+    static class Time {public static float time;}
     static class Application {public static bool isBatchMode=false;}
     static class Physics {
         public static RaycastHit aim;
@@ -139,7 +141,12 @@ class HitData {
 }
 class Hittable:Component {public int m_minToolTier=1;}
 class MineRock:Hittable {}
-class MineRock5:Hittable {}
+class MineRock5:Hittable {
+    class HitArea {public float m_health;}
+    List<HitArea> m_hitAreas=new List<HitArea>();
+    public void Fill(params float[] health){m_hitAreas.AddRange(health.Select(h=>h<0?null:new HitArea{m_health=h}));}
+    public void Forget(){m_hitAreas=null;}
+}
 class TreeBase:Hittable {}
 class TreeLog:Hittable {}
 class Destructible:Hittable {}
@@ -176,12 +183,13 @@ class ItemDrop:Component {
         public class SharedData {
             public string m_name="";
             public bool m_questItem;
+            public Sprite[] m_icons={new Sprite(),new Sprite()};
             public Skill m_skillType=Skill.Pickaxes;
             public PieceTable m_buildPieces;
         }
         public SharedData m_shared=new SharedData();
         public GameObject m_dropPrefab;
-        public int m_stack=1,m_quality=1,m_worldLevel;
+        public int m_stack=1,m_quality=1,m_worldLevel,m_variant;
         public float m_durability=1;
         public bool m_cheated;
         public Sprite GetIcon(){return new Sprite();}
@@ -384,20 +392,35 @@ namespace ValheimQoL {
             StrikeArea(256,0,false);
             Silent("invalid rock areas");
             Hits("0,0,0,0","invalid areas are not counted");
-            StrikeVein(HitData.HitType.Undefined,false);
-            Silent("vein survived");
-            StrikeVein(HitData.HitType.Undefined,true);
-            Only(DiagEvent.ResourceDestroyed,50,3,1,6,"vein area broke");
-            Hits("2,0,0,0","vein hits");
-            StrikeVein(HitData.HitType.Structural,true);
-            Only(DiagEvent.ResourceDestroyed,50,3,1,6,"unsupported area collapsed");
-            Hits("0,0,0,0","collapse is not a tool hit");
+            TestVeins();
         }
-        static void StrikeVein(HitData.HitType type,bool broke){
+        static void TestVeins(){
+            StrikeVein(1,HitData.HitType.Undefined,false);
+            Silent("vein survived");
+            StrikeVein(1,HitData.HitType.Undefined,true);
+            Only(DiagEvent.ResourceDestroyed,50,3,1,1,"vein area broke");
+            Hits("2,0,0,0","vein hits");
+            StrikeVein(1,HitData.HitType.Structural,true);
+            Only(DiagEvent.ResourceDestroyed,50,3,1,1,"unsupported area collapsed");
+            Hits("0,0,0,0","collapse is not a tool hit");
+            StrikeVein(1,HitData.HitType.Undefined,false,0);
+            Only(DiagEvent.ToolTooWeak,50,0,1,0,"weak tool on an intact area");
+            Hits("0,0,0,1","weak vein hit");
+            // Broken, missing, below range and past the end. None is a real hit.
+            foreach(int area in new[]{0,2,-1,3})foreach(short tier in new short[]{0,3})
+                StrikeVein(area,HitData.HitType.Undefined,false,tier);
+            StrikeVein(1,HitData.HitType.Undefined,false,3,true);
+            Silent("stale vein areas");
+            Hits("0,0,0,0","stale vein areas are not counted");
+        }
+        static void StrikeVein(int area,HitData.HitType type,bool broke,short tier=3,bool unloaded=false){
             ZNetView view;
             var vein=Make<MineRock5>(out view);
-            var state=Before("BeforeVein",vein,view,new HitData{m_toolTier=3,m_hitType=type});
-            Call(Mining,"AfterVein",6,broke,state);
+            vein.Fill(0,20,-1);
+            if(unloaded)vein.Forget();
+            var args=new object[]{vein,view,new HitData{m_toolTier=tier,m_hitType=type},area,null};
+            Call(Mining,"BeforeVein",args);
+            Call(Mining,"AfterVein",area,broke,args[4]);
         }
 
         static void Swing(Humanoid who,Item weapon,float after){
@@ -454,11 +477,31 @@ namespace ValheimQoL {
             drop.m_itemData.m_shared.m_questItem=player.knownKey=true;
             Pickup(target);
             player.knownKey=false;
+            TestBrokenVariants(target,drop.m_itemData);
             player.bag.room=true;
             Pickup(target);
             player.bag.room=false;
             Call(Mining,"AfterPickup",new GameObject().AddComponent<Player>(),target,true,false);
             Silent("failures unrelated to inventory room");
+        }
+
+        // Vanilla rejects these before it looks for room.
+        static void TestBrokenVariants(GameObject target,Item item){
+            var icons=item.m_shared.m_icons;
+            item.m_variant=icons.Length;
+            Pickup(target);
+            item.m_variant=0;
+            item.m_shared.m_icons=new Sprite[0];
+            Pickup(target);
+            item.m_shared.m_icons=null;
+            Pickup(target);
+            item.m_shared.m_icons=icons;
+            Silent("items without a valid icon");
+            item.m_variant=icons.Length-1;
+            Pickup(target);
+            item.m_variant=0;
+            Check(Diagnostics.events.Count==1,"last variant still reports a full inventory");
+            Diagnostics.events.Clear();
         }
 
         static void Carry(Player who,bool heavy){Call(Mining,"AfterEncumbered",who,heavy);}
@@ -661,6 +704,144 @@ namespace ValheimQoL {
             Only(DiagEvent.UprootResult,Red,0,0,0,"free build has no refund");
             Diagnostics.counts.Clear();
         }
+        static void Destroyed(MushroomPatch patch){AccessTools.Method(Patch,"OnDestroy").Invoke(patch,null);}
+        static void Leave(ZNetScene scene){Call(Patch,"ClearWorld",scene);}
+        static void Debt(int expected,string label){
+            Check(player.m_buildRemoveDebt==expected,label+" debt "+player.m_buildRemoveDebt);
+            player.m_buildRemoveDebt=0;
+        }
+        // Ask another peer to uproot, then destroy the crop after a delay.
+        static MushroomPatch Ask(int clicks,float answer){
+            ZNetView view;
+            var patch=Planted(out view);
+            view.data.owner=2;
+            for(int i=0;i<clicks;i++)Call(Patch,"TryUproot",patch,player);
+            Check(view.sent==clicks,"requests sent");
+            Time.time+=answer;
+            return patch;
+        }
+        static void TestRemoteDebt(){
+            player.m_buildRemoveDebt=0;
+            var patch=Ask(1,1);
+            Debt(0,"request alone");
+            Destroyed(patch);
+            Destroyed(patch);
+            Debt(1,"accepted request");
+            Destroyed(Ask(3,1));
+            Debt(1,"repeated request");
+            patch=Ask(1,6);
+            Debt(0,"denied request");
+            Destroyed(patch);
+            Debt(0,"crop destroyed long after a denied request");
+            patch=Ask(1,1);
+            player.transform.position.x=50;
+            Destroyed(patch);
+            player.transform.position.x=0;
+            Debt(0,"crop unloaded with distance");
+            TestDebtLifetime();
+        }
+        static void TestDebtLifetime(){
+            var patch=Ask(1,1);
+            Player.m_localPlayer=null;
+            Destroyed(patch);
+            Player.m_localPlayer=player;
+            Debt(0,"no local player");
+            patch=Ask(1,1);
+            Leave(ZNetScene.instance);
+            Destroyed(patch);
+            Debt(0,"leaving the world");
+            patch=Ask(1,1);
+            patch.GetComponent<ZNetView>().data.owner=1;
+            Call(Patch,"TryUproot",patch,player);
+            Destroyed(patch);
+            Debt(1,"ownership arrived after the request");
+            Reset();
+        }
+
+        static int Refund(bool placedFree,bool removedFree){
+            ZNetView view;
+            ZoneSystem.instance.free=placedFree;
+            var patch=Planted(out view);
+            ZoneSystem.instance.free=removedFree;
+            ItemDrop.dropped=0;
+            Uproot(patch,player);
+            ZoneSystem.instance.free=false;
+            Reset();
+            return ItemDrop.dropped;
+        }
+        static void TestFreeBuildRefund(){
+            Check(Refund(true,false)==0,"free crop refunds nothing once costs return");
+            Check(Refund(false,true)==0,"no refund while building is free");
+            Check(Refund(false,false)==MushroomPatch.Cost,"paid crop without the free flag refunds normally");
+        }
+
+        static GameObject Plantable(string id,float minutes){
+            ZNetView view;
+            var crop=Make<Pickable>(out view,id.GetStableHashCode());
+            crop.gameObject.name=id;
+            crop.m_respawnTimeMinutes=minutes;
+            crop.m_itemPrefab=new GameObject("Item");
+            crop.m_itemPrefab.AddComponent<ItemDrop>();
+            return ZNetScene.instance.prefabs[id]=crop.gameObject;
+        }
+        static void TestPlantsThatNeverRegrow(){
+            var tool=ZNetScene.instance.prefabs["Cultivator"]=new GameObject("Cultivator");
+            var table=new GameObject().AddComponent<PieceTable>();
+            tool.AddComponent<ItemDrop>().m_itemData.m_shared.m_buildPieces=table;
+            Plantable("Pickable_Thistle",0);
+            Plantable("Pickable_Dandelion",240);
+            Plantable("RaspberryBush",0);
+            Call(typeof(Planting),"Register",ZNetScene.instance,true);
+            Check(table.m_pieces.Select(p=>p.name).SequenceEqual(new[]{"ValheimQoL_RaspberryBush","ValheimQoL_Pickable_Dandelion"}),
+                "only regrowing pickables become recipes");
+            Call(typeof(Planting),"ClearRecipes");
+            Reset();
+            foreach(float minutes in new[]{0f,240f}){
+                var crop=Plantable("Pickable_Thistle",minutes);
+                var view=crop.GetComponent<ZNetView>();
+                view.data.picked=77;
+                Call(typeof(Planting),"MarkOtherPickable",view);
+                var pickable=crop.GetComponent<Pickable>();
+                Check(pickable.m_picked==minutes>0 && pickable.m_pickedTime==(minutes>0?77:0),"timer starts only for regrowing crops");
+            }
+            TestTimerWithoutNetworkData();
+        }
+        static void TestTimerWithoutNetworkData(){
+            ZNetView view;
+            var crop=Make<Pickable>(out view);
+            crop.m_respawnTimeMinutes=240;
+            view.data=null;
+            MushroomPatch.StartPlantedTimer(crop,view);
+            MushroomPatch.StartPlantedTimer(crop,null);
+            Check(crop.m_picked && crop.m_pickedTime==0,"picked crop that lost its network data");
+        }
+
+        static Player.PlacementStatus Nearby(float spacing,float distance){
+            var ghost=new GameObject("ghost");
+            ghost.AddComponent<Piece>();
+            ghost.AddComponent<MushroomPreview>().Spacing=spacing;
+            ghost.transform.position.x=distance;
+            var args=new object[]{ghost,Player.PlacementStatus.Valid};
+            Call(Patch,"CheckSpacing",args);
+            return (Player.PlacementStatus)args[1];
+        }
+        static void TestSpacing(){
+            ZNetView view;
+            Check(AccessTools.Field(typeof(MushroomPreview),"Spacing").IsDefined(typeof(SerializeField),false),
+                "spacing survives cloning into the ghost");
+            Leave(ZNetScene.instance);
+            Planted(out view);
+            Check(Nearby(1,0.7f)==Player.PlacementStatus.MoreSpace,"berry too close to a mushroom");
+            Check(Nearby(0.5f,0.7f)==Player.PlacementStatus.Valid,"mushrooms may be closer");
+            Leave(ZNetScene.instance);
+            Make<Pickable>(out view,"RaspberryBush".GetStableHashCode());
+            Call(typeof(Planting),"MarkBerry",view);
+            Check(Nearby(0.5f,0.7f)==Player.PlacementStatus.MoreSpace,"mushroom too close to a berry");
+            Check(Nearby(0.5f,1.1f)==Player.PlacementStatus.Valid,"mushroom clear of a berry");
+            Leave(ZNetScene.instance);
+            Reset();
+        }
+
         static void TestRemoteUproot(){
             ZNetView view,avatar;
             Planted(out view);
@@ -707,6 +888,10 @@ namespace ValheimQoL {
             TestLocalUproot();
             TestUprootFaults();
             TestRemoteUproot();
+            TestRemoteDebt();
+            TestFreeBuildRefund();
+            TestPlantsThatNeverRegrow();
+            TestSpacing();
             Console.WriteLine("Verified mining and farming telemetry with "+assertions+" assertions.");
         }
     }
@@ -740,6 +925,19 @@ function Test-VanillaBindings([object]$Module) {
     if ($pick.Count -ne 1) { throw 'Review how a harvest marks the crop as picked' }
 }
 
+function Test-VanillaGuards([object]$Module) {
+    $vein=$Module.GetType('MineRock5')
+    $areas=$vein.Fields | Where-Object Name -eq 'm_hitAreas'
+    $health=($vein.NestedTypes | Where-Object Name -eq 'HitArea').Fields | Where-Object Name -eq 'm_health'
+    if ($areas.FieldType.FullName -ne 'System.Collections.Generic.List`1<MineRock5/HitArea>' -or
+        $health.FieldType.FullName -ne 'System.Single') { throw 'Review MineRock5 area health' }
+    $read=@((Get-MethodBody $Module 'MineRock5' 'DamageArea') | ForEach-Object { $_.Operand.Name })
+    if ('GetHitArea' -notin $read -or 'm_health' -notin $read) { throw 'Review which areas MineRock5 ignores' }
+    $read=@((Get-MethodBody $Module 'Humanoid' 'Pickup') | ForEach-Object { $_.Operand.Name })
+    if ('m_icons' -notin $read -or 'm_variant' -notin $read -or
+        [array]::IndexOf($read,'m_variant') -gt [array]::IndexOf($read,'AddItem')) { throw 'Review the pickup icon check' }
+}
+
 function Import-TelemetryFixture([string[]]$Files, [string[]]$References) {
     if (Test-Path Function:\Import-CoveredFixture) {
         Import-CoveredFixture -Files $Files -References $References
@@ -758,6 +956,7 @@ foreach ($dll in 'Mono.Cecil','MonoMod.Utils','0Harmony') { $null=Import-TestAss
 $vanilla=[Mono.Cecil.AssemblyDefinition]::ReadAssembly("$game\valheim_Data\Managed\assembly_valheim.dll").MainModule
 Test-VanillaTierRules $vanilla
 Test-VanillaBindings $vanilla
+Test-VanillaGuards $vanilla
 $files=@('MiningTelemetry','FarmingTelemetry','MushroomPatch','Planting','DiagRecord' |
     ForEach-Object { (Resolve-Path "$PSScriptRoot\..\src\$_.cs").Path })
 $doubles=Join-Path $env:TEMP ("MiningFarming-"+[guid]::NewGuid().ToString('N')+'.cs')

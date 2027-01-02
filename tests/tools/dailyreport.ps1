@@ -1,3 +1,4 @@
+Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $tools=Join-Path $PSScriptRoot '..\..\tools'
 $reportTool=Join-Path $tools 'DailyLogReport.ps1'
@@ -13,7 +14,7 @@ function Assert-Equal($Actual,$Expected,$Label) {
     if ($Actual -ne $Expected) { throw "$Label expected '$Expected', got '$Actual'" }
 }
 
-function Add-Row($Event,$A=0,$B=0,$C=0,$D=0,$Level='info',$File='server',$Seq=0,$Id=$first,$Count=1) {
+function Add-Row($Event,[int]$A=0,[int]$B=0,[int]$C=0,[int]$D=0,$Level='info',$File='server',$Seq=0,$Id=$first,$Count=1) {
     $row=@{
         utc='2026-03-01T00:00:01Z'; session=$Id; version='0.5.7'; peer=0
         level=$Level; event=$Event; count=$Count; a=$A; b=$B; c=$C; d=$D
@@ -43,11 +44,22 @@ function New-Logs {
 }
 
 function Add-Gameplay {
+    Add-Row BlockOutcome 5
+    Add-Row BlockOutcome 6
+    Add-Row BlockOutcome -1
+    Add-Row BlockOutcome 99
+    Add-Row WriterEviction 8
+    Add-Row AccessDenied 4 5 1809630058 2
+    Add-Row DepositFailure 2 15 6
+    Add-Row SpikePhase 20 30 40 -5
+    foreach ($event in 'ChestStored','FuelLoaded','InputLoaded','ChestRefuel','RefuelRejected') {
+        Add-Row $event -Count 17
+    }
     Add-Row PlantResult 1809630058 0 3 1
     Add-Row ResourceHit 3 4 5 6
     Add-Row ResourceHit 1 0 2 1
     Add-Row ToolTooWeak
-    Add-Row AccessTimeout -Level warn
+    Add-Row AccessTimeout 5 1809630058 2300 1 -Level warn
     Add-Row QuickDeposit 2 14
     Add-Row BoatDestroyed 3 2 40 500
     Add-Row CartCoopAssist 1 2 100
@@ -94,7 +106,7 @@ function Test-Domains($Report) {
     Assert-Equal $Report.Mining.TooHard 7 'hard targets'
     Assert-Equal $Report.Mining.Events.ToolTooWeak.Count 1 'weak tools'
     Assert-Equal $Report.Storage.Events.AccessTimeout.Count 1 'timeouts'
-    Assert-Equal $Report.Storage.Events.QuickDeposit.Detail 'target=cart/sled items=14' 'deposit'
+    Assert-Equal $Report.Storage.Events.QuickDeposit.Detail 'target=cart/sled stacks=14 remaining=0 reason=0' 'deposit'
     Assert-Equal $Report.Vehicles.Events.CartCoopAssist.Count 1 'cart assist'
     Assert-Equal ($Report.Vehicles.Events.BoatDestroyed.Detail -match 'Longship') $true 'boat type'
     Assert-Equal $Report.Performance.P99FrameMs 20 'p99'
@@ -103,6 +115,71 @@ function Test-Domains($Report) {
     Assert-Equal $Report.Performance.Spikes 1 'spikes'
     Assert-Equal $Report.Performance.MaxWorldSaveMs 450 'save time'
     Assert-Equal $Report.Performance.ZoneSpawns 5 'zone count'
+}
+
+function Test-Payloads($Report) {
+    Assert-Equal $Report.Combat.Outcomes.guardBreak 1 'guard break'
+    Assert-Equal $Report.Combat.Outcomes.failed 1 'failed block'
+    Assert-Equal $Report.Combat.Outcomes.unknown 2 'unknown outcomes'
+    Assert-Equal $Report.Sessions[0].WriterEviction 8 'evicted files'
+    $storage=$Report.Storage.Events
+    foreach ($event in 'ChestStored','FuelLoaded','InputLoaded','ChestRefuel','RefuelRejected') {
+        Assert-Equal $storage[$event].Detail 'units=17' $event
+    }
+    Assert-Equal $storage.AccessDenied.Detail 'scope=fuel reason=ward prefab=RaspberryBush (1809630058) owner=remote' 'access denial'
+    Assert-Equal $storage.AccessTimeout.Detail 'scope=plant prefab=RaspberryBush (1809630058) waitedMs=2300 lastState=1' 'access timeout'
+    Assert-Equal $Report.Pipeline.Events.DepositFailure.Detail 'stage=machineRefund requested=15 accepted=6' 'machine refund'
+    Assert-Equal $Report.Performance.Events.SpikePhase.Detail 'worstUpdateUs=20 worstLateUs=30 worstScriptsUs=40 zoneDelta=-5' 'spike'
+    Assert-Equal $Report.Vehicles.Events.CartCoopAssist.Detail 'haulers=1 massPercent=2 baseMass=100 effectiveMass=0' 'cart'
+}
+
+function Test-LiveLogs {
+    $path="$day\player-01.jsonl"
+    $legacy=@{session=$second;peer=2;event='ChestStored';level='info';utc='2026-03-01T00:00:02Z';a=0;b=0;c=0;d=0}
+    $legacy | ConvertTo-Json -Compress | Add-Content -LiteralPath $path -Encoding UTF8
+    $writer=[IO.File]::Open($path,'Append','Write','Read')
+    try {
+        $live=& $reportTool $day -Session $second
+        Assert-Equal $live.Storage.Events.ChestStored.Detail 'units=1' 'legacy row without count'
+        Assert-Equal ($live.Uploads | Where-Object Peer -eq 2).MaxAgeMs 0 'legacy age'
+        $sync=& $downloadTool -LocalSource $root -Destination $dest -Date $date
+        Assert-Equal $sync.DownloadedFiles 5 'live copy'
+    } finally { $writer.Dispose() }
+    $exclusive=[IO.File]::Open($path,'Open','ReadWrite','None')
+    $exclusive.Dispose()
+}
+
+function Test-FieldLayouts {
+    $null=. $reportTool $day
+    $row=[pscustomobject]@{event='DepositFailure';a=1;b=2;c=3;d=4;count=7}
+    Assert-Equal (Format-Payload $row) 'stage=depositEx targetKind=2' 'deposit exception'
+    $row.a=3
+    Assert-Equal (Format-Payload $row) 'stage=refuelEx targetKind=2' 'refuel exception'
+    $row.a=4
+    $row.event='DepositCancelled'
+    Assert-Equal (Format-Payload $row) 'reason=destroyed' 'destroyed target'
+    $cases=@{
+        RepairAll='repaired=4 total=2 skipped=3 status=4'
+        FirstPerson='enter=4 reason=2 durationMs=3 hiddenCount=4'
+        BuildCamera='enter=4 durationMs=2 reason=3 peakDistCm=4'
+        BoatPopulation='count=4 subscribers=2 source=3'
+        CartPopulation='count=4 subscribers=2 source=3'
+        CraftResult='itemHash=4 quality=2 batches=3 result=4'
+        BuildResult='pieceHash=4 outcome=2 chestsUsed=3'
+        SlotDeferred='reason=4 storedCount=2'
+        ChestSaveFailed='itemCount=4'
+        ConfigSnapshot='parryWindow=0.04 buildRadius=0.2 uploadSeconds=3 flags=4'
+        RuntimeError='type=unknown msgHash=2 frameHash=3 repeats=4'
+    }
+    foreach ($key in $cases.Keys) {
+        $row.event=$key
+        Assert-Equal (Format-Payload $row) $cases[$key] $key
+    }
+    $row.a=1809630058
+    foreach ($key in 'CropHarvest','CropRegrown','CropStunted','UprootResult','CropTagFailed','ResourceDestroyed','ToolTooWeak','ToolBroken','PickupBlocked') {
+        $row.event=$key
+        Assert-Equal ((Format-Payload $row) -match 'RaspberryBush') $true $key
+    }
 }
 
 function Test-Formats {
@@ -146,9 +223,60 @@ function Test-Listings {
     $dos=Convert-Listing '01-02-27  04:31PM      456 server.jsonl'
     Assert-Equal $unix.Length 122 'Unix LIST size'
     Assert-Equal $dos.Name 'server.jsonl' 'DOS LIST filename'
+    foreach ($stamp in 'Jan  1 2027','2027-01-01 12:34','2027-01-01 12:34:56') {
+        Assert-Equal (Convert-Listing "-rw-r--r-- 1 o g 12 $stamp local.jsonl").Name 'local.jsonl' $stamp
+    }
+    Assert-Equal (Convert-Listing '01/02/27 04:31:59 PM 457 local.jsonl').Length 457 'DOS seconds'
     foreach ($bad in '../server.jsonl','..\server.jsonl','local..jsonl','player-01/../server.jsonl','summary.json.bak') {
         Assert-Equal (Test-ManagedName $bad) $false 'unsafe listing'
     }
+}
+
+function Test-FtpOptions {
+    $null=. $downloadTool -LocalSource $root -Destination $dest -DryRun
+    $FtpHost='localhost'
+    $Credential=[pscredential]::new('test',[Security.SecureString]::new())
+    $arguments=@{RemoteRoot=$true;FtpPort=$true}
+    $old=$env:VALHEIM_FTP_SSL
+    try {
+        $env:VALHEIM_FTP_SSL='1'
+        foreach ($RemoteRoot in '/','') {
+            $settings=Get-FtpSettings
+            $request=New-FtpRequest '2026-03-01/' ([Net.WebRequestMethods+Ftp]::ListDirectoryDetails)
+            Assert-Equal $request.RequestUri.AbsolutePath '/2026-03-01/' 'FTP root'
+            Assert-Equal $request.EnableSsl $true 'environment SSL'
+            Assert-Equal $request.KeepAlive $false 'no keepalive'
+            Assert-Equal $request.Timeout 30000 'connect timeout'
+            Assert-Equal $request.ReadWriteTimeout 60000 'transfer timeout'
+        }
+        $arguments.UseSsl=$true
+        Assert-Equal (Get-FtpSettings).Ssl $false 'explicit SSL override'
+        $arguments.Remove('UseSsl')
+        $env:VALHEIM_FTP_SSL='false'
+        $ConfigPath="$root\ftp.json"
+        Set-Content $ConfigPath '{"useSsl":true}'
+        Assert-Equal (Get-FtpSettings).Ssl $false 'environment precedence'
+        $env:VALHEIM_FTP_SSL=$null
+        Assert-Equal (Get-FtpSettings).Ssl $true 'partial config'
+        $ConfigPath=''
+        Assert-Equal (Get-FtpSettings).Ssl $false 'SSL default'
+    } finally { $env:VALHEIM_FTP_SSL=$old }
+}
+
+function Test-MissingFtpDay {
+    $null=. $downloadTool -LocalSource $root -Destination $dest -DryRun
+    $LocalSource=''
+    function Open-FtpResponse($Relative,$Method) {
+        $response=[Runtime.Serialization.FormatterServices]::GetUninitializedObject([Net.FtpWebResponse])
+        [Net.FtpWebResponse].GetField('m_StatusCode','Instance,NonPublic').SetValue($response,$status)
+        throw [Net.WebException]::new('LIST failed',$null,[Net.WebExceptionStatus]::ProtocolError,$response)
+    }
+    $status=[Net.FtpStatusCode]::ActionNotTakenFileUnavailable
+    Assert-Equal @(Get-DayFiles 'missing').Count 0 'skip 550'
+    $status=[Net.FtpStatusCode]::NotLoggedIn
+    $failed=$false
+    try { Get-DayFiles 'denied' } catch [Net.WebException] { $failed=$true }
+    Assert-Equal $failed $true 'propagate authentication failure'
 }
 
 function Test-Errors {
@@ -172,9 +300,14 @@ try {
     $daily=& $reportTool $day
     Test-Streams $daily
     Test-Domains $daily
+    Test-Payloads $daily
+    Test-FieldLayouts
     Test-Formats
     Test-Download
+    Test-LiveLogs
     Test-Listings
+    Test-FtpOptions
+    Test-MissingFtpDay
     Test-Errors
     'Passed daily log streaming, triage, export and offline sync tests.'
 } finally {

@@ -42,6 +42,7 @@ namespace ValheimQoL
             if (waiting == fire && Time.unscaledTime < deadline) return false;
             Reset();
             if (!CanFill(fire, view, player) || Toggle(fire, view, held, alternate)) return true;
+            if (!QuickDeposit.Allowed(fire, view, player)) return true;
             return UseStorage(fire, view, player, ref accepted);
         }
 
@@ -54,7 +55,7 @@ namespace ValheimQoL
         {
             var chest = FindChest(player, fire);
             if (!chest) return true;
-            bool ready = BuildChests.PrepareChest(chest, player, null);
+            bool ready = BuildChests.PrepareFuelChest(chest, player);
             if (!view.HasOwner()) view.ClaimOwnership();
             if (!view.IsOwner()) view.InvokeRPC(QuickDeposit.Request);
             if (ready && view.IsOwner()) accepted = Fill(player, fire, view, chest);
@@ -81,20 +82,15 @@ namespace ValheimQoL
             return view.GetZDO().GetFloat(ZDOVars.s_fuel, 0f);
         }
 
-        private static bool ValidTarget(Fireplace fire, ZNetView view, Player player)
-        {
-            if (!fire.m_canRefill || fire.m_infiniteFuel || !fire.m_fuelItem) return false;
-            if (!view || !view.IsValid()) return QuickDeposit.Denied(fire, view, 5);
-            return QuickDeposit.Allowed(fire, view, player);
-        }
-
         private static bool CanFill(Fireplace fire, ZNetView view, Player player)
         {
-            if (!ValidTarget(fire, view, player)) return false;
+            if (!fire.m_canRefill || fire.m_infiniteFuel || !fire.m_fuelItem) return false;
             var bag = player.GetInventory();
             if (bag == null || bag.HaveItem(fire.m_fuelItem.m_itemData.m_shared.m_name, true)) return false;
             var piece = fire.GetComponent<Piece>();
-            return piece && piece.IsPlacedByPlayer() && Math.Ceiling(Fuel(view)) < fire.m_maxFuel;
+            if (!piece || !piece.IsPlacedByPlayer()) return false;
+            if (!view || !view.IsValid()) return QuickDeposit.Denied(fire, view, 1);
+            return Math.Ceiling(Fuel(view)) < fire.m_maxFuel;
         }
 
         private static Item Find(Container chest, Fireplace fire)
@@ -180,9 +176,8 @@ namespace ValheimQoL
             }
             if (!ChestState.Current(chest, storage.GetZDO().DataRevision)) return;
             Reset();
-            if (!CanFill(fire, view, player)) return;
-            if (BuildChests.PrepareChest(chest, player, null)) Fill(player, fire, view, chest);
-            else QuickDeposit.Denied(fire, storage, chest.IsInUse() ? 3 : 4);
+            if (!CanFill(fire, view, player) || !QuickDeposit.Allowed(fire, view, player)) return;
+            if (BuildChests.PrepareFuelChest(chest, player)) Fill(player, fire, view, chest);
         }
 
         private static void RequestOwnership(ZNetView view, Container chest, ZNetView storage, Player player)
@@ -195,7 +190,7 @@ namespace ValheimQoL
                 if (!view.HasOwner()) view.ClaimOwnership();
                 else view.InvokeRPC(QuickDeposit.Request);
             }
-            if (storage && storage.IsValid() && !storage.IsOwner()) BuildChests.PrepareChest(chest, player, null);
+            if (storage && storage.IsValid() && !storage.IsOwner()) BuildChests.PrepareFuelChest(chest, player);
         }
 
         private static bool StillTargeting(Player player, Fireplace fire)
@@ -239,7 +234,7 @@ namespace ValheimQoL
         private static void Failure(Exception error)
         {
             Reset();
-            Diagnostics.Event(DiagEvent.DepositFailure, 1, 1, 0, 0);
+            Diagnostics.Event(DiagEvent.DepositFailure, 3, 1, 0, 0);
             Plugin.Log.LogError(error);
         }
     }

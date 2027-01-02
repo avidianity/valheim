@@ -94,6 +94,12 @@ namespace ValheimQoL
             PersistenceTests(bag);
             TransferTests();
         }
+        static void PreviewTest(){
+            var net=ZNet.instance;
+            int warnings=Seen(DiagEvent.SlotDeferred);
+            ZNet.instance=null;Storage("Restore",player);ZNet.instance=net;
+            Check(player.message==null && Seen(DiagEvent.SlotDeferred)==warnings,"preview warning");
+        }
         static void PersistenceTests(Inventory bag){
             const string key="avidianity.slots.v1";
             object[] begin={player,null};Storage("Begin",begin);
@@ -111,7 +117,9 @@ namespace ValheimQoL
             Inventory.corrupt=true;
             Storage("Restore",player);Inventory.corrupt=false;
             Check(!SlotStorage.Active(restored)&&player.m_customData[key]==saved&&restored.NrOfItems()==1,"failed validation leaves inventory intact");
-            player.message=null;player.rows="5";Storage("Restore",player);player.rows="4";
+            player.message=null;player.rows="5";
+            PreviewTest();
+            Storage("Restore",player);player.rows="4";
             Check(Diagnostics.samples[DiagEvent.SlotDeferred].SequenceEqual(new[]{2,2}),"stored count preserved");
             player.m_customData[key]="invalid";player.rows="5";Storage("Restore",player);player.rows="4";
             Check(Diagnostics.samples[DiagEvent.SlotDeferred].SequenceEqual(new[]{2,0}),"corrupt deferred count");
@@ -135,11 +143,14 @@ namespace ValheimQoL
             object[] death={grave,bag,null};
             Call(t,"BeforeDeath",death);
             grave.GetAllItems().AddRange(bag.GetAllItems());bag.GetAllItems().Clear();
-            Call(t,"AfterDeath",death);Call(t,"EndDeath",death[2]);
+            int timings=Seen(DiagEvent.GraveTiming);
+            Call(t,"AfterDeath",death);Call(t,"EndDeath",death[2],null);
+            Check(Seen(DiagEvent.GraveTiming)==timings+1,"death timing");
             object[] take={bag,grave,null};
             Call(t,"BeforeTake",take);
             bag.GetAllItems().AddRange(grave.GetAllItems());grave.GetAllItems().Clear();
-            Call(t,"AfterTake",take);Call(t,"EndTake",take[2]);
+            Call(t,"AfterTake",take);Call(t,"EndTake",take[2],null);
+            Check(Seen(DiagEvent.GraveTiming)==timings+1,"ordinary chest timing");
             Check(Diagnostics.events.Contains(DiagEvent.InventoryDeath)&&Diagnostics.events.Contains(DiagEvent.InventoryTake),"death and recovery audited");
             Check(!Diagnostics.events.Contains(DiagEvent.InventoryIntegrity),"consistent transfers");
             var box=new GameObject().AddComponent<Container>();
@@ -151,6 +162,15 @@ namespace ValheimQoL
             Call(t,"BeforeTake",recover);
             normal.GetAllItems().AddRange(box.inventory.GetAllItems());box.inventory.GetAllItems().Clear();
             Call(t,"AfterTake",recover);
+            Check(Seen(DiagEvent.GraveTiming)==timings+2,"grave recovery timing");
+            foreach(var method in new[]{"EndTake","EndDeath"}){
+                int failures=Seen(DiagEvent.InventoryFailure);
+                var audit=InventoryDiagnostics.Begin(normal);
+                Call(t,method,audit,null);
+                Check(Seen(DiagEvent.InventoryFailure)==failures,"clean skipped transfer");
+                Call(t,method,audit,new System.Exception());
+                Check(Seen(DiagEvent.InventoryFailure)==failures+1,"failed transfer");
+            }
             Check(Diagnostics.samples[DiagEvent.InventoryTake].SequenceEqual(new[]{3,0,0,3}),"vanilla grave take");
         }
         static void LayoutTests(InventoryGrid grid){

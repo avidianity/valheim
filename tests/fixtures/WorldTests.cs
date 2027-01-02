@@ -329,19 +329,21 @@ namespace ValheimQoL
             c.accessError=true;Press(go);c.accessError=false;
             Check(Diagnostics.samples[DiagEvent.DepositFailure].SequenceEqual(new[]{1,0,0,0}),"deposit failure kind");
             view.grant(0);
-            Check(Diagnostics.samples[DiagEvent.AccessDenied][1]==5,"invalid grant");
+            Check(Diagnostics.samples[DiagEvent.AccessDenied][1]==1,"invalid grant");
             Check(!QuickDeposit.Allowed(c,view,null),"missing requester denied");
             Check(Diagnostics.events.Contains(DiagEvent.DepositFailure)&&bag.NrOfItems()==2,"fail closed on access error");
             go.transform.position=new Vector3(10,0,0);view.grant(2);
             Check(view.IsOwner(),"remote requester out of reach");
-            Check(Diagnostics.samples[DiagEvent.AccessDenied].SequenceEqual(new[]{3,1,view.data.GetPrefab(),1}),"range denial");
+            Check(Diagnostics.samples[DiagEvent.AccessDenied].SequenceEqual(new[]{3,4,view.data.GetPrefab(),1}),"range denial");
             go.transform.position=new Vector3();
             BuildIntent.Current.reserved=true;view.grant(2);BuildIntent.Current.reserved=false;
             Check(view.IsOwner(),"build reservation prevents handoff");
-            Check(Diagnostics.samples[DiagEvent.AccessDenied][1]==2,"reserved denial");
+            Check(Diagnostics.samples[DiagEvent.AccessDenied][1]==3,"reserved denial");
             c.allowed=false;Press(go);
+            Check(Diagnostics.samples[DiagEvent.AccessDenied][1]==5,"private denial");
             Check(bag.NrOfItems()==2 && player.message=="Storage unavailable","private chest");
             c.allowed=true;c.busy=true;Press(go);c.busy=false;
+            Check(Diagnostics.samples[DiagEvent.AccessDenied][1]==2,"busy denial");
             Check(c.inventory.NrOfItems()==1,"open chest exclusion");
             view.data.owner=2;Time.unscaledTime=0;Press(go);
             Check(view.requests==1 && !(bool)Hook("Power",player),"request consumes power key");
@@ -353,6 +355,7 @@ namespace ValheimQoL
             Time.unscaledTime=0.25f;Press(null,false);
             Time.unscaledTime=0.60f;Press(null,false);
             Check((bool)Hook("Power",player)&&Diagnostics.events.Contains(DiagEvent.DepositCancelled),"cancel after hover grace elapses");
+            TestChangedTarget(go);
             // Opening menu or pressing F away cancels pending immediately; action timeout reports timeout cleanly.
             Time.unscaledTime=1f;Press(go);InventoryGui.open=true;Press(go,false);InventoryGui.open=false;
             Time.unscaledTime=1f;Press(go);Press(null,true);
@@ -434,6 +437,24 @@ namespace ValheimQoL
             Check(Diagnostics.samples[DiagEvent.QuickDeposit].SequenceEqual(new[]{0,0,1,4}),"unmergeable provenance");
             wood.m_stack=50;Press(go);
             Check(Diagnostics.samples[DiagEvent.QuickDeposit].SequenceEqual(new[]{0,0,1,2}),"full chest");
+        }
+        static void TestChangedTarget(GameObject go){
+            var field=AccessTools.Field(typeof(QuickDeposit),"pending");
+            var other=new GameObject("Chest");
+            other.AddComponent<Container>();
+            foreach(bool attack in new[]{true,false}){
+                Press(go);
+                player.attacking=attack;player.dodging=!attack;
+                Press(other);
+                player.attacking=player.dodging=false;
+                Check(field.GetValue(null)==null && Diagnostics.samples[DiagEvent.DepositCancelled][0]==3,"old target resurrected");
+            }
+            var gone=other.GetComponent<Container>();
+            field.SetValue(null,gone);
+            Press(null,false);
+            UnityEngine.Object.Destroy(gone);
+            Press(null,false);
+            Check(field.GetValue(null)==null && Diagnostics.samples[DiagEvent.DepositCancelled][0]==4,"destroyed target pending");
         }
         static void TestQuickDepositEdgeGuards(){
             var uncachedGo=new GameObject("UncachedSmelter");
@@ -534,6 +555,7 @@ namespace ValheimQoL
             machine.limit=6;
             Press(input);
             Check(machine.queue.Count==6 && bag.CountItems("Tin",-1,true)==8,"partial queue refund");
+            Check(Diagnostics.samples[DiagEvent.DepositFailure].SequenceEqual(new[]{2,6,2,0}),"machine refund details");
             machine.limit=10;
             bag.m_onChanged=()=>view.data.owner=2;
             Press(input);

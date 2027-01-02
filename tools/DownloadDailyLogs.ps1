@@ -16,22 +16,40 @@ param(
 $ErrorActionPreference='Stop'
 $arguments=$PSBoundParameters
 
+function Read-FtpConfig {
+    $config=@{host=$null;port=$null;remoteRoot=$null;useSsl=$false;user=$null;password=$null}
+    if ($ConfigPath) {
+        $json=Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($property in $json.PSObject.Properties) { $config[$property.Name]=$property.Value }
+    }
+    $config
+}
+
+function Get-FtpSsl($Config) {
+    if ($arguments.ContainsKey('UseSsl')) { return [bool]$UseSsl }
+    $value=$env:VALHEIM_FTP_SSL
+    if (!$value) { $value=$Config.useSsl }
+    switch ($value) {
+        { $_ -in '1','true','yes','on' } { return $true }
+        { $_ -in '0','false','no','off' } { return $false }
+        default { throw 'Invalid FTP SSL setting.' }
+    }
+}
+
 function Get-FtpSettings {
-    $config=$null
-    if ($ConfigPath) { $config=Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json }
+    $config=Read-FtpConfig
     $server=$FtpHost
     if (!$server) { $server=$config.host }
     if (!$server) { throw 'Missing FTP host. Supply -FtpHost or -LocalSource.' }
     if ([uri]::CheckHostName($server) -eq 'Unknown') { throw 'Invalid FTP host.' }
     $port=$FtpPort
     $root=$RemoteRoot
-    $ssl=[bool]$UseSsl
     if (!$arguments.ContainsKey('FtpPort')) { $port=@($env:VALHEIM_FTP_PORT,$config.port,$port).Where({$_},'First')[0] }
     if (!$arguments.ContainsKey('RemoteRoot')) { $root=@($env:VALHEIM_FTP_ROOT,$config.remoteRoot,$root).Where({$_},'First')[0] }
-    if (!$arguments.ContainsKey('UseSsl')) { $ssl=[bool]$config.useSsl }
     $login=Get-FtpLogin $config
-    $builder=[UriBuilder]::new('ftp',$server,[int]$port,"/$($root.Trim('/'))/")
-    @{Root=$builder.Uri; Login=$login; Ssl=$ssl}
+    $path=('/'+$root.Trim('/')).TrimEnd('/')+'/'
+    $builder=[UriBuilder]::new('ftp',$server,[int]$port,$path)
+    @{Root=$builder.Uri; Login=$login; Ssl=Get-FtpSsl $config}
 }
 
 function Get-FtpLogin($Config) {
@@ -43,7 +61,7 @@ function Get-FtpLogin($Config) {
     throw 'Missing FTP credentials. Supply -Credential, FTP environment variables or -ConfigPath.'
 }
 
-function Open-FtpResponse($Relative,$Method) {
+function New-FtpRequest($Relative,$Method) {
     $uri=[uri]::new($settings.Root,$Relative)
     $request=[Net.FtpWebRequest][Net.WebRequest]::Create($uri)
     $request.Method=$Method
@@ -51,13 +69,21 @@ function Open-FtpResponse($Relative,$Method) {
     $request.UsePassive=$true
     $request.EnableSsl=$settings.Ssl
     $request.UseBinary=$true
+    $request.KeepAlive=$false
+    $request.Timeout=30000
+    $request.ReadWriteTimeout=60000
+    $request
+}
+
+function Open-FtpResponse($Relative,$Method) {
+    $request=New-FtpRequest $Relative $Method
     $request.GetResponse()
 }
 
 function Convert-Listing($Line) {
     # UNIX LIST and IIS/DOS LIST. Preserve the entire filename, including spaces.
-    $unix='^-\S+\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\d+\s+\S+\s+(.+)$'
-    $dos='^\d+[-/]\d+[-/]\d+\s+\d+:\d+\s*(?:AM|PM)?\s+(\d+)\s+(.+)$'
+    $unix='^-\S+\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(?:\S+\s+\d+\s+(?:\d+:\d+|\d{4})|\d{4}-\d\d-\d\d\s+\d+:\d+(?::\d+)?)\s+(.+)$'
+    $dos='^\d+[-/]\d+[-/]\d+\s+\d+:\d+(?::\d+)?\s*(?:AM|PM)?\s+(\d+)\s+(.+)$'
     if ($Line -match $unix -or $Line -match $dos) {
         [pscustomobject]@{Name=$Matches[2]; Length=[long]$Matches[1]}
     }
@@ -75,7 +101,15 @@ function Get-DayFiles($Day) {
         }
         return
     }
-    $response=Open-FtpResponse "$Day/" ([Net.WebRequestMethods+Ftp]::ListDirectoryDetails)
+    try { $response=Open-FtpResponse "$Day/" ([Net.WebRequestMethods+Ftp]::ListDirectoryDetails) }
+    catch [Net.WebException] {
+        $failed=$_.Exception.Response -as [Net.FtpWebResponse]
+        if (!$failed) { throw }
+        try {
+            if ($failed.StatusCode -eq [Net.FtpStatusCode]::ActionNotTakenFileUnavailable) { return }
+            throw
+        } finally { $failed.Dispose() }
+    }
     try {
         $reader=[IO.StreamReader]::new($response.GetResponseStream())
         try { while (!$reader.EndOfStream) { Convert-Listing $reader.ReadLine() } }
@@ -85,7 +119,13 @@ function Get-DayFiles($Day) {
 
 function Save-LogFile($Day,$File,$Target) {
     if ($LocalSource) {
-        [IO.File]::Copy($File.FullName,$Target)
+        $share=[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+        $source=[IO.FileStream]::new($File.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,$share)
+        try {
+            $output=[IO.File]::Open($Target,[IO.FileMode]::CreateNew)
+            try { $source.CopyTo($output) }
+            finally { $output.Dispose() }
+        } finally { $source.Dispose() }
         return
     }
     $response=Open-FtpResponse "$Day/$($File.Name)" ([Net.WebRequestMethods+Ftp]::DownloadFile)

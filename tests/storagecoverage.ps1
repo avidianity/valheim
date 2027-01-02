@@ -202,8 +202,16 @@ function Assert-RewriterPatch($patched, [string]$wrapper, $entry, [string]$expec
     if ($wrapper -eq 'Choice' -and $patched[1].operand.Name -ne 'Ingredient') {throw 'Ingredient lookup was not replaced'}
 }
 
+function Test-AccessScopes($buildChests) {
+    $scope=$buildChests.GetNestedType('Scope',[Reflection.BindingFlags]::NonPublic)
+    foreach ($pair in @(@('Build',1),@('Craft',2),@('Fuel',4),@('Plant',5))) {
+        if ([int][Enum]::Parse($scope,$pair[0]) -ne $pair[1]) { throw "Wrong scope: $pair" }
+    }
+}
+
 function Test-StationRangesAndBackpack($mod, $static, $flags, $empty, $bag) {
     $buildChests=$mod.GetType('ValheimQoL.BuildChests',$true)
+    Test-AccessScopes $buildChests
     $covered=$buildChests.GetMethod('Covered',$static)
     $rangeType=$buildChests.GetNestedType('StationRange',[Reflection.BindingFlags]::NonPublic)
     $ranges=[Activator]::CreateInstance($covered.GetParameters()[0].ParameterType)

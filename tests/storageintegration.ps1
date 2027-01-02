@@ -267,7 +267,7 @@ namespace ValheimQoL {
         static int Count(){return (int)Call(craft,"Count",p.bag,"Bronze",1,true);}
         static void AccessRules(){
             Register(chest);Register(chest);
-            Check(chest.view.handlers.Count==3&&BuildChests.IsChest(chest),"RPC registration");
+            Check(chest.view.handlers.Count==4&&BuildChests.IsChest(chest),"RPC registration");
             var excluded=new Container{m_privacy=Container.PrivacySetting.Private};
             Register(excluded);
             Check(excluded.view.handlers.Count==0,"private chest registration");
@@ -298,7 +298,20 @@ namespace ValheimQoL {
             var grant=chest.view.handlers["ValheimQoL.RequestCraftChest"];
             grant(0);Sample(DiagEvent.AccessDenied,2,1,123,1);
             chest.view.data.busy=1;grant(2);Sample(DiagEvent.AccessDenied,2,2,123,1);
+            Check(!BuildChests.PrepareFuelChest(chest,p),"busy fuel source");
+            Sample(DiagEvent.AccessDenied,4,2,123,1);
+            chest.view.handlers["ValheimQoL.RequestFuelChest"](2);
+            Sample(DiagEvent.AccessDenied,4,2,123,1);
+            Check(!BuildChests.PrepareChest(chest,p,null,true),"busy seed source");
+            Sample(DiagEvent.AccessDenied,5,2,123,1);
             chest.view.data.busy=0;
+            chest.m_privacy=Container.PrivacySetting.Private;
+            Check(!BuildChests.PrepareFuelChest(chest,p),"private fuel source");
+            Sample(DiagEvent.AccessDenied,4,5,123,1);
+            chest.m_privacy=Container.PrivacySetting.Public;
+            chest.view.data.owner=2;
+            Check(!BuildChests.PrepareFuelChest(chest,p) && chest.view.request=="ValheimQoL.RequestFuelChest","remote fuel request");
+            chest.view.data.owner=1;
             chest.piece.creator=0;grant(2);Sample(DiagEvent.AccessDenied,2,6,123,1);
             chest.piece.creator=1;
             grant(2);Sample(DiagEvent.AccessDenied,2,5,123,1);
@@ -400,19 +413,9 @@ namespace ValheimQoL {
             Check(saves==1&&otherSaves==1&&chest.bag.m_onChanged!=null&&
                 chest.bag.CountItems("Wood")==0&&otherBag.CountItems("Flint")==0&&chest.bag.CountItems("Stone")==0,
                 "multi-material debit did not coalesce container saves");
-            // When a final draw's change callback throws, FlushDeferred retries once and logs BuildFailure.
-            chest.bag.Put("Wood",1);chest.bag.Put("Stone",1);
-            int faultCalls=0;
-            chest.bag.m_onChanged=()=>{ faultCalls++; throw new InvalidOperationException("save fault"); };
-            try {
-                BuildFromChests.Debit(new List<BuildPayment.Draw>{
-                    new BuildPayment.Draw{Source=chest.bag,Name="Wood",Amount=1,Quality=-1},
-                    new BuildPayment.Draw{Source=chest.bag,Name="Stone",Amount=1,Quality=-1}
-                });
-                throw new Exception("expected debit callback fault");
-            } catch (InvalidOperationException) { Check(faultCalls==3 && Diagnostics.seen.Contains(DiagEvent.BuildFailure),"deferred flush did not retry and report save fault"); }
+            SaveFault(false);
+            SaveFault(true);
             chest.bag.m_onChanged=null;
-            Sample(DiagEvent.ChestSaveFailed,chest.bag.NrOfItems(),0,0,0);
             // A concurrent removal after planning must surface a mismatch.
             BuildFromChests.Debit(new List<BuildPayment.Draw>{
                 new BuildPayment.Draw{Source=chest.bag,Name="Wood",Amount=1,Quality=-1}
@@ -424,7 +427,26 @@ namespace ValheimQoL {
             var draw=new BuildPayment.Draw{Source=oversized,Name="Wood",Quality=-1};
             Check((int)Call(build,"Measure",draw)==-1,"overflow reported as a valid stock count");
         }
+        static void SaveFault(bool permanent){
+            var a=new Inventory();var b=new Inventory();
+            a.Put("Wood",1);b.Put("Stone",1);
+            int calls=0,saves=0;
+            int failures=Diagnostics.seen.FindAll(e=>e==DiagEvent.BuildFailure).Count;
+            a.m_onChanged=()=>{
+                Check(b.CountItems("Stone")==0,"early save");
+                if(++calls==1 || permanent)throw new InvalidOperationException();
+            };
+            b.m_onChanged=()=>saves++;
+            BuildFromChests.Debit(new List<BuildPayment.Draw>{
+                new BuildPayment.Draw{Source=a,Name="Wood",Amount=1,Quality=-1},
+                new BuildPayment.Draw{Source=b,Name="Stone",Amount=1,Quality=-1}
+            });
+            Check(calls==2 && saves==1 && a.CountItems("Wood")==0 && b.CountItems("Stone")==0,"isolated retry");
+            Check(Diagnostics.seen.Contains(DiagEvent.ChestSaveFailed)==permanent,"save failure severity");
+            Check(Diagnostics.seen.FindAll(e=>e==DiagEvent.BuildFailure).Count==failures,"extra build failure");
+        }
         static void PlantingFromChests(){
+            int builds=Diagnostics.seen.FindAll(e=>e==DiagEvent.BuildResult).Count;
             var scene=new ZNetScene();Call(build,"Initialize",scene);
             // Remove all workbenches to prove planting needs no workbench and hammer cache stays isolated.
             CraftingStation.m_allStations.Clear();
@@ -483,7 +505,8 @@ namespace ValheimQoL {
             Check(!BuildChests.PrepareChest(chest,p,null,true),"stale prepare plant");
             Check(!(bool)Call(build,"AuthorizeBuild",p,carrot)&&p.message.Contains("Try planting again"),"stale plant waits");
             Time.unscaledTime+=2;Call(build,"ObserveWait",p);
-            Sample(DiagEvent.AccessTimeout,1,123,2000,2);
+            Sample(DiagEvent.AccessTimeout,5,123,2000,2);
+            Check(Diagnostics.seen.FindAll(e=>e==DiagEvent.BuildResult).Count==builds,"plant counted as build");
             chest.Sync(2);
             // Missing materials, IsKnown exclusion, and backpack-only planting.
             var pricey=new Piece{m_resources=new[]{new Piece.Requirement("CarrotSeeds",10)}};

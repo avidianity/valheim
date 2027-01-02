@@ -28,7 +28,9 @@ Pickable_Carrot Pickable_Turnip Pickable_Onion Pickable_Barley Pickable_Flax sap
 sapling_onion sapling_barley sapling_flax sapling_seedcarrot sapling_seedturnip sapling_seedonion
 rock4_copper MineRock_Tin silvervein MineRock_Obsidian mudpile2 rock_3 rock_4 Beech1 FirTree PineTree Oak1
 Birch1 SwampTree1 YggaShoot1 AshlandsTree1 piece_chest_wood piece_chest piece_chest_blackmetal
-piece_chest_private piece_chest_barrel Cart Raft Karve VikingShip VikingShip_Ashlands
+piece_chest_private piece_chest_barrel piece_chest_grausten piece_chest_warderobe piece_chest_treasure
+Cart Sled Raft Karve VikingShip VikingShip_Ashlands smelter blastfurnace charcoal_kiln windmill spinningwheel
+fire_pit hearth bonfire piece_groundtorch piece_groundtorch_wood piece_walltorch piece_brazierceiling01
 '@
     $index=@{}
     foreach ($name in $names -split '\s+') { $index[[string](Get-PrefabHash $name)]=$name }
@@ -52,29 +54,85 @@ $labels=@{
     MapJournalFailed='stage'; MapSaveFailed='queued'; InventoryFailure='phase'
     InventoryIntegrity='phase flags unitsBefore unitsAfter'; SlotRejected='stage expected loaded'
     ChestMismatch='requested observed'; BuildFailure='stage'; RepairFailure='stage'
-    DepositFailure='requested accepted'; BlockOutcome='outcome timerMs damage flags'
+    DepositFailure='stage targetKind'; BlockOutcome='outcome timerMs damage flags'
+    AccessDenied='scope reason prefab owner'; AccessTimeout='scope prefab waitedMs lastState'
+    DepositCancelled='reason'; BuildResult='pieceHash outcome chestsUsed'; CraftResult='itemHash quality batches result'
+    ChestSaveFailed='itemCount'; SlotDeferred='reason storedCount'; SlotBackup='loaded'; SlotLayoutFallback='stage'
+    BlockCancelDetail='kind cooldownMs flags normPermille'; BlockCancelRejected='reason subflags stateI cooldownMs'
+    CombatStagger='actor flags hpPct staminaPct'; BowClothHook='status active local'
+    BowShot='rawDeg10 clampedDeg10 launchDeg10 flags'; BowAimAnomaly='units'
+    ArrowSurfaceSummary='groundWoodStone creature water broken'; MeleeAimSummary='swings clamped overflow missingCamera'
+    ActionSlowdownUnknown='shortNameHash tagHash inTransition nextHash'
+    BowAimFailure='stage local boneMask pitch10'; ArrowRecoveryFailure='stage surface bolt'
+    WriterEviction='files'; WriterDrainTimeout='units'; SamplerFailure='stage'
+    CropHarvest='prefab bonus minutesSincePicked kind'; CropRegrown='prefab elapsedMinutes respawnMinutes kind'
+    CropStunted='prefab status ageSeconds growSeconds'; UprootResult='prefab reason remote refunded'
+    CropTagFailed='prefab reason'; ResourceDestroyed='prefab tier minTier area'
+    ToolTooWeak='prefab tier minTier localAttacker'; ToolBroken='itemHash quality maxDurability skill'
+    PickupBlocked='itemHash stack emptySlots weightPercent'; EncumberedChanged='encumbered weight maxWeight emptySlots'
     PlayerDeath='hitType damage flags biome'; PlantResult='prefab placementStatus flags biome'
-    ResourceHit='rock tree/log other tooHard'; QuickDeposit='target items'
-    RepairAll='repaired considered'; InventoryTake='sourceBefore sourceAfter packBefore packAfter'
+    ResourceHit='rock treeLog other tooHard'; QuickDeposit='target stacks remaining reason'
+    RepairAll='repaired total skipped status'; InventoryTake='sourceBefore sourceAfter packBefore packAfter'
     InventoryDeath='stacksBefore stacksAfter unitsBefore unitsAfter'; GraveFit='result bag grave slots'
-    BoatDestroyed='kind flags depthCm speedCm/s'; CartCoopAssist='previousHaulers haulers mass'
+    BoatDestroyed='kind flags depthCm speedCm/s'; CartCoopAssist='haulers massPercent baseMass effectiveMass'
+    BoatCapsized='kind onboard depthCm speedCm/s'; BoatRecovered='kind invertedMs depthCm'
+    BoatObstructed='kind reason depthCm invertedSeconds'; BoatPhysicsFailure='kind inverted depthCm speedCm/s'
+    CartRecovered='liftCm baseMass haulers'; CartUnsupported='reason wheels'; CartDetach='reason baseMass haulers speedCm/s'
+    CartFailure='stage carts boats server'; FirstPerson='enter reason durationMs hiddenCount'
+    BuildCamera='enter durationMs reason peakDistCm'
     CameraFrames='frames meanUs peakUs over50ms'; CameraClip='nearMm changes hidden'
     FrameWindow='meanUs p99Us maxUs frames'; ClientFps='fpsTenths low1PctTenths'
     RuntimeSpike='frameUs fixedUs monoDeltaKiB instanceDelta'; SpikeContext='lookbackMs collections pingMs characters'
-    SpikePhase='updateUs lateUs fixedUs zoneDelta'; WorldSave='totalMs preparationMs workerMs'
+    SpikePhase='worstUpdateUs worstLateUs worstScriptsUs zoneDelta'; WorldSave='totalMs preparationMs workerMs'
+    RuntimeGc='gen0 gen1 gen2 heap'; RuntimeMemory='managed allocated reserved gen0'
+    RuntimeNetwork='pingMs sent received peers'; RuntimeWorld='characters instances objects zones'
+    RuntimeNetQuality='local remote'; SessionHealth='heapMiB gen0'
+    Startup='features'; UploadSent='records'; MapConnected='clients'; MapSaved='queued'; PinImport='pins'; PlantRecipes='recipes'
     ZoneSpawnTiming='meanUs maxUs over5ms'
 }
 $labels.SlotRestore=$labels.SlotSave='packStacks extraStacks packUnits extraUnits'
-$labels.CartPopulation=$labels.BoatPopulation='previous current'
-$labels.FirstPerson=$labels.BuildCamera='enabled automaticExit'
+$labels.CartPopulation=$labels.BoatPopulation='count subscribers source'
+$labels.SessionStart=$labels.SessionEnd='role features'
+$labels.MapOpened=$labels.MapBackup='pixels'
+$labels.PeerJoined=$labels.PeerLeft='peer'
 $labels.UploadDropped=$labels.DiagnosticsDropped='records'
 $labels.ChestStored=$labels.FuelLoaded=$labels.InputLoaded='units'
 $labels.ChestRefuel=$labels.RefuelRejected='units'
 $choices=@{
     RuntimeError='unknown Error Assert Exception'
-    BlockOutcome='unknown block parryVanilla parryExtended parrySubTick guardBreakStagger guardBreakNoStamina fromBehind'
+    BlockOutcome='unknown block parryVanilla parryExtended parrySubTick guardBreak failed'
+    DepositFailure='unknown depositEx machineRefund refuelEx'
+    DepositCancelled='unknown hoverLost timeout changed destroyed'
+    AccessDenied='unknown build craft deposit fuel plant'
     BoatDestroyed='other Raft Karve Longship Drakkar'
     QuickDeposit='storage machine cart/sled boat'
+}
+$choices.AccessTimeout=$choices.AccessDenied
+foreach ($event in 'BoatCapsized','BoatObstructed','BoatRecovered','BoatPhysicsFailure') {
+    $choices[$event]=$choices.BoatDestroyed
+}
+
+function Get-Choice($List,$Value) {
+    $names=$List.Split(' ')
+    if ($Value -ge 0 -and $Value -lt $names.Length) { return $names[$Value] }
+    'unknown'
+}
+
+function Format-Field($Name,$Value) {
+    if ($Name -in 'prefab','pieceHash','itemHash') {
+        $prefab=$prefabs[[string]$Value]
+        if ($prefab) { return "$Name=$prefab ($Value)" }
+    }
+    "$Name=$Value"
+}
+
+function Get-Labels($Row,$Values) {
+    if ($Row.event -eq 'DepositFailure' -and $Row.a -eq 2) { return 'stage requested accepted' }
+    if ($Row.event -like '*Timing') { return $labels.ZoneSpawnTiming }
+    if ($Row.event -like '*Window') { return $labels.FrameWindow }
+    if ($labels[$Row.event]) { return $labels[$Row.event] }
+    if ($Values -ne 0) { return 'a b c d' }
+    'units'
 }
 
 function Format-Payload($Row) {
@@ -83,15 +141,15 @@ function Format-Payload($Row) {
         return "parryWindow=$($Row.a/100) buildRadius=$($Row.b/10) uploadSeconds=$($Row.c) flags=$($Row.d)"
     }
     $values=@($Row.a,$Row.b,$Row.c,$Row.d)
-    $names=$labels[$event]
-    if (!$names -and !($values -ne 0)) { return 'occurrences' }
-    if (!$names) { $names='a b c d' }
-    $options=$choices[$event] -split ' '
-    if ($Row.a -ge 0 -and $options[$Row.a]) { $values[0]=$options[$Row.a] }
-    $prefab=$prefabs[[string]$Row.a]
-    if ($prefab) { $values[0]="$prefab ($($Row.a))" }
+    $names=Get-Labels $Row $values
+    if ($names -eq 'units' -and !($values -ne 0)) { return "units=$($Row.count)" }
+    if ($choices[$event]) { $values[0]=Get-Choice $choices[$event] $Row.a }
+    if ($event -eq 'AccessDenied') {
+        $values[1]=Get-Choice 'unknown invalid inUse busy outOfRange ward ineligible' $Row.b
+        $values[3]=Get-Choice 'none local remote' $Row.d
+    }
     $i=0
-    $fields=foreach ($name in $names.Split(' ')) { "$name=$($values[$i++])" }
+    $fields=foreach ($name in $names.Split(' ')) { Format-Field $name $values[$i++] }
     $fields -join ' '
 }
 
@@ -111,10 +169,19 @@ function Get-SessionStats($Id) {
     $sessions[$Id]
 }
 
+function Set-SummaryDefaults($Summary) {
+    foreach ($key in 'evicted','dropped') {
+        if (!$Summary.PSObject.Properties[$key]) { $Summary | Add-Member NoteProperty $key 0 }
+    }
+    if (!$Summary.PSObject.Properties['updatedUtc']) { $Summary | Add-Member NoteProperty updatedUtc '' }
+}
+
 function Read-Summary($File) {
     try { $summary=Get-Content -Raw -LiteralPath $File.FullName -Encoding UTF8 | ConvertFrom-Json }
     catch { Write-Warning "Incomplete summary: $($File.Name)"; return }
-    if (!$summary.session -or ($Session -and $Session -ne $summary.session)) { return }
+    if (!$summary -or !$summary.PSObject.Properties['session'] -or !$summary.session) { return }
+    if ($Session -and $Session -ne $summary.session) { return }
+    Set-SummaryDefaults $summary
     $stats=Get-SessionStats $summary.session
     if (!$stats.Summary -or $summary.updatedUtc -ge $stats.Summary.updatedUtc) {
         $stats.Summary=$summary
@@ -194,8 +261,7 @@ function Update-Domain($Row,$Stream) {
     if ($Row.level -in 'error','warn') { Update-Incident $Row $Stream (Format-Payload $Row) }
     if ($domain -eq 'Performance') { Update-Performance $Row }
     if ($Row.event -eq 'BlockOutcome') {
-        $outcome=$choices.BlockOutcome.Split(' ')[$Row.a]
-        if (!$outcome) { $outcome='unknown' }
+        $outcome=Get-Choice $choices.BlockOutcome $Row.a
         $report.Combat.Outcomes[$outcome]+=$Row.count
     }
     if ($Row.event -eq 'PlantResult') { $report.Farming.Plants[(Format-Payload $Row)]+=$Row.count }
@@ -206,17 +272,23 @@ function Update-Domain($Row,$Stream) {
     $report.Mining.TooHard+=$Row.d
 }
 
-function Test-RowFields($Row) {
+function Test-RequiredFields($Row) {
     foreach ($field in 'session','event','level','utc') {
-        if ($Row.$field -isnot [string] -or !$Row.$field) { return $false }
+        if (!$Row.PSObject.Properties[$field] -or $Row.$field -isnot [string] -or !$Row.$field) { return $false }
     }
     foreach ($field in 'peer','a','b','c','d') {
-        if ($Row.$field -isnot [int]) { return $false }
-    }
-    foreach ($field in 'count','age','seq') {
-        if ($null -ne $Row.$field -and $Row.$field -isnot [int]) { return $false }
+        if (!$Row.PSObject.Properties[$field] -or $Row.$field -isnot [int]) { return $false }
     }
     $Row.level -in 'error','warn','info','debug'
+}
+
+function Test-RowFields($Row) {
+    if (!(Test-RequiredFields $Row)) { return $false }
+    foreach ($field in 'count','age','seq') {
+        if (!$Row.PSObject.Properties[$field]) { $Row | Add-Member NoteProperty $field $null }
+        if ($null -ne $Row.$field -and $Row.$field -isnot [int]) { return $false }
+    }
+    $true
 }
 
 function Convert-LogRow([string]$Line) {
@@ -249,7 +321,7 @@ function Read-LogLine($Line,$Stream) {
 }
 
 function Get-LossCount($Row) {
-    if ($Row.event -in 'DiagnosticsDropped','UploadDropped' -and $Row.a -gt 0) { return $Row.a }
+    if ($Row.event -in 'DiagnosticsDropped','UploadDropped','WriterEviction' -and $Row.a -gt 0) { return $Row.a }
     $Row.count
 }
 
@@ -322,6 +394,15 @@ $report.Farming.Plants=@{}
 $report.Mining+=@{Rock=0; TreeLog=0; Other=0; TooHard=0}
 $report.Performance+=@{P99FrameMs=0; MaxFrameMs=0; WorstFPS=$null; Spikes=0; MaxWorldSaveMs=0; ZoneSpawns=0}
 $perf=$report.Performance
+function Read-Segment($Path,$Stream) {
+    $share=[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    $file=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,$share)
+    try {
+        $reader=[IO.StreamReader]::new($file)
+        try { while ($null -ne ($line=$reader.ReadLine())) { Read-LogLine $line $Stream } }
+        finally { $reader.Dispose() }
+    } finally { $file.Dispose() }
+}
 function Read-DailyFiles {
     $files=Get-ChildItem -LiteralPath $Directory -File
     foreach ($file in $files | Where-Object Name -Match '^summary(\.[a-f0-9]{32})?\.json$') { Read-Summary $file }
@@ -331,7 +412,7 @@ function Read-DailyFiles {
             $streams[$stream]=New-Stats
             $streams[$stream] | Add-Member NoteProperty Stream $stream
         }
-        foreach ($line in [IO.File]::ReadLines($segment.Path)) { Read-LogLine $line $stream }
+        Read-Segment $segment.Path $stream
     }
 }
 Read-DailyFiles

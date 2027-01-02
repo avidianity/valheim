@@ -141,7 +141,8 @@ class Piece : Component {
     public string m_name,m_description;
     public Sprite m_icon;
     public bool m_canBeRemoved,m_noInWater,m_notOnFloor,m_groundOnly,m_clipGround;
-    public bool IsPlacedByPlayer(){return true;}
+    public bool placed=true;
+    public bool IsPlacedByPlayer(){return placed;}
     public Requirement[] m_resources;
     public class Requirement {
         public ItemDrop m_resItem;
@@ -217,7 +218,8 @@ namespace ValheimQoL {
     static class BuildChests {
         public static readonly List<Container> nearby=new List<Container>();
         public static List<Container> Nearby(Player player,bool paying){return nearby;}
-        public static bool PrepareChest(Container c,Player player,object station){
+        public static bool PrepareFuelChest(Container c,Player player){
+            if(c.busy)Diagnostics.Event(DiagEvent.AccessDenied,4,2,c.m_nview.data.GetPrefab(),1);
             return !c.busy && c.allowed && c.m_nview.IsOwner() && ChestState.Current(c,c.m_nview.data.DataRevision);
         }
         public static void InvalidateMenus(){}

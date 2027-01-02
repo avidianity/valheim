@@ -198,6 +198,7 @@ namespace ValheimQoL
 
         private static void NotifyDeferred(Player player)
         {
+            if (!ZNet.instance || player != Player.m_localPlayer) return;
             if (player.m_customData == null || !player.m_customData.ContainsKey(Key)) return;
             if (Diagnostics.Allows(DiagEvent.SlotDeferred))
             {

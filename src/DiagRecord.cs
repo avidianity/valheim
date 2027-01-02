@@ -43,7 +43,8 @@ namespace ValheimQoL
         BlockOutcome, BlockCancelDetail, BlockCancelRejected, CombatStagger, PlayerDeath,
         BowClothHook, BowShot, ArrowSurfaceSummary, MeleeAimSummary,
         ActionSlowdownUnknown, BowAimAnomaly, CartDetach,
-        AccessDenied, AccessTimeout, CraftResult, BuildResult, ChestSaveFailed, SlotDeferred
+        AccessDenied, AccessTimeout, CraftResult, BuildResult, ChestSaveFailed, SlotDeferred,
+        InventoryDeposit, MassHarvest, NeckDropBoost
     }
 
     internal struct DiagRecord

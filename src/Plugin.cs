@@ -17,9 +17,10 @@ namespace ValheimQoL
         private const string Id = "avidianity.ValheimQoL";
         internal static bool EnabledSlots, PlantingEnabled, SharedMap, ChestBuilding, ChestCrafting, ChestPlanting;
         internal static bool BuildToggleAllowed, FirstPersonEnabled, VerticalMelee, BowAim, ResponsiveBlock, RecoverableArrows;
+        internal static bool InventoryDeposit, MassHarvest, MassHarvestSameTypeOnly, NeckDropBoost;
         internal static KeyCode BuildKey, FirstPersonKey;
         internal static KeyCode DepositKey;
-        internal static float BuildRadius;
+        internal static float BuildRadius, InventoryDepositRange = 20f, MassHarvestRange = 6f;
         internal static float ParryWindow = 0.35f;
         internal static BepInEx.Logging.ManualLogSource Log;
         internal static bool CameraDiagnostics;
@@ -43,9 +44,8 @@ namespace ValheimQoL
             return player && Hud.instance && TakeInput(player) && !Hud.InRadial() && !Hud.IsPieceSelectionVisible();
         }
 
-        private void Awake()
+        private void BindGameplayConfig()
         {
-            Log = Logger;
             BoatHandling = Config.Bind("Boats", "ImprovedHandling", true,
                 "Stabilize and recover capsized vanilla boats. Match on all peers.").Value;
             RemoveActionSlowdown = Config.Bind("Movement", "RemoveActionSlowdown", true,
@@ -53,7 +53,19 @@ namespace ValheimQoL
             CartHandling = Config.Bind("Carts", "ImprovedHandling", true,
                 "Stabilize vanilla carts and keep their wheels aligned. Match on all peers.").Value;
             DepositKey = Config.Bind("Interaction", "DepositKey", KeyCode.F,
-                "Stack matching unequipped backpack items or fill the machine input under the crosshair. None disables.").Value;
+                "Stack matching unequipped backpack items, fill machines, deposit nearby in Tab, or mass harvest. None disables.").Value;
+            InventoryDeposit = Config.Bind("Interaction", "InventoryDeposit", true,
+                "Press DepositKey while Inventory (Tab) is open to deposit matching backpack items into nearby public chests.").Value;
+            InventoryDepositRange = Mathf.Clamp(Config.Bind("Interaction", "InventoryDepositRange", 20f,
+                "Horizontal range in meters for Tab inventory deposit into nearby chests (4 to 40).").Value, 4f, 40f);
+            MassHarvest = Config.Bind("Interaction", "MassHarvest", true,
+                "Press DepositKey while aiming at a ready crop, berry bush, or mushroom to harvest matching nearby pickables.").Value;
+            MassHarvestRange = Mathf.Clamp(Config.Bind("Interaction", "MassHarvestRange", 6f,
+                "Horizontal range in meters for mass harvesting around the targeted pickable (2 to 15).").Value, 2f, 15f);
+            MassHarvestSameTypeOnly = Config.Bind("Interaction", "MassHarvestSameTypeOnly", true,
+                "Only mass harvest pickables that drop the same item as the targeted pickable.").Value;
+            NeckDropBoost = Config.Bind("Gameplay", "NeckDropBoost", true,
+                "Guarantee Neck Tail drops (100% chance, 1-2 tails per 0-star Neck). Match on all peers.").Value;
             VerticalMelee = Config.Bind("Combat", "VerticalMelee", true,
                 "Aim local melee swings up and down slopes with the crosshair.").Value;
             BowAim = Config.Bind("Combat", "ExpandedBowAim", true,
@@ -64,6 +76,10 @@ namespace ValheimQoL
                 "Timed parry window in seconds (vanilla 0.25, range 0.25 to 0.60).").Value, 0.25f, 0.60f);
             RecoverableArrows = Config.Bind("Combat", "RecoverableArrows", true,
                 "Recover fired arrows and crossbow bolts based on impact surface. Match on all peers.").Value;
+        }
+
+        private void BindInterfaceConfig()
+        {
             CameraDiagnostics = Config.Bind("Diagnostics", "CameraSamples", true,
                 "Log first-person timing summaries every 10 seconds.").Value;
             SharedMap = Config.Bind("Map", "SharedMap", true,
@@ -86,6 +102,13 @@ namespace ValheimQoL
                 "Camera travel in meters (1 to 20). Does not extend build reach.").Value, 1f, 20f);
             PerformanceSamples = Config.Bind("Diagnostics", "PerformanceSamples", true,
                 "Collect bounded runtime summaries and spike context in active worlds.").Value;
+        }
+
+        private void Awake()
+        {
+            Log = Logger;
+            BindGameplayConfig();
+            BindInterfaceConfig();
             Diagnostics.Start(Config);
             harmony = new Harmony(Id);
             try { harmony.PatchAll(typeof(Plugin).Assembly); }
@@ -107,7 +130,8 @@ namespace ValheimQoL
             Log.LogInfo("Ready " + Version + " removeActionSlowdown=" + RemoveActionSlowdown +
                 " boats=" + BoatHandling + " carts=" + CartHandling + " slots=" + EnabledSlots + " planting=" + PlantingEnabled +
                 " verticalMelee=" + VerticalMelee + " bowAim=" + BowAim + " responsiveBlock=" + ResponsiveBlock + " parryWindow=" + ParryWindow.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " firstPerson=" + FirstPersonEnabled + " buildCamera=" + BuildToggleAllowed +
-                " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap + " chestBuilding=" + ChestBuilding + " chestCrafting=" + ChestCrafting + " chestPlanting=" + ChestPlanting + " recoverableArrows=" + RecoverableArrows);
+                " cameraSamples=" + CameraDiagnostics + " sharedMap=" + SharedMap + " chestBuilding=" + ChestBuilding + " chestCrafting=" + ChestCrafting + " chestPlanting=" + ChestPlanting + " recoverableArrows=" + RecoverableArrows +
+                " inventoryDeposit=" + InventoryDeposit + " massHarvest=" + MassHarvest + " neckDropBoost=" + NeckDropBoost);
         }
 
         internal static void MarkDirty() { dirty = true; }

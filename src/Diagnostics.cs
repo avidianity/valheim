@@ -106,7 +106,8 @@ namespace ValheimQoL
                 Plugin.FirstPersonEnabled, Plugin.BuildToggleAllowed, Plugin.ChestCrafting, Plugin.VerticalMelee,
                 Plugin.DepositKey != UnityEngine.KeyCode.None, Plugin.CartHandling, Plugin.BoatHandling,
                 Plugin.RemoveActionSlowdown, Plugin.ChestPlanting, Plugin.RecoverableArrows,
-                Plugin.BowAim, Plugin.ResponsiveBlock
+                Plugin.BowAim, Plugin.ResponsiveBlock, Plugin.InventoryDeposit,
+                Plugin.MassHarvest, Plugin.NeckDropBoost
             };
             int mask = 0;
             for (int i = 0; i < enabled.Length; i++)

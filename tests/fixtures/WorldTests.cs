@@ -69,17 +69,18 @@ namespace ValheimQoL
             ZNet.instance=client;
             client.upstream=b.m_rpc;
             Check(!FeatureHandshake.CompatibleWorld,"premature negotiation");
-            Check(!FeatureHandshake.RecoverableArrowsAllowed,"recoverable arrows blocked before handshake");
+            Check(!FeatureHandshake.RecoverableArrowsAllowed && !FeatureHandshake.NeckDropAllowed,"shared gameplay blocked before handshake");
             b.m_rpc.callbacks[a.m_rpc.last](b.m_rpc,protocol);
-            Check(FeatureHandshake.CompatibleWorld && FeatureHandshake.RecoverableArrowsAllowed,"accepted protocol");
+            Check(FeatureHandshake.CompatibleWorld && FeatureHandshake.RecoverableArrowsAllowed && FeatureHandshake.NeckDropAllowed,"accepted protocol");
             ZNet.instance=server;
             a.m_rpc.callbacks[b.m_rpc.last](a.m_rpc,(string)b.m_rpc.payload);
             Check((bool)Call(t,"CheckVersion",server,a.m_rpc),"matched client");
-            Check(protocol.EndsWith(":True:True:True:True"),"cart, boat, chest planting and recoverable arrows enabled");
-            CheckMismatch(t,server,b.m_rpc,protocol,4,"False","recoverable arrows mismatch rejected");
-            CheckMismatch(t,server,b.m_rpc,protocol,9,"False:True","chest planting mismatch rejected");
-            CheckMismatch(t,server,b.m_rpc,protocol,14,"False:True:True","boat handling mismatch rejected");
-            CheckMismatch(t,server,b.m_rpc,protocol,19,"False:True:True:True","cart handling mismatch rejected");
+            Check(protocol.EndsWith(":True:True:True:True:True"),"cart, boat, chest planting, recoverable arrows and neck drop boost enabled");
+            CheckMismatch(t,server,b.m_rpc,protocol,4,"False","neck drop boost mismatch rejected");
+            CheckMismatch(t,server,b.m_rpc,protocol,9,"False:True","recoverable arrows mismatch rejected");
+            CheckMismatch(t,server,b.m_rpc,protocol,14,"False:True:True","chest planting mismatch rejected");
+            CheckMismatch(t,server,b.m_rpc,protocol,19,"False:True:True:True","boat handling mismatch rejected");
+            CheckMismatch(t,server,b.m_rpc,protocol,24,"False:True:True:True:True","cart handling mismatch rejected");
             var vanilla=new ZRpc();
             Check(!(bool)Call(t,"CheckVersion",server,vanilla)&&vanilla.last=="Error","version rejection");
         }
